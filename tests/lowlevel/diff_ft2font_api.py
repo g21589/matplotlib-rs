@@ -28,12 +28,17 @@ def main():
     rng = np.random.default_rng(2)
     nfail = 0
     paths = sorted({f.fname for f in fm.fontManager.ttflist if not f.fname.endswith(".ttc")})
+    kinds = {}  # kind of difference -> {font: count}
 
     def fail(msg):
         nonlocal nfail
         nfail += 1
         if nfail < 30:
             print(msg)
+        font, what = msg.split(": ", 1)
+        kind = what.split()[0]
+        kinds.setdefault(kind, {}).setdefault(font, 0)
+        kinds[kind][font] += 1
 
     for path in paths:
         m = mft.FT2Font(path)
@@ -75,6 +80,9 @@ def main():
                   for it in r._layout(s, rft.LoadFlags.NO_HINTING)]
             if lm != lr:
                 fail(f"{name}: _layout {s!r}\n  mpl={lm}\n  rs ={lr}")
+    for kind, fonts in sorted(kinds.items()):
+        print(f"  {kind}: {sum(fonts.values())} in {len(fonts)} fonts: "
+              + ", ".join(f"{f} ({n})" for f, n in sorted(fonts.items())))
     print(f"ft2font api diff: {nfail} failures over {len(paths)} fonts")
     return nfail
 

@@ -197,8 +197,15 @@ class KiwiTests(unittest.TestCase):
 
     @unittest.skipIf(kiwisolver is None, "kiwisolver is not installed")
     def test_layouts_match_kiwisolver(self):
+        # The port orders each constraint's variables by creation, kiwisolver
+        # by their memory address: the same order where the heap hands out
+        # increasing addresses (usually so with glibc), and the same layouts
+        # then; elsewhere (the Windows heap, some Linux runs) the sums can
+        # round differently in the last bit.
         a, b = layout_positions(kiwisolver), layout_positions(_kiwi)
-        self.assertEqual(a, b)
+        self.assertEqual([len(f) for f in a], [len(f) for f in b])
+        for fa, fb in zip(a, b):
+            np.testing.assert_allclose(np.array(fb), np.array(fa), rtol=0, atol=1e-12)
 
 
 def contour_fields():

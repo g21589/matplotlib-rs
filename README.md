@@ -248,7 +248,7 @@ Every comparison uses **Matplotlib 3.11.2** as the reference, with the Agg backe
 | Large-data chart benchmark | 24/24 chart types pixel-identical |
 | Python 3.10 with only NumPy installed, compared with Matplotlib on Python 3.12 | All 59 plotting cases identical. The minimum supported NumPy, 1.25.2, is tested too. |
 | Low-level renderer and font tests against Matplotlib's C++ Agg and FreeType | Renderer, path collections, TrueType and CFF glyphs and the `ft2font` API are identical |
-| kiwi port compared with kiwisolver | 6 constrained layouts are bit-identical, and 400 random systems agree within 1e-9 |
+| kiwi port compared with kiwisolver | 6 constrained layouts are bit-identical when kiwisolver's variables lie in memory in creation order (usual with glibc) and within 1e-12 otherwise, and 400 random systems agree within 1e-9 |
 | `mpl2014` port compared with ContourPy | 3,600 line and fill results from 200 random fields are bit-identical |
 | Bundled qhull compared with Matplotlib's `_qhull` | 150 point sets give identical triangles and neighbor arrays |
 | Image resampling compared with Matplotlib's `_image.resample` | All 7,880 cases are bit-identical |
