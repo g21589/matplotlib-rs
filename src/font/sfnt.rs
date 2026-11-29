@@ -55,7 +55,8 @@ pub struct SfntFace {
     pub cff: Option<CffFont>,
     pub family_name: String,
     pub style_name: String,
-    pub postscript_name: String,
+    /// `FT_Get_Postscript_Name` (None where FreeType finds none)
+    pub postscript_name: Option<String>,
     pub os2_weight: u16,
     pub mac_style: u16,
     pub italic_angle: f64,
@@ -185,7 +186,7 @@ impl SfntFace {
             cff,
             family_name: String::new(),
             style_name: String::new(),
-            postscript_name: String::new(),
+            postscript_name: None,
             os2_weight: 400,
             mac_style,
             italic_angle: 0.0,
@@ -295,7 +296,7 @@ impl SfntFace {
         // FreeType uses the typographic family/subfamily names when present.
         self.family_name = if !best[16].1.is_empty() { std::mem::take(&mut best[16].1) } else { std::mem::take(&mut best[1].1) };
         self.style_name = if !best[17].1.is_empty() { std::mem::take(&mut best[17].1) } else { std::mem::take(&mut best[2].1) };
-        self.postscript_name = std::mem::take(&mut best[6].1);
+        self.postscript_name = ps_name(&self.names);
     }
 
     /// `tt_face_get_kerning`: the 'kern' table value of a glyph pair (font
@@ -765,4 +766,31 @@ impl SfntFace {
         }
         Ok(())
     }
+}
+
+/// FreeType's `sfnt_get_ps_name`: the name ID 6 record of the Windows
+/// platform (Symbol or Unicode BMP encoding; US English, else the first one)
+/// or else of the Macintosh Roman one (language 0, else the first one), with
+/// the characters invalid in PostScript names left out (None if none remain).
+fn ps_name(names: &[(u16, u16, u16, u16, Vec<u8>)]) -> Option<String> {
+    let (mut win, mut apple) = (None, None);
+    for (i, (platform, encoding, language, name_id, bytes)) in names.iter().enumerate() {
+        if *name_id != 6 || bytes.is_empty() {
+            continue;
+        }
+        if *platform == 3 && (*encoding == 0 || *encoding == 1) && (*language == 0x409 || win.is_none()) {
+            win = Some(i);
+        }
+        if *platform == 1 && *encoding == 0 && (*language == 0 || apple.is_none()) {
+            apple = Some(i);
+        }
+    }
+    // sfnt_is_postscript: printable ASCII except `%()/<>[]{}`
+    let valid = |c: u8| (33..=126).contains(&c) && !b"%()/<>[]{}".contains(&c);
+    let nonempty = |s: String| if s.is_empty() { None } else { Some(s) };
+    let from_win = win.and_then(|i| {
+        let pairs = names[i].4.chunks_exact(2);
+        nonempty(pairs.filter(|c| c[0] == 0 && valid(c[1])).map(|c| c[1] as char).collect())
+    });
+    from_win.or_else(|| apple.and_then(|i| nonempty(names[i].4.iter().filter(|&&c| valid(c)).map(|&c| c as char).collect())))
 }

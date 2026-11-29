@@ -888,7 +888,8 @@ impl PyFont {
 
     #[getter]
     fn postscript_name(&self) -> String {
-        self.inner.sfnt().postscript_name.clone()
+        // (matplotlib's FT2Font: "UNAVAILABLE" where FreeType has no name)
+        self.inner.sfnt().postscript_name.clone().unwrap_or_else(|| "UNAVAILABLE".into())
     }
 
     #[getter]
