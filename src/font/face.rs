@@ -67,6 +67,14 @@ pub struct FtFont {
     pub matrix: FtMatrix,
     pub delta: (i64, i64),
     transform_flags: u32,
+    /// Use embedded bitmap strikes as FreeType does (`FT2Font` objects): a
+    /// size that rounds to a strike's ppem selects the strike, and glyphs
+    /// with a bitmap in it load as bitmaps.  Off for drawing text, where
+    /// matplotlib 3.11 loses such glyphs (it applies the glyph transform to
+    /// outlines only) and the outlines are drawn instead.
+    pub embedded_bitmaps: bool,
+    /// the strike `set_size` selected
+    strike: Option<super::sbit::Strike>,
 }
 
 impl FontData {
@@ -101,7 +109,16 @@ impl<'a> harfrust::FontFuncs for HbFtFuncs<'a> {
 impl FtFont {
     pub fn new(data: Arc<FontData>) -> Self {
         let charmap = data.default_cmap;
-        FtFont { data, charmap, size: SizeMetrics::default(), matrix: FtMatrix::IDENTITY, delta: (0, 0), transform_flags: 0 }
+        FtFont {
+            data,
+            charmap,
+            size: SizeMetrics::default(),
+            matrix: FtMatrix::IDENTITY,
+            delta: (0, 0),
+            transform_flags: 0,
+            embedded_bitmaps: false,
+            strike: None,
+        }
     }
 
     #[inline]
@@ -127,6 +144,13 @@ impl FtFont {
         let x_scale = div_fix(scaled, upem);
         let ppem = ((scaled + 32) >> 6) as u16;
         self.size = SizeMetrics { x_ppem: ppem, y_ppem: ppem, x_scale, y_scale };
+        // tt_size_request / cff_size_request: a matching strike is selected
+        // with its integer ppem (FT_Select_Metrics)
+        self.strike = if self.embedded_bitmaps { super::sbit::match_size(self.sfnt(), scaled) } else { None };
+        if let Some(s) = self.strike {
+            let (x, y) = (s.x_ppem as i64, s.y_ppem as i64);
+            self.size = SizeMetrics { x_ppem: x as u16, y_ppem: y as u16, x_scale: div_fix(x << 6, upem), y_scale: div_fix(y << 6, upem) };
+        }
         self.set_transform(FtMatrix::IDENTITY, (0, 0));
     }
 
@@ -169,6 +193,27 @@ impl FtFont {
     /// `FT_Load_Glyph` with or without `FT_LOAD_NO_SCALE`: the outline (after
     /// the face transform) and its metrics; unscaled values are in font units.
     pub fn load_glyph_full(&self, gid: u32, no_scale: bool) -> Result<(Outline, GlyphMetrics), FontError> {
+        // (FT_LOAD_NO_SCALE implies FT_LOAD_NO_BITMAP)
+        if let (Some(strike), false) = (self.strike, no_scale) {
+            if let Some(m) = super::sbit::glyph_metrics(self.sfnt(), &strike, gid) {
+                let bbox = bitmap_cbox(&m);
+                // load_sbit_image; linearHoriAdvance still from `hmtx`, and the
+                // bbox is the bitmap's (ft_bitmap_glyph_bbox)
+                let (_, aw) = self.sfnt().hmetrics(gid);
+                let (left, top) = (m.hori_bearing_x as i64 * 64, m.hori_bearing_y as i64 * 64);
+                let (width, height) = (m.width as i64 * 64, m.height as i64 * 64);
+                let metrics = GlyphMetrics {
+                    width,
+                    height,
+                    hori_bearing_x: left,
+                    hori_bearing_y: top,
+                    hori_advance: m.hori_advance as i64 * 64,
+                    linear_hori_advance: super::outline::mul_div(aw as i64, self.size.x_scale, 64),
+                    bbox,
+                };
+                return Ok((Outline::default(), metrics));
+            }
+        }
         let (xs, ys) = if no_scale { (0x10000, 0x10000) } else { (self.size.x_scale, self.size.y_scale) };
         let (mut o, advance) = self.sfnt().load_glyph_advance(gid, xs, ys)?;
         let cb = if o.points.is_empty() { BBox::default() } else { o.cbox() };
@@ -189,6 +234,12 @@ impl FtFont {
             bbox,
         };
         Ok((o, m))
+    }
+
+    /// The bitmap metrics of `gid` in the selected strike (None: an outline
+    /// glyph).
+    pub fn bitmap_metrics(&self, gid: u32) -> Option<super::sbit::SbitMetrics> {
+        super::sbit::glyph_metrics(self.sfnt(), self.strike.as_ref()?, gid)
     }
 
     /// `FT_Get_Kerning` (mode 0 default, 1 unfitted, 2 unscaled), 26.6.
@@ -254,13 +305,22 @@ impl FtFont {
             if g.index == 0 {
                 continue;
             }
-            let Ok(mut o) = self.sfnt().load_glyph(g.index, self.size.x_scale, self.size.y_scale) else {
-                continue;
+            let gb = match self.bitmap_metrics(g.index) {
+                Some(m) => {
+                    pen.0 += g.x_offset as i64;
+                    pen.1 += g.y_offset as i64;
+                    bitmap_cbox(&m)
+                }
+                None => {
+                    let Ok(mut o) = self.sfnt().load_glyph(g.index, self.size.x_scale, self.size.y_scale) else {
+                        continue;
+                    };
+                    pen.0 += g.x_offset as i64;
+                    pen.1 += g.y_offset as i64;
+                    o.translate(pen.0, pen.1);
+                    o.cbox()
+                }
             };
-            pen.0 += g.x_offset as i64;
-            pen.1 += g.y_offset as i64;
-            o.translate(pen.0, pen.1);
-            let gb = o.cbox();
             bbox.x_min = bbox.x_min.min(gb.x_min);
             bbox.x_max = bbox.x_max.max(gb.x_max);
             bbox.y_min = bbox.y_min.min(gb.y_min);
@@ -387,6 +447,14 @@ pub fn layout_with_fallbacks_used(fonts: &[&FtFont], text: &[u32]) -> (Vec<(usiz
     (glyphs, used_fallbacks)
 }
 
+/// `ft_bitmap_glyph_bbox` of a bitmap glyph, which stays where it is:
+/// `FT_Glyph_Transform` cannot move bitmaps (matplotlib's `set_text`
+/// ignores that error).
+fn bitmap_cbox(m: &super::sbit::SbitMetrics) -> BBox {
+    let (left, top) = (m.hori_bearing_x as i64 * 64, m.hori_bearing_y as i64 * 64);
+    BBox { x_min: left, y_min: top - m.height as i64 * 64, x_max: left + m.width as i64 * 64, y_max: top }
+}
+
 /// `FT2Font::set_text` with fallbacks and angle 0: (advance, bbox) in 26.6,
 /// the characters of missing glyphs or glyphs from fonts flagged as last
 /// resort (`warn[font]`), and the fonts named in the warning (matplotlib's
@@ -406,13 +474,22 @@ pub fn set_text_with_fallbacks(fonts: &[&FtFont], text: &[u32], warn: &[bool]) -
         if warn.get(*f).copied().unwrap_or(false) {
             missing.push(text[g.cluster as usize]);
         }
-        let Ok(mut o) = fonts[*f].sfnt().load_glyph(g.index, fonts[*f].size.x_scale, fonts[*f].size.y_scale) else {
-            continue;
+        let gb = match fonts[*f].bitmap_metrics(g.index) {
+            Some(m) => {
+                pen.0 += g.x_offset as i64;
+                pen.1 += g.y_offset as i64;
+                bitmap_cbox(&m)
+            }
+            None => {
+                let Ok(mut o) = fonts[*f].sfnt().load_glyph(g.index, fonts[*f].size.x_scale, fonts[*f].size.y_scale) else {
+                    continue;
+                };
+                pen.0 += g.x_offset as i64;
+                pen.1 += g.y_offset as i64;
+                o.translate(pen.0, pen.1);
+                o.cbox()
+            }
         };
-        pen.0 += g.x_offset as i64;
-        pen.1 += g.y_offset as i64;
-        o.translate(pen.0, pen.1);
-        let gb = o.cbox();
         bbox.x_min = bbox.x_min.min(gb.x_min);
         bbox.x_max = bbox.x_max.max(gb.x_max);
         bbox.y_min = bbox.y_min.min(gb.y_min);

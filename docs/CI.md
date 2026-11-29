@@ -4,7 +4,8 @@
 
 [CI workflow](../.github/workflows/ci.yml) 在 branch push、pull request、手動執行與 release 呼叫時啟動。
 同一分支／PR 的新版本會取消舊 CI；release 呼叫依 tag 分組，不會被 branch CI 取消。
-Linux x86_64／Ubuntu 24.04，Python 3.11、3.12、3.13 分別建置 release extension，執行：
+Linux x86_64／Ubuntu 24.04，Python 3.11、3.12、3.13、3.14、3.15 分別建置 release extension，執行：
+（Python 3.15 使用 NumPy 2.5.5，因 NumPy 2.3 沒有 3.15 的 wheel；其餘版本為 2.3.5。）
 
 - Python／Cargo／lockfile 版本檢查。
 - 以 `tools/vendor_deps.py` 重新產生內建的 cycler／pyparsing／python-dateutil／six，必須與提交內容完全相同。
@@ -18,6 +19,12 @@ Linux x86_64／Ubuntu 24.04，Python 3.11、3.12、3.13 分別建置 release ext
   `test_numpy_only.py` 以不含 site-packages、只有 NumPy 的子行程繪圖，與完整環境比較。
 - 全部自有繪圖案例；PNG 逐像素一致，EPS 內容一致；SVG／PDF 的內嵌影像由本專案編碼
   （`COMPARE_DECODE_IMAGES=1`：解碼後像素相同，其餘內容仍須逐位元組相同）。
+
+**Windows**（Windows Server 2025、MSVC）以 Python 3.11、3.14、3.15 執行相同的 Rust 測試、
+`tests/unit`、`tests/lowlevel`、模型與四格式繪圖比較，參考端為 Matplotlib 3.11.2 的 Windows wheel。
+腳本在 Git Bash 執行；`.gitattributes` 讓文字檔在 Windows 也以 LF 取出，內建資料與 Linux 相同。
+Windows 不安裝 Linux 的字型套件，系統沒有 `.otf` 字型時 CFF 字型比較會註明沒有可比較的字型。
+Windows 的系統字型含可變字型與內嵌點陣字（Calibri、Cambria、Courier New 等），`diff_ft2font_api.py` 逐一比較；`diff_font_strikes.py` 另以 fontTools 為 DejaVu Sans 加入各種 index／image 格式（含組合字形與 FreeType 改用外框的情形）的點陣字，在所有平台與 FreeType 比較。
 
 另一項工作在 **Python 3.10 只安裝 NumPy** 的虛擬環境執行本專案（參考端仍為 Python 3.12 的 Matplotlib 3.11.2）：
 
@@ -66,8 +73,8 @@ COMPARE_RS_PYTHON=/tmp/numpy-only/bin/python COMPARE_DECODE_IMAGES=1 \
 [Release workflow](../.github/workflows/release.yml) 由 `vX.Y.Z` tag push 觸發，流程如下：
 
 1. 檢查 tag、`pyproject.toml`、`Cargo.toml`、`Cargo.lock` 相符，且存在該版 release notes。
-2. 呼叫完整 CI；同時建置 CPython 3.10／3.11／3.12／3.13 的 manylinux_2_28 x86_64 wheel 與 sdist。
-3. 每個 wheel 安裝到乾淨 venv（只會一併安裝 NumPy），確認沒有其他套件，
+2. 呼叫完整 CI；同時建置 CPython 3.10～3.15 的 manylinux_2_28 x86_64 與 Windows x86_64 wheel 及 sdist。
+3. 每個 wheel 在各自平台安裝到乾淨 venv（只會一併安裝 NumPy），確認沒有其他套件，
    測試可變 boxplot、mathtext、constrained layout、等高線、三角網格與 PNG／SVG／PDF／EPS。
 4. 從不可變的 `v0.0.1` tag 建置原始 wheel，與目前版在同一 Python／NumPy 環境交錯量測。
    每版預熱 1 次、量測 5 次，使用完全相同的 30 × 180 箱形圖、每箱 100 樣本。

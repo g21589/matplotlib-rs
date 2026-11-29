@@ -12,6 +12,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "python")
 from matplotlib_rs._mplrs import FT2Font as RsFont  # noqa: E402
 
 FONTS = sorted(glob.glob("/usr/share/fonts/opentype/**/*.otf", recursive=True))
+if sys.platform == "win32":
+    FONTS = sorted(glob.glob(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "*.otf")))
 MOVETO, LINETO, CURVE4, CLOSEPOLY = 1, 2, 4, 79
 
 
@@ -51,6 +53,9 @@ def decompose(points, tags, contours):
 
 
 def main():
+    if not FONTS:
+        print("cff font diff: no OpenType CFF (.otf) fonts installed, nothing compared")
+        return 0
     rng = np.random.default_rng(1)
     nfail = nglyph = 0
     for path in FONTS:

@@ -529,6 +529,13 @@ impl FontManager {
 
 static FONT_FILES: LazyLock<Mutex<HashMap<(String, u32), Arc<FontData>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Whether `fname` is matplotlib's bundled Last Resort font, with `/` or (on
+/// Windows) `\` as the path separator.
+fn is_mpl_data_last_resort(fname: &str) -> bool {
+    let Some(dir) = fname.strip_suffix("LastResortHE-Regular.ttf") else { return false };
+    dir.ends_with(['/', '\\']) && dir.contains("mpl-data")
+}
+
 /// Load (and cache) a font file.
 pub fn load_font_data(path: &str, index: u32) -> Option<Arc<FontData>> {
     let key = (path.to_string(), index);
@@ -597,7 +604,7 @@ pub fn resolve_font(prop: &FontProperties) -> Option<Arc<ResolvedFont>> {
         .unwrap()
         .ttflist
         .iter()
-        .find(|e| e.fname.ends_with("/LastResortHE-Regular.ttf") && e.fname.contains("mpl-data"))
+        .find(|e| is_mpl_data_last_resort(&e.fname))
         .map(|e| e.fname.clone());
     let mut last_resort = None;
     if let Some(lr) = lr_path {
@@ -618,4 +625,17 @@ pub fn resolve_font(prop: &FontProperties) -> Option<Arc<ResolvedFont>> {
     }
     cache.insert(key, r.clone());
     Some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_mpl_data_last_resort;
+
+    #[test]
+    fn last_resort_font_found_with_either_path_separator() {
+        assert!(is_mpl_data_last_resort("/site-packages/matplotlib_rs/mpl-data/fonts/ttf/LastResortHE-Regular.ttf"));
+        assert!(is_mpl_data_last_resort(r"C:\Python314\Lib\site-packages\matplotlib_rs\mpl-data\fonts\ttf\LastResortHE-Regular.ttf"));
+        assert!(!is_mpl_data_last_resort("/usr/share/fonts/LastResortHE-Regular.ttf"));
+        assert!(!is_mpl_data_last_resort("/mpl-data/fonts/ttf/NotLastResortHE-Regular.ttf"));
+    }
 }

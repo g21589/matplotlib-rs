@@ -120,7 +120,7 @@ class FT2Font:
         self.postscript_name = self._f.postscript_name
         self.num_glyphs = self._f.num_glyphs
         self.units_per_EM = self._f.units_per_em
-        self.num_fixed_sizes = 0
+        self.num_fixed_sizes = 0  # (set by _init_face)
         self.num_named_instances = 0
         self.scalable = True
         self._last = (0.0, 0.0, 0.0)
@@ -180,9 +180,16 @@ class FT2Font:
             if fmt != 0x30000:
                 flags |= FaceFlags.GLYPH_NAMES
         if self._table("fvar"):
-            flags |= FaceFlags.MULTIPLE_MASTERS | FaceFlags.VARIATION
+            # (FreeType sets VARIATION only once coordinates other than the
+            # default instance's are applied)
+            flags |= FaceFlags.MULTIPLE_MASTERS
         if self._table("COLR") and self._table("CPAL") or self._table("sbix") or self._table("CBDT"):
             flags |= FaceFlags.COLOR
+        self.num_fixed_sizes, sbix_overlay = self._count_strikes()
+        if self.num_fixed_sizes:
+            flags |= FaceFlags.FIXED_SIZES
+        if sbix_overlay:
+            flags |= FaceFlags.SBIX_OVERLAY
         self.face_flags = flags
         style = StyleFlags.NORMAL
         if os2 is not None:
@@ -198,6 +205,29 @@ class FT2Font:
                 style |= StyleFlags.ITALIC
         self.style_flags = style
         self.num_faces = 1
+
+    def _count_strikes(self):
+        """The embedded bitmap strikes, as FreeType's ``tt_face_load_sbit``
+        counts them: (number of strikes, whether ``sbix`` overlays outlines)."""
+        import struct
+        table = self._table("CBLC") or self._table("EBLC") or self._table("bloc")
+        if table:
+            if len(table) < 8:
+                return 0, False
+            version, count = struct.unpack(">II", table[:8])
+            if not (version & 0xFFFF0000 in (0x20000, 0x30000)
+                    or version & 0xFFFF in (0x200, 0x300)) or count >= 0x10000:
+                return 0, False
+            count = min(count, (len(table) - 8) // 48)
+            data = self._table("CBDT") or self._table("EBDT") or self._table("bdat")
+            return (count if data else 0), False
+        table = self._table("sbix")
+        if not table or len(table) < 8:
+            return 0, False
+        version, sflags, count = struct.unpack(">HHI", table[:8])
+        if version < 1 or sflags not in (1, 3) or count >= 0x10000:
+            return 0, False
+        return min(count, (len(table) - 8) // 4), sflags == 3
 
     def set_charmap(self, i):
         self._f.set_charmap(int(i))

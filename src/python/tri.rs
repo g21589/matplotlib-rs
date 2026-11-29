@@ -6,7 +6,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
-use crate::mpl::tri::{self, Triangulation, TriContourGenerator, TrapezoidMapTriFinder, XY};
+use crate::mpl::tri::{self, Shuffle, Triangulation, TriContourGenerator, TrapezoidMapTriFinder, XY};
 
 #[pyclass(name = "Triangulation", module = "matplotlib_rs._mplrs")]
 pub struct PyTriangulation {
@@ -155,10 +155,20 @@ impl PyTrapezoidMapTriFinder {
         PyTrapezoidMapTriFinder { triangulation, inner: None }
     }
 
-    fn initialize(&mut self, py: Python<'_>) -> PyResult<()> {
+    /// `initialize(shuffle=None)`: *shuffle* names the C++ library whose
+    /// `std::shuffle` orders the edges ("libstdc++10", "libstdc++11" or
+    /// "msvc"); by default, that of matplotlib's wheel for this platform and
+    /// Python version, so that `get_tree_stats()` agrees with it.
+    #[pyo3(signature = (shuffle=None))]
+    fn initialize(&mut self, py: Python<'_>, shuffle: Option<&str>) -> PyResult<()> {
+        let shuffle = match shuffle {
+            None => Shuffle::of_matplotlib_wheel(py.version_info().minor),
+            Some(name) => Shuffle::from_name(name)
+                .ok_or_else(|| PyValueError::new_err(format!("unknown std::shuffle {name:?}")))?,
+        };
         let mut t = self.triangulation.borrow_mut(py);
         t.inner.ensure_neighbors();
-        self.inner = Some(TrapezoidMapTriFinder::new(&t.inner).map_err(PyRuntimeError::new_err)?);
+        self.inner = Some(TrapezoidMapTriFinder::new(&t.inner, shuffle).map_err(PyRuntimeError::new_err)?);
         Ok(())
     }
 

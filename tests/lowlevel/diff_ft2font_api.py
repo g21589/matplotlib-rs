@@ -11,6 +11,8 @@ from matplotlib import ft2font as mft
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "python"))
 from matplotlib_rs import ft2font as rft  # noqa: E402
 
+FONTDIR = os.path.join(os.path.dirname(mft.__file__), "mpl-data", "fonts", "ttf")
+
 PROPS = ["family_name", "style_name", "postscript_name", "num_glyphs", "units_per_EM",
          "bbox", "ascender", "descender", "height", "max_advance_width",
          "max_advance_height", "underline_position", "underline_thickness",
@@ -28,12 +30,17 @@ def main():
     rng = np.random.default_rng(2)
     nfail = 0
     paths = sorted({f.fname for f in fm.fontManager.ttflist if not f.fname.endswith(".ttc")})
+    kinds = {}  # kind of difference -> {font: count}
 
     def fail(msg):
         nonlocal nfail
         nfail += 1
         if nfail < 30:
             print(msg)
+        font, what = msg.split(": ", 1)
+        kind = what.split()[0]
+        kinds.setdefault(kind, {}).setdefault(font, 0)
+        kinds[kind][font] += 1
 
     for path in paths:
         m = mft.FT2Font(path)
@@ -75,7 +82,53 @@ def main():
                   for it in r._layout(s, rft.LoadFlags.NO_HINTING)]
             if lm != lr:
                 fail(f"{name}: _layout {s!r}\n  mpl={lm}\n  rs ={lr}")
+    nfail += postscript_name_cases()
+    for kind, fonts in sorted(kinds.items()):
+        print(f"  {kind}: {sum(fonts.values())} in {len(fonts)} fonts: "
+              + ", ".join(f"{f} ({n})" for f, n in sorted(fonts.items())))
     print(f"ft2font api diff: {nfail} failures over {len(paths)} fonts")
+    return nfail
+
+
+def postscript_name_cases():
+    """postscript_name of DejaVu Sans with edited name tables (FreeType's
+    sfnt_get_ps_name: platforms, encodings, languages, invalid characters)."""
+    import tempfile
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.tables._n_a_m_e import NameRecord
+
+    def rec(pid, eid, lid, s):
+        r = NameRecord()
+        r.platformID, r.platEncID, r.langID, r.nameID, r.string = pid, eid, lid, 6, s
+        return r
+
+    cases = {
+        "none": [],
+        "windows symbol": [rec(3, 0, 0x409, "Sym-Name")],
+        "windows full unicode": [rec(3, 10, 0x409, "Enc10-Name")],
+        "invalid characters": [rec(3, 1, 0x409, "Has Space (x)/[y]")],
+        "non-ascii": [rec(3, 1, 0x409, "Ab\u00e9c\u4e2dd")],
+        "windows all invalid": [rec(3, 1, 0x409, "  "), rec(1, 0, 0, "Mac-Name")],
+        "windows empty": [rec(3, 1, 0x409, ""), rec(1, 0, 0, "MacAfterEmpty")],
+        "two us english": [rec(3, 1, 0x409, "First"), rec(3, 1, 0x409, "Second")],
+        "other languages": [rec(3, 1, 0x404, "Lang404"), rec(3, 1, 0x411, "Lang411")],
+        "us english later": [rec(3, 1, 0x404, "Lang404"), rec(3, 1, 0x409, "US")],
+        "mac languages": [rec(1, 0, 11, "MacJa"), rec(1, 0, 12, "MacOther")],
+        "unicode platform": [rec(0, 3, 0, "UniOnly")],
+    }
+    src = os.path.join(FONTDIR, "DejaVuSans.ttf")
+    nfail = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, (case, records) in enumerate(cases.items()):
+            font = TTFont(src)
+            font["name"].names = [r for r in font["name"].names if r.nameID != 6] + records
+            path = os.path.join(tmp, f"{i}.ttf")
+            font.save(path)
+            m, r = mft.FT2Font(path).postscript_name, rft.FT2Font(path).postscript_name
+            if m != r:
+                nfail += 1
+                print(f"postscript_name, {case}: mpl={m!r} rs={r!r}")
+    print(f"postscript_name: {len(cases)} edited name tables, {nfail} failures")
     return nfail
 
 

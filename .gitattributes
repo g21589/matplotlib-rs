@@ -1,0 +1,4 @@
+# Check out text files with LF line endings on every platform (also on
+# Windows, where Git converts them to CRLF by default), so the bundled
+# mpl-data files, vendored packages and test data are the same everywhere.
+* text=auto eol=lf

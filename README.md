@@ -36,7 +36,8 @@ pip install matplotlib-rs
 
 | Platform | Support |
 | --- | --- |
-| Linux x86_64 (glibc ≥ 2.28), CPython 3.10–3.13 | Prebuilt wheels, tested in CI and in every release |
+| Linux x86_64 (glibc ≥ 2.28), CPython 3.10–3.15 | Prebuilt wheels, tested in CI and in every release |
+| Windows x86_64, CPython 3.10–3.15 | Prebuilt wheels, tested in CI (3.11, 3.14 and 3.15) and in every release |
 | Other platforms and Python versions | Builds from the source distribution, but hasn't been tested yet |
 
 The only runtime dependency is **NumPy ≥ 1.25**. In a fresh environment, installing adds only `matplotlib-rs` and `numpy`.
@@ -201,8 +202,9 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 
 ### Known limitations
 
-- **Validated scope.** Testing covers non-interactive rendering with Agg and the vector backends on Linux x86_64. GUI backends, interactive use, external TeX and movie tools, and other platforms haven't been tested yet.
+- **Validated scope.** Testing covers non-interactive rendering with Agg and the vector backends on Linux x86_64 and Windows x86_64. GUI backends, interactive use, external TeX and movie tools, and other platforms (such as macOS) haven't been tested yet.
 - **Official gallery.** In the last full run (0.0.1), the PNG output of 508 of 544 image-producing gallery scripts (93.4%) was identical to Matplotlib's. The other 36 had pixel differences, and no script failed with an error. The details are in the [0.0.1 validation report][release-001].
+- **Fonts with embedded bitmaps.** Many Windows fonts (such as Calibri and Courier New) and CJK fonts contain bitmaps for some pixel sizes. At those sizes FreeType loads bitmap glyphs, and Matplotlib 3.11.2 loses that text in Agg output, because it moves each glyph with a transform that FreeType applies to outlines only. matplotlib-rs draws the outlines there. The `FT2Font` API (`set_size`, `load_glyph`, `set_text`, `_layout`) uses the bitmaps as FreeType does.
 - **Embedded images.** Images embedded in SVG and PDF files are compressed by matplotlib-rs rather than Pillow. Their bytes differ from Matplotlib's files, but they decode to the same pixels.
 - **Image codecs.** AVIF and palette TIFF files can't be read. JPEG and AVIF use different codecs from Pillow, so their output isn't guaranteed to be identical. For images with more than 256 colors, GIF palettes differ from Pillow's, and file sizes differ by 1–25%.
 - **Pie charts and violin plots** run at about Matplotlib's speed. Pie charts still create one Python object per wedge, and violin plots spend most of their time in the NumPy density estimate.
@@ -247,7 +249,8 @@ Every comparison uses **Matplotlib 3.11.2** as the reference, with the Agg backe
 | Large-data chart benchmark | 24/24 chart types pixel-identical |
 | Python 3.10 with only NumPy installed, compared with Matplotlib on Python 3.12 | All 59 plotting cases identical. The minimum supported NumPy, 1.25.2, is tested too. |
 | Low-level renderer and font tests against Matplotlib's C++ Agg and FreeType | Renderer, path collections, TrueType and CFF glyphs and the `ft2font` API are identical |
-| kiwi port compared with kiwisolver | 6 constrained layouts are bit-identical, and 400 random systems agree within 1e-9 |
+| Embedded bitmap strikes (`EBLC`/`EBDT`) against FreeType | `FT2Font` sizes, glyph metrics and paths, `set_text` extents and `_layout` are identical for fonts in every index and image format, compound glyphs included |
+| kiwi port compared with kiwisolver | 6 constrained layouts are bit-identical when kiwisolver's variables lie in memory in creation order (usual with glibc) and within 1e-12 otherwise, and 400 random systems agree within 1e-9 |
 | `mpl2014` port compared with ContourPy | 3,600 line and fill results from 200 random fields are bit-identical |
 | Bundled qhull compared with Matplotlib's `_qhull` | 150 point sets give identical triangles and neighbor arrays |
 | Image resampling compared with Matplotlib's `_image.resample` | All 7,880 cases are bit-identical |
@@ -257,7 +260,7 @@ The [CI/CD documentation][ci-doc] describes how these checks run. The [0.0.1 val
 
 ## Development
 
-You need a stable Rust toolchain, a C compiler and Python 3.11–3.13. matplotlib-rs itself supports Python 3.10, but the reference Matplotlib 3.11.2 used by the tests needs 3.11 or later. `requirements-ci.txt` pins the reference packages and build tools:
+You need a stable Rust toolchain, a C compiler and Python 3.11–3.15. matplotlib-rs itself supports Python 3.10, but the reference Matplotlib 3.11.2 used by the tests needs 3.11 or later. `requirements-ci.txt` pins the reference packages and build tools. On Windows, run the scripts in Git Bash, with MSVC (Visual Studio Build Tools) as the C compiler, and activate the environment with `source .venv/Scripts/activate`:
 
 ```bash
 git clone https://github.com/g21589/matplotlib-rs.git
@@ -265,7 +268,7 @@ cd matplotlib-rs
 python -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements-ci.txt
 
-sh scripts/dev_build.sh --locked   # build the extension into python/matplotlib_rs (Linux)
+sh scripts/dev_build.sh --locked   # build the extension into python/matplotlib_rs
 sh scripts/test_rust.sh            # Rust unit tests
 bash scripts/ci_test.sh            # the full CI suite: unit, low-level and image comparisons
 ```
@@ -294,7 +297,7 @@ maturin sdist --out dist                      # source distribution
 Pushing a `vX.Y.Z` tag starts the release workflow:
 
 1. It checks that the tag and the versions in `pyproject.toml`, `Cargo.toml` and `Cargo.lock` match, and that release notes exist for that version.
-2. It runs the full CI suite and builds manylinux_2_28 x86_64 wheels for CPython 3.10–3.13, plus a source distribution.
+2. It runs the full CI suite and builds manylinux_2_28 x86_64 and Windows x86_64 wheels for CPython 3.10–3.15, plus a source distribution.
 3. It installs each wheel in a clean environment that has only NumPy and renders sample figures in PNG, SVG, PDF and EPS.
 4. It benchmarks 5,400 boxplots against `v0.0.1` on the same runner. The release requires identical pixels and a median build time at least 10× faster.
 5. It publishes the GitHub release with `SHA256SUMS`. PyPI then receives the same verified files through Trusted Publishing.

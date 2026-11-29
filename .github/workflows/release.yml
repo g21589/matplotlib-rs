@@ -35,12 +35,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.11', '3.12', '3.13']
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+          allow-prereleases: true
       - name: Build portable Linux x86_64 wheel
         uses: PyO3/maturin-action@v1
         with:
@@ -59,6 +60,46 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-py${{ matrix.python }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  wheels-windows:
+    needs: validate
+    name: Wheel Python ${{ matrix.python }} (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+      - name: Build Windows x86_64 wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: x64
+          args: --release --locked --out dist --interpreter python
+      - name: Install and test wheel with NumPy as its only dependency
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-smoke"
+          smoke="$RUNNER_TEMP/wheel-smoke/Scripts/python.exe"
+          "$smoke" -m pip install dist/*.whl
+          "$smoke" -m pip list
+          version="${GITHUB_REF_NAME#v}"
+          env -u PYTHONPATH "$smoke" scripts/smoke_wheel.py "$version" --output "$RUNNER_TEMP/smoke-output"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-windows-py${{ matrix.python }}
           path: dist/*.whl
           if-no-files-found: error
 
@@ -130,7 +171,7 @@ jobs:
           if-no-files-found: warn
 
   publish:
-    needs: [test, wheels, sdist, performance]
+    needs: [test, wheels, wheels-windows, sdist, performance]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
