@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 *.so
+*.pyd
 /build
 /dist
 *.egg-info

@@ -11,7 +11,7 @@ Python 層包含依 Matplotlib 3.11 調整的模組，原生核心經 PyO3 與 N
 ## 安裝
 
 需要 Python 3.10 以上；唯一的執行期依賴是 NumPy 1.25 以上。
-Linux x86_64、glibc 2.28 以上、CPython 3.10～3.13 可直接安裝預編譯 wheel：
+Linux x86_64（glibc 2.28 以上）與 Windows x86_64 的 CPython 3.10～3.15 可直接安裝預編譯 wheel：
 
 ```bash
 python -m pip install matplotlib-rs==0.0.7
@@ -20,7 +20,7 @@ python -m pip list   # 只會多出 matplotlib-rs 與 numpy
 
 PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v0.0.7) 使用完全相同的已測試套件；
 Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
-發布流程在只有 NumPy 的乾淨環境測試每個 wheel；本機與 CI 實測 Linux x86_64，其他平台尚未驗證。
+發布流程在只有 NumPy 的乾淨環境測試每個 wheel；CI 實測 Linux x86_64 與 Windows x86_64（3.11、3.14、3.15），macOS 等其他平台尚未驗證。
 
 從 release 原始碼安裝：
 
@@ -28,7 +28,7 @@ Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 git clone --branch v0.0.7 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate   # Windows（Git Bash）：source .venv/Scripts/activate
 python -m pip install --upgrade pip
 python -m pip install .
 ```
@@ -381,7 +381,7 @@ python tests/bench/legends.py --rounds 5 --output tests/output/legends
 python -m pip install 'maturin>=1.5,<2' 'matplotlib==3.11.2'
 python -m pip install -e .
 
-# Linux：編譯並把 extension 放入 Python 原始碼目錄。
+# 編譯並把 extension 放入 Python 原始碼目錄（Linux；Windows 請在 Git Bash 執行）。
 sh scripts/dev_build.sh --locked
 export PYTHONPATH="$PWD/python"
 export MPLBACKEND=Agg
@@ -415,9 +415,9 @@ maturin sdist --out dist
 
 ## CI 與版本發布
 
-GitHub Actions 在 push／PR 執行 Python 3.11～3.13 的 Rust、單元、底層與四格式圖形比較，
+GitHub Actions 在 push／PR 執行 Linux 上 Python 3.11～3.15、Windows 上 Python 3.11／3.14／3.15 的 Rust、單元、底層與四格式圖形比較，
 並另以 **Python 3.10 只安裝 NumPy** 的環境對 Matplotlib 3.11.2 跑同一套比較（含 NumPy 1.25.2 最低版本）。
-推送 `vX.Y.Z` 標籤後，發布流程會檢查版本一致性、執行測試、建置 CPython 3.10～3.13 的 wheel 與 sdist、
+推送 `vX.Y.Z` 標籤後，發布流程會檢查版本一致性、執行測試、建置 CPython 3.10～3.15 的 Linux 與 Windows wheel 及 sdist、
 在只有 NumPy 的乾淨環境驗證 wheel，並與 0.0.1 基準版交錯量測 5,400 個箱形圖。
 必須像素一致且建圖中位數至少加速 10 倍，才能發布 GitHub Release。
 GitHub Release 成功後，PyPI 流程會沿用同一組已驗證的套件，以 Trusted Publishing 發布。

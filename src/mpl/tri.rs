@@ -572,7 +572,48 @@ pub fn contour_to_segs(contour: &[ContourLine]) -> (Vec<[f64; 2]>, Vec<u8>) {
 }
 
 // ---------------------------------------------------------------------------
-// std::mt19937 and libstdc++'s std::shuffle
+// std::mt19937 and the C++ standard libraries' std::shuffle
+
+/// Which C++ standard library's `std::shuffle(first, last, mt19937&)` puts
+/// the edges in the order matplotlib's `TrapezoidMapTriFinder` inserts them.
+/// The order decides the trees (`get_tree_stats()`), which therefore differ
+/// between matplotlib builds; the triangles found do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shuffle {
+    /// libstdc++ of GCC 10 and earlier: `uniform_int_distribution`
+    /// downscales by division (matplotlib's manylinux2014 wheels, CPython
+    /// 3.11 to 3.13).
+    Libstdcxx10,
+    /// libstdc++ of GCC 11 and later: Lemire's nearly divisionless method
+    /// (matplotlib's manylinux_2_28 wheels, CPython 3.14 and later).
+    Libstdcxx11,
+    /// Microsoft's STL (matplotlib's Windows wheels): one element at a time,
+    /// with Lemire's method.
+    Msvc,
+}
+
+impl Shuffle {
+    /// The library of the official matplotlib 3.11 wheel for this platform
+    /// and CPython `minor` version (3.`minor`).
+    pub fn of_matplotlib_wheel(minor: u8) -> Self {
+        if cfg!(windows) {
+            Shuffle::Msvc
+        } else if minor >= 14 {
+            Shuffle::Libstdcxx11
+        } else {
+            Shuffle::Libstdcxx10
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "libstdc++10" => Some(Shuffle::Libstdcxx10),
+            "libstdc++11" => Some(Shuffle::Libstdcxx11),
+            "msvc" => Some(Shuffle::Msvc),
+            _ => None,
+        }
+    }
+}
 
 pub struct Mt19937 {
     mt: [u32; 624],
@@ -611,9 +652,12 @@ impl Mt19937 {
     }
 
     /// libstdc++'s `uniform_int_distribution<unsigned long>{0, range-1}`
-    /// as of GCC 10 (which matplotlib's wheels are built with): downscaling
-    /// by division with rejection.
-    fn uniform(&mut self, range: u64) -> u64 {
+    /// (`range` at most 2**32 - 1): as of GCC 10, downscaling by division
+    /// with rejection; from GCC 11, Lemire's method.
+    fn uniform(&mut self, range: u64, shuffle: Shuffle) -> u64 {
+        if shuffle != Shuffle::Libstdcxx10 {
+            return self.lemire(range as u32) as u64;
+        }
         let urngrange = u32::MAX as u64;
         let scaling = urngrange / range;
         let past = range * scaling;
@@ -624,25 +668,53 @@ impl Mt19937 {
             }
         }
     }
+
+    /// A uniform integer in `[0, range)` by Lemire's nearly divisionless
+    /// method (D. Lemire, "Fast Random Integer Generation in an Interval",
+    /// 2019) on 32-bit outputs: libstdc++'s `_S_nd<uint64_t>` and Microsoft's
+    /// `_Rng_from_urng_v2`.
+    fn lemire(&mut self, range: u32) -> u32 {
+        let mut product = self.next_u32() as u64 * range as u64;
+        let mut low = product as u32;
+        if low < range {
+            let threshold = range.wrapping_neg() % range;
+            while low < threshold {
+                product = self.next_u32() as u64 * range as u64;
+                low = product as u32;
+            }
+        }
+        (product >> 32) as u32
+    }
 }
 
-/// libstdc++'s `std::shuffle(first, last, mt19937&)`.
-pub fn std_shuffle<T>(v: &mut [T], g: &mut Mt19937) {
+/// `std::shuffle(first, last, mt19937&)` of a C++ standard library.
+pub fn std_shuffle<T>(v: &mut [T], g: &mut Mt19937, shuffle: Shuffle) {
     let n = v.len() as u64;
     if n == 0 {
         return;
     }
+    if shuffle == Shuffle::Msvc {
+        // _Random_shuffle1 with _Rng_from_urng_v2 (Lemire's method)
+        for i in 1..n {
+            let j = g.lemire((i + 1) as u32) as u64;
+            if j != i {
+                v.swap(i as usize, j as usize);
+            }
+        }
+        return;
+    }
+    // libstdc++: two positions from one draw while their product fits
     let urngrange: u64 = u32::MAX as u64;
     if urngrange / n >= n {
         let mut i = 1u64;
         if n % 2 == 0 {
-            let j = g.uniform(2);
+            let j = g.uniform(2, shuffle);
             v.swap(i as usize, j as usize);
             i += 1;
         }
         while i != n {
             let swap_range = i + 1;
-            let x = g.uniform(swap_range * (swap_range + 1));
+            let x = g.uniform(swap_range * (swap_range + 1), shuffle);
             let (p0, p1) = (x / (swap_range + 1), x % (swap_range + 1));
             v.swap(i as usize, p0 as usize);
             i += 1;
@@ -652,7 +724,7 @@ pub fn std_shuffle<T>(v: &mut [T], g: &mut Mt19937) {
         return;
     }
     for i in 1..n {
-        let j = g.uniform(i + 1);
+        let j = g.uniform(i + 1, shuffle);
         v.swap(i as usize, j as usize);
     }
 }
@@ -1094,8 +1166,9 @@ impl TrapezoidMapTriFinder {
     }
 
     /// `initialize()`: build the trapezoid map of a triangulation (which
-    /// must have its neighbors).
-    pub fn new(triang: &Triangulation) -> Result<Self, String> {
+    /// must have its neighbors), inserting the edges in the order of
+    /// `shuffle`'s `std::shuffle`.
+    pub fn new(triang: &Triangulation, shuffle: Shuffle) -> Result<Self, String> {
         let npoints = triang.npoints();
         let mut points: Vec<TPoint> = Vec::with_capacity(npoints + 4);
         let mut empty = true;
@@ -1186,7 +1259,7 @@ impl TrapezoidMapTriFinder {
         let t0 = f.new_trap(np, np + 1, 0, 1);
         f.tree = f.new_node(NodeKind::Trap(t0));
         let mut rng = Mt19937::new(1234);
-        std_shuffle(&mut f.edges[2..], &mut rng);
+        std_shuffle(&mut f.edges[2..], &mut rng, shuffle);
         for index in 2..f.edges.len() {
             if !f.add_edge_to_tree(index) {
                 return Err("Triangulation is invalid".into());
@@ -1260,6 +1333,30 @@ mod tests {
             v = g.next_u32();
         }
         assert_eq!(v, 4123659995);
+    }
+
+    #[test]
+    fn shuffle_like_libstdcxx_of_gcc_11_and_later() {
+        // std::shuffle of 0..n with std::mt19937(1234), compiled with g++ 13:
+        // the first elements and the FNV-1a hash of the whole order
+        let expected: [(usize, &[usize], u64); 8] = [
+            (1, &[0], 4953163356653287321),
+            (2, &[1, 0], 11125488673309971922),
+            (3, &[1, 2, 0], 11570871483800784260),
+            (7, &[1, 3, 0, 5, 4, 6, 2], 3418754416083492892),
+            (10, &[5, 3, 0, 8, 2, 7, 1, 6], 16028598292050967380),
+            (64, &[42, 3, 13, 62, 38, 58, 57, 29], 6614223603262591085),
+            (1000, &[169, 625, 960, 294, 678, 670, 605, 349], 18330248083861403345),
+            // (more than 65535 elements: one draw per position)
+            (70000, &[42364, 12825, 55881, 68551, 31058, 30446, 35112, 65029], 6451148805650648053),
+        ];
+        for (n, first, fnv) in expected {
+            let mut v: Vec<usize> = (0..n).collect();
+            std_shuffle(&mut v, &mut Mt19937::new(1234), Shuffle::Libstdcxx11);
+            assert_eq!(&v[..first.len()], first, "n = {n}");
+            let hash = v.iter().fold(1469598103934665603u64, |h, &x| (h ^ x as u64).wrapping_mul(1099511628211));
+            assert_eq!(hash, fnv, "n = {n}");
+        }
     }
 }
 

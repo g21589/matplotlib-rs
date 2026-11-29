@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11', '3.12', '3.13']
+        python: ['3.11', '3.12', '3.13', '3.14', '3.15']
     env:
       MPLBACKEND: Agg
       PYTHONUNBUFFERED: '1'
@@ -31,6 +31,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+          allow-prereleases: true
           cache: pip
           cache-dependency-path: requirements-ci.txt
       - uses: dtolnay/rust-toolchain@stable
@@ -60,6 +61,58 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-evidence-py${{ matrix.python }}
+          path: tests/output/ci
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows:
+    # The same tests on Windows (MSVC build, Matplotlib's Windows wheels as
+    # the reference), without the Linux font packages.
+    name: Test Python ${{ matrix.python }} (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14', '3.15']
+    defaults:
+      run:
+        shell: bash
+    env:
+      MPLBACKEND: Agg
+      PYTHONUNBUFFERED: '1'
+      # (test logs are piped to tee: write them in UTF-8, not the ANSI code page)
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-windows-py${{ matrix.python }}
+          workspaces: |
+            . -> target
+            . -> target/rust-tests
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements-ci.txt
+      - name: Check versions and build extension
+        run: |
+          python scripts/check_version.py
+          PYTHON=python sh scripts/dev_build.sh --locked
+      - name: Rust tests and doctests
+        run: PYTHON=python sh scripts/test_rust.sh
+      - name: Python, renderer, fonts, model and four output formats
+        run: bash scripts/ci_test.sh
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-evidence-windows-py${{ matrix.python }}
           path: tests/output/ci
           if-no-files-found: warn
           retention-days: 14
