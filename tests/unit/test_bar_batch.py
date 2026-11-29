@@ -63,7 +63,7 @@ def state(fig, ax):
                 "stale_callback", "_original_facecolor", "_original_edgecolor"}
         attrs = sorted((k, repr(v)) for k, v in p.__dict__.items() if k not in skip)
         props = sorted((k, repr(v)) for k, v in p._rs_props().items() if k != "clip_path")
-        patches.append(re.sub(r" at 0x[0-9a-f]+", "", repr((attrs, props))))
+        patches.append(re.sub(r" at 0x[0-9a-fA-F]+", "", repr((attrs, props))))
     return (np.asarray(fig.canvas.buffer_rgba()).copy(), ax.dataLim.get_points().tolist(),
             ax.dataLim.minpos.tolist(), ax.viewLim.get_points().tolist(), patches,
             len(ax._children))
