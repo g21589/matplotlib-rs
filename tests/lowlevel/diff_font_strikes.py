@@ -170,7 +170,9 @@ def main():
             if nfail < 30:
                 print(msg)
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # (matplotlib's FT2Font keeps its file open: on Windows the fonts are
+    # released before the directory is removed)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         for k, (index_fmt, image_fmt) in enumerate(FORMATS):
             path = os.path.join(tmp, f"strikes-{index_fmt}-{image_fmt}.ttf")
             build(path, index_fmt, image_fmt, k)
@@ -205,6 +207,7 @@ def main():
                         lm = [(i.glyph_index, i.x, i.y) for i in m._layout(s, mft.LoadFlags.NO_HINTING)]
                         lr = [(i.glyph_index, i.x, i.y) for i in r._layout(s, rft.LoadFlags.NO_HINTING)]
                         check(lm == lr, f"{name}: {size}pt {dpi}dpi _layout {s!r}")
+            del m, r
     if not nbitmaps:
         nfail += 1
         print("FreeType loaded no bitmap glyph: the fonts do not test strikes")
