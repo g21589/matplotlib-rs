@@ -24,6 +24,7 @@ Linux x86_64／Ubuntu 24.04，Python 3.11、3.12、3.13、3.14、3.15 分別建�
 `tests/unit`、`tests/lowlevel`、模型與四格式繪圖比較，參考端為 Matplotlib 3.11.2 的 Windows wheel。
 腳本在 Git Bash 執行；`.gitattributes` 讓文字檔在 Windows 也以 LF 取出，內建資料與 Linux 相同。
 Windows 不安裝 Linux 的字型套件，系統沒有 `.otf` 字型時 CFF 字型比較會註明沒有可比較的字型。
+Windows 的系統字型含可變字型與內嵌點陣字（Calibri、Cambria、Courier New 等），`diff_ft2font_api.py` 逐一比較；`diff_font_strikes.py` 另以 fontTools 為 DejaVu Sans 加入各種 index／image 格式（含組合字形與 FreeType 改用外框的情形）的點陣字，在所有平台與 FreeType 比較。
 
 另一項工作在 **Python 3.10 只安裝 NumPy** 的虛擬環境執行本專案（參考端仍為 Python 3.12 的 Matplotlib 3.11.2）：
 

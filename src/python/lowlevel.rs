@@ -809,7 +809,9 @@ impl PyFont {
     fn new(path: &str, face_index: u32) -> PyResult<Self> {
         let data = crate::mpl::fonts::load_font_data(path, face_index)
             .ok_or_else(|| PyValueError::new_err(format!("cannot load font {path}")))?;
-        Ok(PyFont { inner: crate::font::FtFont::new(data), last: None })
+        let mut inner = crate::font::FtFont::new(data);
+        inner.embedded_bitmaps = true;
+        Ok(PyFont { inner, last: None })
     }
 
     /// A font from the bytes of a font file (`FT2Font(file-like)`).
@@ -817,7 +819,9 @@ impl PyFont {
     #[pyo3(signature = (data, face_index=0))]
     fn from_bytes(data: Vec<u8>, face_index: u32) -> PyResult<Self> {
         let d = crate::font::FontData::from_bytes(data, face_index).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(PyFont { inner: crate::font::FtFont::new(std::sync::Arc::new(d)), last: None })
+        let mut inner = crate::font::FtFont::new(std::sync::Arc::new(d));
+        inner.embedded_bitmaps = true;
+        Ok(PyFont { inner, last: None })
     }
 
     /// `load_glyph(gid, flags)` (unhinted; `no_scale` for `LoadFlags.NO_SCALE`):
