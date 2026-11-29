@@ -3,8 +3,8 @@
 [English](README.md) · 繁體中文
 
 以 Rust 實作繪圖與字型核心，提供與 Matplotlib 相容的 Python／`pyplot` 介面。
-目前發行版本為 `0.0.7`：重用 Rust 執行緒、減少頂點複製，並加速圖例與文字版面配置，
-畫布仍與 Matplotlib 逐像素相同；支援 **Python 3.10** 以上，執行期**只依賴 NumPy**。
+目前發行版本為 `0.0.8`，新增 Windows 預編譯套件與 CPython 3.14、3.15 支援，並改善字型相容性。
+支援 **Python 3.10** 以上，執行期**只依賴 NumPy**。
 Python 層包含依 Matplotlib 3.11 調整的模組，原生核心經 PyO3 與 NumPy 連接，
 處理 Agg 點陣化、字型、圖形物件、座標軸與影像重採樣。
 
@@ -14,11 +14,11 @@ Python 層包含依 Matplotlib 3.11 調整的模組，原生核心經 PyO3 與 N
 Linux x86_64（glibc 2.28 以上）與 Windows x86_64 的 CPython 3.10～3.15 可直接安裝預編譯 wheel：
 
 ```bash
-python -m pip install matplotlib-rs==0.0.7
+python -m pip install matplotlib-rs==0.0.8
 python -m pip list   # 只會多出 matplotlib-rs 與 numpy
 ```
 
-PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v0.0.7) 使用完全相同的已測試套件；
+PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v0.0.8) 使用完全相同的已測試套件；
 Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 發布流程在只有 NumPy 的乾淨環境測試每個 wheel；CI 實測 Linux x86_64 與 Windows x86_64（3.11、3.14、3.15），macOS 等其他平台尚未驗證。
 許多 Windows 字型（如 Calibri、Courier New）與中日韓字型在部分像素大小內嵌點陣字；在這些大小 FreeType 會載入點陣字形，而 Matplotlib 3.11.2 以只作用於外框的變換移動每個字形，Agg 輸出因此遺失這些文字。本專案在這些大小繪製外框；`FT2Font` API（`set_size`、`load_glyph`、`set_text`、`_layout`）則與 FreeType 一樣使用點陣字。
@@ -26,7 +26,7 @@ Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 從 release 原始碼安裝：
 
 ```bash
-git clone --branch v0.0.7 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.0.8 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m venv .venv
 source .venv/bin/activate   # Windows（Git Bash）：source .venv/Scripts/activate
@@ -40,7 +40,7 @@ pip 會透過 maturin 編譯 Rust extension 與內建的 qhull。
 
 Matplotlib 原本依賴的套件改由本專案提供，不需另外安裝：
 
-| Matplotlib 依賴 | matplotlib-rs 0.0.7 的作法 |
+| Matplotlib 依賴 | matplotlib-rs 0.0.8 的作法 |
 | --- | --- |
 | cycler、pyparsing、python-dateutil（含 six） | 純 Python，原樣內建於 `matplotlib_rs._vendor`（`tools/vendor_deps.py` 可重現）；已安裝的 cycler 會優先使用 |
 | kiwisolver（constrained layout） | Rust 移植 kiwi 1.5 求解器，運算順序與 kiwi 相同 |

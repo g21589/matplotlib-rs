@@ -54,7 +54,7 @@ If one of these packages is missing, the feature raises an `ImportError` that ex
 **Building from source** needs a stable Rust toolchain and a C compiler (gcc or clang on Linux, MSVC on Windows). pip uses maturin to compile the Rust extension and the bundled qhull:
 
 ```bash
-git clone --branch v0.0.7 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.0.8 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m pip install .
 ```
@@ -306,6 +306,7 @@ See the [CI/CD documentation][ci-doc] for details.
 
 | Version | Highlights |
 | --- | --- |
+| [0.0.8][rn-008] | Windows wheels, CPython 3.14 and 3.15, and improved FreeType compatibility |
 | [0.0.7][rn-007] | Reusable worker threads, shared vertex buffers, faster legend placement and text layout |
 | [0.0.6][rn-006] | Boxplot artists created only when read; parallel drawing of large artist batches |
 | [0.0.5][rn-005] | All image file reading and writing moved to Rust, with no Pillow; parallel PNG encoder |
@@ -355,6 +356,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [rn-005]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.5.md
 [rn-006]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.6.md
 [rn-007]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.7.md
+[rn-008]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.8.md
 [lic-cycler]: https://github.com/g21589/matplotlib-rs/blob/HEAD/licenses/LICENSE_CYCLER
 [lic-pyparsing]: https://github.com/g21589/matplotlib-rs/blob/HEAD/licenses/LICENSE_PYPARSING
 [lic-dateutil]: https://github.com/g21589/matplotlib-rs/blob/HEAD/licenses/LICENSE_DATEUTIL
