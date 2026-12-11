@@ -38,8 +38,8 @@ mlab = _api.lazy_module(
 mquiver = _api.lazy_module("matplotlib_rs.quiver")
 from matplotlib_rs.axes._base import (
     _AxesBase, _TransformedBoundsLocator, _process_plot_format)
-from matplotlib_rs.axes._secondary_axes import SecondaryAxis
-from matplotlib_rs.axes import _bar, _hist
+# _bar, _hist and _secondary_axes are imported by the methods that use
+# them (grouped_bar, hist, hist2d, secondary_xaxis/yaxis), not here.
 from matplotlib_rs.container import (
     BarContainer, ErrorbarContainer, PieContainer, StemContainer)
 from matplotlib_rs.text import Text
@@ -614,6 +614,7 @@ class Axes(_AxesBase):
             raise ValueError('secondary_xaxis location must be either '
                              'a float or "top"/"bottom"')
 
+        from matplotlib_rs.axes._secondary_axes import SecondaryAxis
         secondary_ax = SecondaryAxis(self, 'x', location, functions,
                                      transform, **kwargs)
         self.add_child_axes(secondary_ax)
@@ -658,6 +659,7 @@ class Axes(_AxesBase):
             raise ValueError('secondary_yaxis location must be either '
                              'a float or "left"/"right"')
 
+        from matplotlib_rs.axes._secondary_axes import SecondaryAxis
         secondary_ax = SecondaryAxis(self, 'y', location, functions,
                                      transform, **kwargs)
         self.add_child_axes(secondary_ax)
@@ -2618,6 +2620,7 @@ class Axes(_AxesBase):
             bottom = y
 
         # matplotlib_rs: many bars of a few styles are created at once.
+        from matplotlib_rs.axes import _bar
         patches = _bar.rectangles(
             self, left, bottom, width, height, facecolors, edgecolors,
             linewidths, hatches, patch_labels, kwargs, orientation)
@@ -7610,6 +7613,7 @@ such objects
             # this will automatically overwrite bins,
             # so that each histogram uses the same bins
             # matplotlib_rs: numpy's counts, computed in Rust for large data
+            from matplotlib_rs.axes import _hist
             m, bins = _hist.histogram(x[i], bins, weights=w[i], **hist_kwargs)
             tops.append(m)
         tops = np.array(tops, float)  # causes problems later if it's an int
@@ -7985,6 +7989,7 @@ such objects
         """
 
         # matplotlib_rs: numpy's histogram, counted in Rust for large data
+        from matplotlib_rs.axes import _hist
         h, xedges, yedges = _hist.histogram2d(x, y, bins=bins, range=range,
                                               density=density, weights=weights)
 

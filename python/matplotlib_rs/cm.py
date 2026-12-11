@@ -80,8 +80,8 @@ _LUTSIZE = mpl.rcParams['image.lut']
 def _make_builtin_cmap(name):
     """Construct the builtin colormap *name* (loading its data table)."""
     if name in _LISTED_NAMES:
-        from ._cm_listed import cmaps
-        return cmaps[name]
+        from . import _cm_listed
+        return _cm_listed._get_cmap(name)
     if name in _DATAD_NAMES:
         from ._cm import datad
         spec = datad[name]

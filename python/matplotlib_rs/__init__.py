@@ -1552,7 +1552,7 @@ def _preprocess_data(func=None, *, replace_names=None, label_namer=None):
             _preprocess_data,
             replace_names=replace_names, label_namer=label_namer)
 
-    sig = inspect.signature(func)
+    sig = _api._fast_signature(func) or inspect.signature(func)
     varargs_name = None
     varkwargs_name = None
     arg_names = []

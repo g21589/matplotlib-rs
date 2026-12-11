@@ -311,34 +311,63 @@ class BboxBase(TransformNode):
         """
         return self.get_points()[1]
 
+    # For a plain Bbox the points are already a (2, 2) float array, so the
+    # edge properties below are a comparison of two array elements instead
+    # of an np.min/np.max reduction (these are read thousands of times per
+    # figure during layout).  NaN still propagates, as with np.min/np.max:
+    # a NaN element is returned rather than silently dropped.  Other
+    # BboxBase subclasses (TransformedBbox and friends, whose points are
+    # computed) keep the general path.
     @property
     def xmin(self):
         """The left edge of the bounding box."""
+        if type(self) is Bbox:
+            points = self._points
+            a, b = points[0, 0], points[1, 0]
+            return a if a < b or a != a else b
         return np.min(self.get_points()[:, 0])
 
     @property
     def ymin(self):
         """The bottom edge of the bounding box."""
+        if type(self) is Bbox:
+            points = self._points
+            a, b = points[0, 1], points[1, 1]
+            return a if a < b or a != a else b
         return np.min(self.get_points()[:, 1])
 
     @property
     def xmax(self):
         """The right edge of the bounding box."""
+        if type(self) is Bbox:
+            points = self._points
+            a, b = points[0, 0], points[1, 0]
+            return a if a > b or a != a else b
         return np.max(self.get_points()[:, 0])
 
     @property
     def ymax(self):
         """The top edge of the bounding box."""
+        if type(self) is Bbox:
+            points = self._points
+            a, b = points[0, 1], points[1, 1]
+            return a if a > b or a != a else b
         return np.max(self.get_points()[:, 1])
 
     @property
     def min(self):
         """The bottom-left corner of the bounding box."""
+        if type(self) is Bbox:
+            points = self._points
+            return np.array([self.xmin, self.ymin])
         return np.min(self.get_points(), axis=0)
 
     @property
     def max(self):
         """The top-right corner of the bounding box."""
+        if type(self) is Bbox:
+            points = self._points
+            return np.array([self.xmax, self.ymax])
         return np.max(self.get_points(), axis=0)
 
     @property
@@ -684,6 +713,36 @@ class BboxBase(TransformNode):
         """Return a `Bbox` that contains all of the given *bboxes*."""
         if not len(bboxes):
             raise ValueError("'bboxes' cannot be empty")
+        # Fast path for plain Bboxes (the layout hot path: dozens of
+        # unions per figure, each previously four np.min/np.max
+        # reductions over per-bbox property lookups).  Any NaN falls back
+        # to the general path so NaNs propagate exactly as before.
+        x0 = y0 = np.inf
+        x1 = y1 = -np.inf
+        for bbox in bboxes:
+            if type(bbox) is not Bbox:
+                break
+            (ax0, ay0), (ax1, ay1) = bbox._points.tolist()
+            if ax0 != ax0 or ay0 != ay0 or ax1 != ax1 or ay1 != ay1:
+                break
+            if ax0 < x0:
+                x0 = ax0
+            if ax1 < x0:
+                x0 = ax1
+            if ay0 < y0:
+                y0 = ay0
+            if ay1 < y0:
+                y0 = ay1
+            if ax0 > x1:
+                x1 = ax0
+            if ax1 > x1:
+                x1 = ax1
+            if ay0 > y1:
+                y1 = ay0
+            if ay1 > y1:
+                y1 = ay1
+        else:
+            return Bbox._from_extents(x0, y0, x1, y1)
         x0 = np.min([bbox.xmin for bbox in bboxes])
         x1 = np.max([bbox.xmax for bbox in bboxes])
         y0 = np.min([bbox.ymin for bbox in bboxes])
@@ -696,6 +755,25 @@ class BboxBase(TransformNode):
         Return the intersection of *bbox1* and *bbox2* if they intersect, or
         None if they don't.
         """
+        if type(bbox1) is Bbox and type(bbox2) is Bbox:
+            x0 = bbox1.xmin
+            other = bbox2.xmin
+            if other > x0 or other != other:
+                x0 = other
+            x1 = bbox1.xmax
+            other = bbox2.xmax
+            if other < x1 or other != other:
+                x1 = other
+            y0 = bbox1.ymin
+            other = bbox2.ymin
+            if other > y0 or other != other:
+                y0 = other
+            y1 = bbox1.ymax
+            other = bbox2.ymax
+            if other < y1 or other != other:
+                y1 = other
+            return (Bbox._from_extents(x0, y0, x1, y1)
+                    if x0 <= x1 and y0 <= y1 else None)
         x0 = np.maximum(bbox1.xmin, bbox2.xmin)
         x1 = np.minimum(bbox1.xmax, bbox2.xmax)
         y0 = np.maximum(bbox1.ymin, bbox2.ymin)
@@ -794,8 +872,16 @@ class Bbox(BboxBase):
         points : `~numpy.ndarray`
             A (2, 2) array of the form ``[[x0, y0], [x1, y1]]``.
         """
-        super().__init__(**kwargs)
-        points = np.asarray(points, float)
+        if kwargs:
+            super().__init__(**kwargs)
+        else:
+            # TransformNode.__init__ with no shorthand name, inlined:
+            # Bboxes are created hundreds of times per figure.
+            self._parents = {}
+            self._invalid = self._INVALID_FULL
+            self._shorthand_name = ''
+        if type(points) is not np.ndarray or points.dtype != float:
+            points = np.asarray(points, float)
         if points.shape != (2, 2):
             raise ValueError('Bbox points must be of the form '
                              '"[[x0, y0], [x1, y1]]".')
@@ -806,6 +892,29 @@ class Bbox(BboxBase):
         # default or has been mutated; we store the orig points to
         # support the mutated methods
         self._points_orig = self._points.copy()
+
+    @classmethod
+    def _from_extents(cls, x0, y0, x1, y1):
+        """``Bbox.from_extents(x0, y0, x1, y1)`` without re-validating.
+
+        The resulting ``__dict__`` is the one ``__init__`` would produce
+        (fresh ``_parents``, invalid, default ``_minpos`` copy, and
+        ``_points_orig`` a copy of the points); only the argument
+        conversion and shape check are skipped, for callers that already
+        hold four floats.
+        """
+        self = object.__new__(cls)
+        points = np.array([[x0, y0], [x1, y1]], float)
+        self.__dict__.update(
+            _parents={},
+            _invalid_=cls._INVALID_FULL,
+            _shorthand_name='',
+            _points=points,
+            _minpos=_default_minpos.copy(),
+            _ignore=True,
+            _points_orig=points.copy(),
+        )
+        return self
     if DEBUG:
         ___init__ = __init__
 
@@ -826,12 +935,12 @@ class Bbox(BboxBase):
     @staticmethod
     def unit():
         """Create a new unit `Bbox` from (0, 0) to (1, 1)."""
-        return Bbox([[0, 0], [1, 1]])
+        return Bbox._from_extents(0.0, 0.0, 1.0, 1.0)
 
     @staticmethod
     def null():
         """Create a new null `Bbox` from (inf, inf) to (-inf, -inf)."""
-        return Bbox([[np.inf, np.inf], [-np.inf, -np.inf]])
+        return Bbox._from_extents(np.inf, np.inf, -np.inf, -np.inf)
 
     @staticmethod
     def from_bounds(x0, y0, width, height):
@@ -858,7 +967,10 @@ class Bbox(BboxBase):
             set. This is useful when dealing with logarithmic scales and other
             scales where negative bounds result in floating point errors.
         """
-        bbox = Bbox(np.asarray(args, dtype=float).reshape((2, 2)))
+        if len(args) == 4:
+            bbox = Bbox._from_extents(*args)
+        else:
+            bbox = Bbox(np.asarray(args, dtype=float).reshape((2, 2)))
         if minpos is not None:
             bbox._minpos[:] = minpos
         return bbox

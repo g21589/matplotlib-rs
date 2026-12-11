@@ -72,6 +72,15 @@ _tick_param_keymap = {
 # Native tick helpers
 
 
+_TICK_RC_KEYS = {
+    axis_name: tuple(
+        f"{axis_name}tick.{suffix}"
+        for suffix in ("labelsize", "direction", "major.size",
+                       "minor.size", "major.pad", "minor.pad"))
+    for axis_name in ("x", "y")
+}
+
+
 def _locator_spec(loc):
     """Rust spec for a locator, or None if it has to run in Python."""
     t = type(loc)
@@ -771,6 +780,19 @@ class Axis(martist.Artist):
     def set_tick_params(self, which='major', reset=False, **kwargs):
         _api.check_in_list(['major', 'minor', 'both'], which=which)
         kwtrans = self._translate_tick_params(kwargs)
+        if (not reset and len(kwtrans) == 1 and 'gridOn' in kwtrans
+                and (which not in ('major', 'both')
+                     or self._major_tick_kw.get('gridOn') == kwtrans['gridOn'])
+                and (which not in ('minor', 'both')
+                     or self._minor_tick_kw.get('gridOn') == kwtrans['gridOn'])):
+            # gridOn already has this value (Axes.clear() calls
+            # grid(False) twice on every new Axes, and grid(True) is
+            # commonly repeated): pushing it to the Rust axis again and
+            # refreshing every tick view would change nothing.  Pending
+            # Python-side artist changes are still synced, as below.
+            martist._sync_dirty()
+            self.stale = True
+            return
         if reset:
             if which in ['major', 'both']:
                 self._reset_major_tick_kw()
@@ -1138,25 +1160,28 @@ class Axis(martist.Artist):
             col = 0 if a == "x" else 1
             view_interval = None
             stale_viewlims = axes.__dict__.get("_stale_viewlims")
+            shared = axes._shared_axes
             if (stale_viewlims is not None
                     and type(axes)._unstale_viewLim.__qualname__
                         == "_AxesBase._unstale_viewLim"
                     and not any(stale_viewlims.values())
-                    and not any(axes in group
-                                for group in axes._shared_axes.values())):
+                    and (not shared['x']._mapping
+                         and not shared['y']._mapping
+                         or not any(axes in group
+                                    for group in shared.values()))):
                 points = getattr(axes.__dict__.get("_viewLim"),
                                  "_points", None)
                 if points is not None and points.shape == (2, 2):
-                    view_interval = (float(points[0, col]),
-                                     float(points[1, col]))
+                    rows = points.tolist()
+                    view_interval = (rows[0][col], rows[1][col])
             if view_interval is None:
                 view_interval = tuple(
                     float(v) for v in self.get_view_interval())
             data_interval = None
             points = getattr(axes.__dict__.get("dataLim"), "_points", None)
             if points is not None and points.shape == (2, 2):
-                data_interval = (float(points[0, col]),
-                                 float(points[1, col]))
+                rows = points.tolist()
+                data_interval = (rows[0][col], rows[1][col])
             if data_interval is None:
                 data_interval = tuple(
                     float(v) for v in self.get_data_interval())
@@ -1176,16 +1201,16 @@ class Axis(martist.Artist):
                         and (axes.__dict__.get("_axes_locator") is not None
                              or (axes.__dict__.get("_aspect") == "auto"
                                  and axes.__dict__.get("_box_aspect") is None
-                                 and axes not in axes._twinned_axes
+                                 and (not axes._twinned_axes._mapping
+                                      or axes not in axes._twinned_axes)
                                  and orig is not None
                                  and orig.shape == (2, 2)
                                  and pos[0, 0] == orig[0, 0]
                                  and pos[0, 1] == orig[0, 1]
                                  and pos[1, 0] == orig[1, 0]
                                  and pos[1, 1] == orig[1, 1]))):
-                    pos_bounds = (float(pos[0, 0]), float(pos[0, 1]),
-                                  float(pos[1, 0] - pos[0, 0]),
-                                  float(pos[1, 1] - pos[0, 1]))
+                    (x0, y0), (x1, y1) = pos.tolist()
+                    pos_bounds = (x0, y0, x1 - x0, y1 - y0)
             if pos_bounds is None:
                 pos_bounds = tuple(
                     float(v) for v in axes.get_position().bounds)
@@ -1202,8 +1227,7 @@ class Axis(martist.Artist):
                     points = getattr(fig.__dict__.get("bbox_inches"),
                                      "_points", None)
                     if points is not None and points.shape == (2, 2):
-                        fig_size = (float(points[1, 0]),
-                                    float(points[1, 1]))
+                        fig_size = tuple(points.tolist()[1])
                 if fig_size is None:
                     fig_size = tuple(
                         float(v) for v in fig.get_size_inches())
@@ -1222,9 +1246,7 @@ class Axis(martist.Artist):
                 pos_bounds,
                 fig_key,
                 get_rc("font.size"), tuple(get_rc("font.family")),
-                get_rc(f"{a}tick.labelsize"), get_rc(f"{a}tick.direction"),
-                get_rc(f"{a}tick.major.size"), get_rc(f"{a}tick.minor.size"),
-                get_rc(f"{a}tick.major.pad"), get_rc(f"{a}tick.minor.pad"),
+                *(get_rc(key) for key in _TICK_RC_KEYS[a]),
                 get_rc("axes.unicode_minus"), get_rc("text.usetex"),
             )
         except Exception:

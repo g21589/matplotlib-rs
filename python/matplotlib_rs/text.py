@@ -72,23 +72,42 @@ def _rs_font_height_metrics(prop, dpi):
     except KeyError:
         pass
     min_ascent = min_descent = line_gap = None
-    font = get_font(fontManager._find_fonts_by_props(prop))
-    possible = [
-        ('OS/2', 'sTypoLineGap', 'sTypoAscender', 'sTypoDescender'),
-        ('hhea', 'lineGap', 'ascent', 'descent')
-    ]
-    for table_name, linegap_key, ascent_key, descent_key in possible:
-        table = font.get_sfnt_table(table_name)
-        if table is None:
-            continue
+    # Read the sfnt tables through the Rust font object directly:
+    # going through get_font()/FT2Font would import the ft2font module
+    # (its enum classes) and build fallback FT2Fonts, none of which
+    # these three numbers need.  The table parsing mirrors
+    # FT2Font.get_sfnt_table for the fields used here.
+    import struct
+    first = fontManager._find_fonts_by_props(prop)[0]
+    fontpath, fontindex = first.path, first.face_index
+    font = _mplrs.FT2Font(str(fontpath), fontindex)
+    # (line_gap, ascent, descent) in font units, from OS/2 if present
+    # (get_sfnt_table returns None for a short OS/2 table, and zero
+    # typo metrics for one without them), else from hhea.
+    metrics = None
+    os2 = font.table('OS/2')
+    if os2 is not None and len(os2) >= 68:
+        if len(os2) >= 78:
+            ascender, descender, linegap = struct.unpack(
+                '>hhh', os2[68:74])
+            metrics = (linegap, ascender, descender)
+        else:
+            metrics = (0, 0, 0)
+    else:
+        hhea = font.table('hhea')
+        if hhea is not None:
+            ascent, descent, linegap = struct.unpack(
+                '>ihhhHhhhhhh8xhH', hhea[:36])[1:4]
+            metrics = (linegap, ascent, descent)
+    if metrics is not None:
         # Rescale to font size/DPI if the metrics were available.
         fontsize = prop.get_size_in_points()
-        units_per_em = font.get_sfnt_table('head')['unitsPerEm']
+        units_per_em = struct.unpack(
+            '>iiiiHHIIIIhhhhHHhhh', font.table('head')[:54])[5]
         scale = 1 / units_per_em * fontsize * dpi / 72
-        line_gap = table[linegap_key] * scale
-        min_ascent = table[ascent_key] * scale
-        min_descent = -table[descent_key] * scale
-        break
+        line_gap = metrics[0] * scale
+        min_ascent = metrics[1] * scale
+        min_descent = -metrics[2] * scale
     if len(_rs_height_metrics_cache) >= 512:
         _rs_height_metrics_cache.clear()
     _rs_height_metrics_cache[key] = (min_ascent, min_descent, line_gap)
@@ -325,6 +344,8 @@ class Text(Artist):
 
     def update(self, kwargs):
         # docstring inherited
+        if not kwargs:
+            return []
         ret = []
         kwargs = cbook.normalize_kwargs(kwargs, Text)
         sentinel = object()  # bbox can be None, so use another sentinel.
@@ -428,7 +449,7 @@ class Text(Artist):
             # (as Text.draw does; this may set the rotation mode, which is
             # read below, and marks the text stale)
             text = self._get_wrapped_text()
-            artist._DIRTY.discard(self)
+            artist._unmark_dirty(self)
         d["text"] = text
         d["wrap"] = False
         d["color"] = mcolors.to_rgba(self.get_color())
@@ -2416,11 +2437,25 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
         if not self.get_visible():
             return Bbox.unit()
         artist._sync_dirty()
-        fig = self.get_figure(root=True)
         owner = self._rs_owner
-        from ._foreign import metrics
-        with metrics(renderer):
-            if dpi is None or fig is None or dpi == fig.dpi:
-                return Bbox.from_extents(*owner._rs.text_extent(self._h))
-            with cbook._setattr_cm(fig, dpi=dpi):
-                return Bbox.from_extents(*owner._rs.text_extent(self._h))
+        # _foreign.metrics(renderer) only does something for a renderer
+        # not backed by the Rust Agg renderer; check that inline (the
+        # same test as _foreign.is_foreign) so the common Agg layout
+        # path neither imports _foreign nor builds a context manager
+        # for every one of the ~150 text extents in a tight_layout.
+        if (renderer is not None
+                and not isinstance(getattr(renderer, "_renderer", None),
+                                   _mplrs.RendererAgg)):
+            from ._foreign import metrics
+            with metrics(renderer):
+                return self._rs_window_extent(dpi)
+        return self._rs_window_extent(dpi)
+
+    def _rs_window_extent(self, dpi):
+        if dpi is not None:
+            fig = self.get_figure(root=True)
+            if fig is not None and dpi != fig.dpi:
+                with cbook._setattr_cm(fig, dpi=dpi):
+                    return Bbox.from_extents(
+                        *self._rs_owner._rs.text_extent(self._h))
+        return Bbox.from_extents(*self._rs_owner._rs.text_extent(self._h))
