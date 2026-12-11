@@ -398,7 +398,9 @@ impl PyRendererAgg {
 
     /// `copy_from_bbox((x1, y1, x2, y2))`.
     fn copy_from_bbox(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> PyResult<PyBufferRegion> {
-        let r = &self.r()?.agg;
+        let r = &mut self.r()?.agg;
+        r.flush_clear();
+        let r = &*r;
         let (w, h) = (r.width as i32, r.height as i32);
         let rect = [x1 as i32, h - y2 as i32, x2 as i32, h - y1 as i32];
         let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
@@ -557,8 +559,8 @@ impl PyRendererAgg {
         Ok(())
     }
 
-    fn buffer_rgba<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
-        let r = self.rr()?;
+    fn buffer_rgba<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
+        let r = self.r()?;
         let (w, h) = (r.agg.width as usize, r.agg.height as usize);
         let arr = numpy::PyArray1::from_slice(py, r.agg.buffer());
         Ok(arr.reshape([h, w, 4])?)
@@ -567,14 +569,14 @@ impl PyRendererAgg {
     /// The PNG file of the buffer (as `_mplrs.encode_png`), encoded in place.
     #[pyo3(signature = (dpi=None, text=Vec::new(), level=crate::backend::png_encode::DEFAULT_LEVEL, strategy=0))]
     fn encode_png<'py>(
-        &self,
+        &mut self,
         py: Python<'py>,
         dpi: Option<(f64, f64)>,
         text: Vec<(String, String)>,
         level: u8,
         strategy: u8,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let r = self.rr()?;
+        let r = self.r()?;
         let (w, h) = (r.agg.width as usize, r.agg.height as usize);
         let pixels = r.agg.buffer();
         let opts = super::api::png_options(dpi, &text, level, strategy);
