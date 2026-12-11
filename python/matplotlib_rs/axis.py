@@ -1007,12 +1007,122 @@ class Axis(martist.Artist):
             return self.get_minorticklines()
         return self.get_majorticklines()
 
+    # -- tick result cache -------------------------------------------------
+    # _update_ticks/_make_ticks/get_*ticklocs are called many times with
+    # unchanged axis state during tight_layout (52 _update_ticks calls for
+    # 8 axes in the 2x2 benchmark figure).  The results are cached under a
+    # state key computed in Python; the key must capture everything the
+    # tick locations, labels and label positions depend on.  Caching is
+    # only enabled for native locator/formatter specs (whose parameters
+    # the spec captures exactly) and known scales, and a hit is only used
+    # when no Rust-backed artist has unsynced Python-side changes, so any
+    # direct mutation of tick labels/lines bypasses the cache.
+
+    def _tick_cache_key(self):
+        try:
+            specs = []
+            for tk in (self.major, self.minor):
+                if tk.locator is None or tk.formatter is None:
+                    return None
+                loc_spec = _locator_spec(tk.locator)
+                fmt_spec = _formatter_spec(tk.formatter)
+                if loc_spec is None or fmt_spec is None:
+                    return None
+                specs.append((loc_spec, fmt_spec,
+                              getattr(tk.formatter, "offset", None),
+                              getattr(tk.formatter, "offset_string", None)))
+            scale = self._scale
+            name = scale.name
+            if name == "linear":
+                scale_key = (name,)
+            elif name == "log":
+                scale_key = (name, float(scale.base),
+                             None if scale.subs is None
+                             else tuple(float(v) for v in scale.subs))
+            elif name == "symlog":
+                tr = scale._transform
+                scale_key = (name, float(tr.base), float(tr.linthresh),
+                             float(tr.linscale),
+                             None if scale.subs is None
+                             else tuple(float(v) for v in scale.subs))
+            elif name == "logit":
+                scale_key = (name,)
+            elif name == "asinh":
+                scale_key = (name, float(scale.linear_width))
+            else:
+                return None
+            fig = self.axes.get_figure(root=False)
+            rc = mpl.rcParams
+            a = self.axis_name
+            return (
+                tuple(float(v) for v in self.get_view_interval()),
+                tuple(float(v) for v in self.get_data_interval()),
+                scale_key,
+                tuple(specs),
+                repr(self.units),
+                type(self._converter).__name__ if self._converter else None,
+                repr(sorted(self._major_tick_kw.items())),
+                repr(sorted(self._minor_tick_kw.items())),
+                self._tick_position,
+                bool(self._remove_overlapping_locs),
+                tuple(float(v) for v in self.axes.get_position().bounds),
+                None if fig is None else (
+                    tuple(float(v) for v in fig.get_size_inches()),
+                    float(fig.dpi)),
+                rc["font.size"], tuple(rc["font.family"]),
+                rc[f"{a}tick.labelsize"], rc[f"{a}tick.direction"],
+                rc[f"{a}tick.major.size"], rc[f"{a}tick.minor.size"],
+                rc[f"{a}tick.major.pad"], rc[f"{a}tick.minor.pad"],
+                rc["axes.unicode_minus"], rc["text.usetex"],
+            )
+        except Exception:
+            return None
+
+    def _tick_dirty_relevant(self):
+        """Whether an unsynced Python-side change could affect these ticks.
+
+        Only changes to this axis's own tick label/line views (or its
+        label/offset text) matter; unrelated dirty artists (titles of
+        other axes during tight_layout, say) do not invalidate the cache.
+        """
+        if not martist._DIRTY:
+            return False
+        relevant = {id(t) for t in self._text_cache.values()}
+        relevant.update(id(ln) for ln in self._line_cache.values())
+        relevant.add(id(self.label))
+        relevant.add(id(self.offsetText))
+        return any(id(d) in relevant for d in martist._DIRTY)
+
+    def _tick_cache_stats(self):
+        return self.__dict__.setdefault(
+            "_tick_cache_counters",
+            {"update_hit": 0, "update_miss": 0, "make_hit": 0,
+             "make_miss": 0, "locs_hit": 0, "locs_miss": 0})
+
     def get_majorticklocs(self):
         """Return this Axis' major tick locations in data coordinates."""
-        return self.get_major_locator()()
+        key = self._tick_cache_key()
+        if key is not None and not self._tick_dirty_relevant():
+            cached = self.__dict__.get("_tick_locs_cache", {}).get(True)
+            if cached is not None and cached[0] == key:
+                self._tick_cache_stats()["locs_hit"] += 1
+                return cached[1].copy()
+        locs = self.get_major_locator()()
+        if key is not None:
+            locs = np.asarray(locs, dtype=float)
+            self._tick_cache_stats()["locs_miss"] += 1
+            self.__dict__.setdefault("_tick_locs_cache", {})[True] = (
+                self._tick_cache_key() or key, locs.copy())
+        return locs
 
     def get_minorticklocs(self):
         """Return this Axis' minor tick locations in data coordinates."""
+        key = self._tick_cache_key()
+        if key is not None and not self._tick_dirty_relevant():
+            cached = self.__dict__.get("_tick_locs_cache", {}).get(False)
+            if cached is not None and cached[0] == key:
+                self._tick_cache_stats()["locs_hit"] += 1
+                return cached[1].copy()
         # Remove minor ticks duplicating major ticks.
         minor_locs = np.asarray(self.get_minor_locator()())
         if self.remove_overlapping_locs:
@@ -1027,6 +1137,11 @@ class Axis(martist.Artist):
             mask = np.isclose(tr_minor_locs[:, None], tr_major_locs[None, :],
                               atol=tol, rtol=0).any(axis=1)
             minor_locs = minor_locs[~mask]
+        if key is not None:
+            self._tick_cache_stats()["locs_miss"] += 1
+            self.__dict__.setdefault("_tick_locs_cache", {})[False] = (
+                self._tick_cache_key() or key,
+                np.asarray(minor_locs, dtype=float).copy())
         return minor_locs
 
     def get_ticklocs(self, *, minor=False):
@@ -1039,6 +1154,18 @@ class Axis(martist.Artist):
         return np.array([d] * n)
 
     def _make_ticks(self, major, n):
+        # Fast path: same state key as a previous call, so the Rust ticks
+        # (and their Python views) are unchanged; skip _rs_prepare and the
+        # Rust ticks_signature hash, which recomputes the ticks.
+        key = self._tick_cache_key()
+        if key is not None and not self._tick_dirty_relevant():
+            cached = self.__dict__.get("_tick_make_cache", {}).get(major)
+            if cached is not None and cached[0] == key:
+                ticks, made_n = cached[1], cached[2]
+                if (n is None and made_n is None) or (
+                        n is not None and len(ticks) >= n):
+                    self._tick_cache_stats()["make_hit"] += 1
+                    return ticks[:n] if n is not None else list(ticks)
         self._rs_prepare()
         rs = self.axes._rs
         # reuse the tick views while the Rust ticks are unchanged
@@ -1048,9 +1175,13 @@ class Axis(martist.Artist):
         prev = made.get(major)
         if prev is not None and prev[0] == sig:
             ticks = prev[1]
-            return ticks[:n] if n is not None else ticks
-        ticks = self._make_ticks_from_rs(major, n)
-        made[major] = (sig, ticks)
+        else:
+            ticks = self._make_ticks_from_rs(major, n)
+            made[major] = (sig, ticks)
+        if key is not None:
+            self._tick_cache_stats()["make_miss"] += 1
+            self.__dict__.setdefault("_tick_make_cache", {})[major] = (
+                self._tick_cache_key() or key, list(ticks), n)
         return ticks[:n] if n is not None else ticks
 
     def _make_ticks_from_rs(self, major, n=None):
@@ -1079,6 +1210,22 @@ class Axis(martist.Artist):
         return ticks
 
     def _update_ticks(self):
+        key = self._tick_cache_key()
+        if key is not None and not self._tick_dirty_relevant():
+            cached = self.__dict__.get("_tick_update_cache")
+            if cached is not None and cached[0] == key:
+                self._tick_cache_stats()["update_hit"] += 1
+                return list(cached[1])
+        ticks = self._update_ticks_uncached()
+        if key is not None:
+            self._tick_cache_stats()["update_miss"] += 1
+            # Store under the post-update key: format_ticks may have set
+            # the formatter offset, which is part of the key.
+            self.__dict__["_tick_update_cache"] = (
+                self._tick_cache_key() or key, list(ticks))
+        return ticks
+
+    def _update_ticks_uncached(self):
         """
         Update the ticks (position and labels) using the current data
         interval of the axes.  Return the list of ticks that will be drawn.
