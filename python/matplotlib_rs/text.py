@@ -2364,8 +2364,22 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
 
     @classmethod
     def _rs_blank(cls):
-        self = cls()
-        artist._DIRTY.discard(self)
+        # The fields `_rs_read` does not overwrite, with the defaults
+        # `Text.__init__` would have given them; everything else is read
+        # from the Rust text right after this (see `_rs_blank_artist`).
+        self = artist._rs_blank_artist(cls)
+        self.__dict__.update(
+            _features=None,
+            _bbox_patch=None,
+            _renderer=None,
+            _transform_rotates_text=False,
+        )
+        # `set_language(None)`, without the setter call in the common case
+        language = mpl.rcParams['text.language']
+        if language is None or isinstance(language, str):
+            self._language = language
+        else:
+            self.set_language(None)
         return self
 
     def _rs_read(self, g):
