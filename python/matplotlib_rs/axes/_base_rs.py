@@ -31,7 +31,7 @@ class _FlushBbox(mtransforms.Bbox):
     def invalidate(self):
         owner = self._rs_owner_ref()
         if owner is not None:
-            martist._DIRTY.add(owner)
+            martist._mark_dirty(owner)
         return super().invalidate()
 
 
@@ -86,7 +86,7 @@ def _rs_attach(ax, a):
     a._rs_native_in = native
     a._rs_switch = functools.partial(_rs_switch_child, weakref.ref(ax))
     if native:
-        martist._DIRTY.discard(a)
+        martist._unmark_dirty(a)
         a._rs_sync()
         ax._rs.add_child_raw(a._h)
     else:
@@ -527,7 +527,7 @@ def _rs_attr(name):
 
     def setter(self, v):
         self.__dict__[key] = v
-        martist._DIRTY.add(self)
+        martist._mark_dirty(self)
 
     return property(getter, setter)
 
@@ -584,7 +584,7 @@ def _patch_axes_base(cls):
         self.transScale = mtransforms.TransformWrapper(
             mtransforms.IdentityTransform())
         self._set_lim_and_transforms()
-        martist._DIRTY.add(self)
+        martist._mark_dirty(self)
 
     set_figure.__doc__ = orig_set_figure.__doc__
     cls.set_figure = set_figure
@@ -628,8 +628,8 @@ def _patch_axes_base(cls):
             for spine in self.spines.values():
                 spine._ensure_position_is_set()
         self.patch.__dict__["_h"] = mpatches._RsPatchHandle(rs)
-        martist._DIRTY.add(self.patch)
-        martist._DIRTY.add(self)
+        martist._mark_dirty(self.patch)
+        martist._mark_dirty(self)
 
     cls._AxesBase__clear = __clear
 
@@ -653,14 +653,14 @@ def _patch_axes_base(cls):
     def _rs_prepare_draw(self, renderer):
         """What matplotlib's ``Axes.draw`` does before drawing children."""
         if _rs_py_drawn(self):
-            martist._DIRTY.add(self)
+            martist._mark_dirty(self)
             return
         self._unstale_viewLim()
         locator = self.get_axes_locator()
         self.apply_aspect(locator(self, renderer) if locator else None)
         for axis in self._axis_map.values():
             axis._rs_sync_tickers()
-        martist._DIRTY.add(self)
+        martist._mark_dirty(self)
 
     cls._rs_prepare_draw = _rs_prepare_draw
 

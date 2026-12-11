@@ -943,12 +943,23 @@ class Legend(Artist):
                 handles_and_labels.append((handlebox, textbox))
 
         columnbox = []
-        # array_split splits n handles_and_labels into ncols columns, with the
-        # first n%ncols columns having an extra entry.  filter(len, ...)
-        # handles the case where n < ncols: the last ncols-n columns are empty
-        # and get filtered out.
-        for handles_and_labels_column in filter(
-                len, np.array_split(handles_and_labels, self._ncols)):
+        # Split n handles_and_labels into ncols columns, with the
+        # first n%ncols columns having an extra entry (as
+        # np.array_split does); empty columns (n < ncols) are skipped.
+        ncols = self._ncols
+        n = len(handles_and_labels)
+        if ncols == 1:
+            columns = [handles_and_labels] if n else []
+        else:
+            base, extra = divmod(n, ncols)
+            columns = []
+            start = 0
+            for i in range(ncols):
+                stop = start + base + (1 if i < extra else 0)
+                if stop > start:
+                    columns.append(handles_and_labels[start:stop])
+                start = stop
+        for handles_and_labels_column in columns:
             # pack handlebox and labelbox into itembox
             itemboxes = [HPacker(pad=0,
                                  sep=self.handletextpad * fontsize,

@@ -20,12 +20,12 @@ from matplotlib_rs import _api, cbook, _mplrs, _png
 from matplotlib_rs.backend_bases import (
     _Backend, FigureCanvasBase, FigureManagerBase, RendererBase)
 from matplotlib_rs.font_manager import fontManager as _fontManager, get_font
-from matplotlib_rs.ft2font import LoadFlags, RenderMode
 from matplotlib_rs.path import Path
 from matplotlib_rs.transforms import Bbox, BboxBase
 
 
 def get_hinting_flag():
+    from matplotlib_rs.ft2font import LoadFlags
     mapping = {
         'default': LoadFlags.DEFAULT,
         'no_autohint': LoadFlags.NO_AUTOHINT,
@@ -289,7 +289,8 @@ class RendererAgg(RendererBase):
 
     def get_text_width_height_descent(self, s, prop, ismath):
         # docstring inherited
-        _api.check_in_list(["TeX", True, False], ismath=ismath)
+        if ismath not in ("TeX", True, False):
+            _api.check_in_list(["TeX", True, False], ismath=ismath)
         if ismath == "TeX":
             return super().get_text_width_height_descent(s, prop, ismath)
 
@@ -298,8 +299,13 @@ class RendererAgg(RendererBase):
             return parse.width, parse.height, parse.depth
 
         whd = self._renderer.get_text_width_height_descent(s, _fontprops(prop), False)
-        from .._foreign import warn_missing_glyphs
-        warn_missing_glyphs()
+        # _foreign.warn_missing_glyphs, inlined so layout does not
+        # import _foreign when (as usual) no glyphs are missing.
+        missing = _mplrs.take_missing_glyphs()
+        if missing:
+            from .._text_helpers import warn_on_missing_glyph
+            for codepoint, fonts in missing:
+                warn_on_missing_glyph(codepoint, fonts)
         return whd
 
     def draw_tex(self, gc, x, y, s, prop, angle, *, mtext=None):

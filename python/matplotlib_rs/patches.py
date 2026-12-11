@@ -17,7 +17,7 @@ import numpy as np
 import matplotlib_rs as mpl
 from . import _mplrs
 from .artist import _rs_base_props
-from . import (_api, artist, cbook, colors, _docstring, hatch as mhatch,
+from . import (_api, artist, cbook, colors, _docstring,
                lines as mlines, transforms)
 from .bezier import (
     NonIntersectingPathException, get_cos_sin, get_intersection,
@@ -700,7 +700,9 @@ class Patch(artist.Artist):
         hatch : {'/', '\\', '|', '-', '+', 'x', 'o', 'O', '.', '*'}
         """
         # Use validate_hatch(list) after deprecation.
-        mhatch._validate_hatch_pattern(hatch)
+        if hatch is not None:
+            from . import hatch as mhatch
+            mhatch._validate_hatch_pattern(hatch)
         self._hatch = hatch
         self.stale = True
 
@@ -2464,10 +2466,11 @@ class _Style:
         # - %(BoxStyle:table_and_accepts)s
         # - %(ConnectionStyle:table_and_accepts)s
         # - %(ArrowStyle:table_and_accepts)s
+        table = cls.pprint_styles()
         _docstring.interpd.register(**{
-            f"{cls.__name__}:table": cls.pprint_styles(),
+            f"{cls.__name__}:table": table,
             f"{cls.__name__}:table_and_accepts": (
-                cls.pprint_styles()
+                table
                 + "\n\n    .. ACCEPTS: ["
                 + "|".join(map(" '{}' ".format, cls._style_list))
                 + "]")
@@ -2496,6 +2499,29 @@ class _Style:
         """Return a dictionary of available styles."""
         return cls._style_list
 
+    @staticmethod
+    def _style_params(style):
+        # str(inspect.signature(style))[1:-1] for the plain
+        # __init__(self, name=default, ...) shapes the style classes
+        # have, without building Signature/Parameter objects for each
+        # of them at import; anything else falls back to inspect.
+        init = style.__dict__.get('__init__')
+        if init is None:
+            return '' if style.__init__ is object.__init__ else \
+                str(inspect.signature(style))[1:-1]
+        code = getattr(init, '__code__', None)
+        if (code is None or init.__annotations__
+                or code.co_kwonlyargcount or code.co_flags & 0x0C
+                or '__signature__' in style.__dict__):
+            return str(inspect.signature(style))[1:-1]
+        names = code.co_varnames[1:code.co_argcount]
+        defaults = init.__defaults__ or ()
+        first_default = len(names) - len(defaults)
+        return ', '.join(
+            name if i < first_default
+            else f"{name}={defaults[i - first_default]!r}"
+            for i, name in enumerate(names))
+
     @classmethod
     def pprint_styles(cls):
         """Return the available styles as pretty-printed string."""
@@ -2503,8 +2529,7 @@ class _Style:
                  *[(cls.__name__,
                     # Add backquotes, as - and | have special meaning in reST.
                     f'``{name}``',
-                    # [1:-1] drops the surrounding parentheses.
-                    str(inspect.signature(cls))[1:-1] or 'None')
+                    _Style._style_params(cls) or 'None')
                    for name, cls in cls._style_list.items()]]
         # Convert to rst table.
         col_len = [max(len(cell) for cell in column) for column in zip(*table)]
@@ -5012,7 +5037,7 @@ class _RsRectangle(_martist._RsOwned, Rectangle):
     @classmethod
     def _rs_blank(cls):
         self = cls((0, 0), 1, 1)
-        _martist._DIRTY.discard(self)
+        _martist._unmark_dirty(self)
         return self
 
     def _rs_read(self, g):

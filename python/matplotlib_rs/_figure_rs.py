@@ -27,7 +27,7 @@ class _FlushAffine2D(mtransforms.Affine2D):
     def invalidate(self):
         owner = self._rs_owner_ref()
         if owner is not None:
-            martist._DIRTY.add(owner)
+            martist._mark_dirty(owner)
         return super().invalidate()
 
 
@@ -43,7 +43,7 @@ class _FlushBboxTransformTo(mtransforms.BboxTransformTo):
     def invalidate(self):
         owner = self._rs_owner_ref()
         if owner is not None:
-            martist._DIRTY.add(owner)
+            martist._mark_dirty(owner)
         return super().invalidate()
 
 
@@ -83,7 +83,7 @@ def _rs_fig_attach(fig, a, category):
     a._rs_native_in = native
     a._rs_switch = functools.partial(_rs_fig_switch, weakref.ref(root), category, sfid)
     if native:
-        martist._DIRTY.discard(a)
+        martist._unmark_dirty(a)
         a._rs_sync()
         root._rs.add_artist(a._h, category, sfid)
     else:
@@ -126,8 +126,8 @@ def _patch_figure(FigureBase, Figure, SubFigure):
         self.transSubfigure = self.transFigure
         self.patch.set_transform(self.transSubfigure)
         self.patch.__dict__["_h"] = mpatches._RsPatchHandle(self._rs)
-        martist._DIRTY.add(self.patch)
-        martist._DIRTY.add(self)
+        martist._mark_dirty(self.patch)
+        martist._mark_dirty(self)
 
     Figure.__init__ = __init__
 
@@ -141,14 +141,14 @@ def _patch_figure(FigureBase, Figure, SubFigure):
     Figure._rs_sync = _rs_sync
 
     def _rs_sync_all(self, renderer=None):
-        martist._DIRTY.add(self)
+        martist._mark_dirty(self)
         self._rs.set_saving(bool(self.canvas.is_saving()))
         if renderer is not None:
             from .text import _WRAPPED
             for t in list(_WRAPPED):
                 if t._wrap and t.get_figure(root=True) is self:
                     t._renderer = renderer
-                    martist._DIRTY.add(t)
+                    martist._mark_dirty(t)
         martist._sync_dirty()
 
     Figure._rs_sync_all = _rs_sync_all
@@ -271,7 +271,7 @@ def _patch_figure(FigureBase, Figure, SubFigure):
         sf._rs_sfid = sfid
         root._rs.subfig_set_patch(sfid, sf.patch._h)
         sf.patch._rs_native_in = True
-        martist._DIRTY.add(sf.patch)
+        martist._mark_dirty(sf.patch)
         owner_remove = sf._remove_method
 
         def remove(s):

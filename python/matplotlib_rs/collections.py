@@ -20,7 +20,7 @@ import numpy as np
 
 import matplotlib_rs as mpl
 from . import (_api, _path, artist, cbook, colorizer as mcolorizer, colors as mcolors,
-               _docstring, hatch as mhatch, lines as mlines, path as mpath, transforms)
+               _docstring, lines as mlines, path as mpath, transforms)
 from ._enums import JoinStyle, CapStyle
 
 
@@ -613,7 +613,9 @@ class Collection(mcolorizer.ColorizingArtist):
         hatch : {'/', '\\', '|', '-', '+', 'x', 'o', 'O', '.', '*'}
         """
         # Use validate_hatch(list) after deprecation.
-        mhatch._validate_hatch_pattern(hatch)
+        if hatch is not None:
+            from . import hatch as mhatch
+            mhatch._validate_hatch_pattern(hatch)
         self._hatch = hatch
         self.stale = True
 

@@ -25,7 +25,7 @@ from .deprecation import (  # noqa: F401
     rename_parameter, delete_parameter, make_keyword_only,
     deprecate_method_override, deprecate_privatize_attribute,
     suppress_matplotlib_deprecation_warning,
-    MatplotlibDeprecationWarning)
+    MatplotlibDeprecationWarning, _fast_signature)
 
 
 # A sentinel value for optional arguments, when None cannot be used as
