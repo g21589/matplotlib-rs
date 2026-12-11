@@ -229,6 +229,54 @@ def _rs_same(a, b):
         return False
 
 
+def _rs_blank_artist(cls):
+    """
+    An instance of *cls* with `Artist.__init__`'s defaults, without running
+    the subclass ``__init__``.
+
+    The ``_rs_blank`` constructors of the Rust-owned views used to build a
+    throwaway artist through the full ``Text``/``Line2D`` ``__init__`` (a
+    temporary Rust handle, a callback registry and a dozen setter calls),
+    only for `_RsOwned._rs_read` to overwrite nearly all of that state from
+    the Rust model immediately afterwards.  Setting the fields directly
+    gives the same resulting ``__dict__``; the subclass ``_rs_blank`` adds
+    the fields its ``_rs_read`` does not overwrite.  ``_callbacks`` is left
+    to the `_LazyCallbacks` descriptor, which creates the registry on first
+    use (as it already does for artists cloned without one).
+    """
+    self = object.__new__(cls)
+    rc = mpl.rcParams
+    self.__dict__.update(
+        _stale=True,
+        stale_callback=None,
+        _axes=None,
+        _parent_figure=None,
+        _transform=None,
+        _transformSet=False,
+        _visible=True,
+        _animated=False,
+        _alpha=None,
+        clipbox=None,
+        _clippath=None,
+        _clipon=True,
+        _label='',
+        _picker=None,
+        _rasterized=False,
+        _agg_filter=None,
+        _mouseover=cls.get_cursor_data is not Artist.get_cursor_data,
+        _remove_method=None,
+        _url=None,
+        _gid=None,
+        _snap=None,
+        _sketch=rc['path.sketch'],
+        _path_effects=rc['path.effects'],
+        _sticky_edges=None,
+        _in_layout=True,
+        _in_autoscale=False,
+    )
+    return self
+
+
 class _RsOwned:
     """
     Mixin for Python views of artists owned by the Rust model (tick labels,

@@ -1845,8 +1845,58 @@ class _RsLine2D(_martist._RsOwned, _martist._RsOwnedTransformMixin, Line2D):
 
     @classmethod
     def _rs_blank(cls):
-        self = cls([], [])
-        _martist._DIRTY.discard(self)
+        # The fields `_rs_read` does not overwrite, with the defaults
+        # `Line2D.__init__` would have given them, plus ``None`` placeholders
+        # for the fields its setters compare against the current value;
+        # everything else is read from the Rust line right after this
+        # (see `_rs_blank_artist`).
+        self = _martist._rs_blank_artist(cls)
+        self.__dict__.update(
+            _dashcapstyle=None,
+            _dashjoinstyle=None,
+            _solidcapstyle=None,
+            _solidjoinstyle=None,
+            _linestyles=None,
+            _linewidth=None,
+            _linestyle=None,
+            _unscaled_dash_pattern=(0, None),
+            _dash_pattern=(0, None),
+            _color=None,
+            _gapcolor=None,
+            _markevery=None,
+            _markersize=None,
+            _markeredgewidth=None,
+            _markeredgecolor=None,
+            _markerfacecolor=None,
+            _markerfacecoloralt=None,
+            _drawstyle=None,
+            _antialiased=None,
+            _pickradius=5,
+            ind_offset=0,
+            _xorig=np.asarray([]),
+            _yorig=np.asarray([]),
+            _invalidx=True,
+            _invalidy=True,
+            _x=None,
+            _y=None,
+            _xy=None,
+            _path=None,
+            _transformed_path=None,
+            _subslice=False,
+            _x_filled=None,
+        )
+        rc = mpl.rcParams
+        # The cap/join style setters, without the setter calls (the blank
+        # is already stale, as after `Line2D.__init__`)
+        self._dashcapstyle = CapStyle(rc['lines.dash_capstyle'])
+        self._dashjoinstyle = JoinStyle(rc['lines.dash_joinstyle'])
+        self._solidcapstyle = CapStyle(rc['lines.solid_capstyle'])
+        self._solidjoinstyle = JoinStyle(rc['lines.solid_joinstyle'])
+        marker = rc['lines.marker']
+        if marker is None:
+            marker = 'none'
+        self._marker = (marker if isinstance(marker, MarkerStyle)
+                        else MarkerStyle(marker, None))
         return self
 
     def _rs_read(self, g):

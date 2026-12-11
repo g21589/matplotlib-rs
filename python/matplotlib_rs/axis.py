@@ -164,8 +164,55 @@ class Tick(martist.Artist):
         self._rs_line_handles = line_handles
         self._rs_line_views = {}
         self.label1 = label1
-        self.label2 = label2
+        # The label2 view is made when first used, like the tick lines:
+        # it is usually invisible, and wrapping it (a full Text view) for
+        # every tick was a large part of first tick materialization.
+        # *label2* is its Rust handle, or a view if one already exists.
+        if isinstance(label2, mtext.Text):
+            self._label2_view = label2
+            self._label2_handle = label2._h
+        else:
+            self._label2_view = None
+            self._label2_handle = label2
         self.axes = axis.axes
+
+    @property
+    def label2(self):
+        view = self._label2_view
+        if view is None or view._h is not self._label2_handle:
+            view = _wrap_rs_text(self._axis_proxy._text_cache,
+                                 self._label2_handle, self.axes)
+            self._label2_view = view
+        elif isinstance(view, mtext._RsText):
+            # As with the tick lines, re-read the Rust state so the mirror
+            # does not go stale when the core reformats the label.  (A
+            # plain Text assigned by the user is left alone.)
+            view._rs_refresh()
+        return view
+
+    @label2.setter
+    def label2(self, label):
+        self._label2_view = label
+        handle = getattr(label, "_h", None)
+        if handle is not None:
+            self._label2_handle = handle
+
+    def _label2_in_layout(self):
+        """Whether label2 is visible and in layout, without wrapping it.
+
+        An existing view (made through this tick or through
+        `Axis.get_ticklabels`, which shares the axis text cache) is
+        consulted as before; otherwise the Rust handle is asked directly,
+        since no Python-side change to an unwrapped label can exist.
+        """
+        view = self._label2_view
+        if view is None:
+            view = self._axis_proxy._text_cache.get(
+                self._label2_handle.ident())
+        if view is not None:
+            return view.get_visible() and view.get_in_layout()
+        handle = self._label2_handle
+        return bool(handle.get("visible")) and bool(handle.get("in_layout"))
 
     def _rs_line(self, i):
         v = self._rs_line_views.get(i)
@@ -883,7 +930,7 @@ class Axis(martist.Artist):
                  if tick.label1.get_visible() and tick.label1.get_in_layout()],
                 [tick.label2.get_window_extent(renderer)
                  for tick in ticks
-                 if tick.label2.get_visible() and tick.label2.get_in_layout()])
+                 if tick._label2_in_layout()])
 
     def get_tightbbox(self, renderer=None, *, for_layout_only=False):
         """
@@ -1051,29 +1098,94 @@ class Axis(martist.Artist):
                 scale_key = (name, float(scale.linear_width))
             else:
                 return None
-            fig = self.axes.get_figure(root=False)
+            axes = self.axes
+            fig = axes.get_figure(root=False)
             rc = mpl.rcParams
             a = self.axis_name
+            # The key is computed on every tick-cache lookup (208 times for
+            # the 2x2 benchmark figure), so its components are read directly
+            # where that is provably the same value the public accessors
+            # would return; anything unusual falls back to those accessors.
+            # In particular `Axes.get_position()` runs `apply_aspect()`
+            # (resetting the active position to the original one for
+            # aspect='auto') and the `viewLim` property runs
+            # `_unstale_viewLim()`; the direct reads below are only used
+            # when those would be no-ops.
+            col = 0 if a == "x" else 1
+            view_interval = None
+            stale_viewlims = axes.__dict__.get("_stale_viewlims")
+            if (stale_viewlims is not None
+                    and type(axes)._unstale_viewLim.__qualname__
+                        == "_AxesBase._unstale_viewLim"
+                    and not any(stale_viewlims.values())
+                    and not any(axes in group
+                                for group in axes._shared_axes.values())):
+                points = getattr(axes.__dict__.get("_viewLim"),
+                                 "_points", None)
+                if points is not None and points.shape == (2, 2):
+                    view_interval = (float(points[0, col]),
+                                     float(points[1, col]))
+            if view_interval is None:
+                view_interval = tuple(
+                    float(v) for v in self.get_view_interval())
+            data_interval = None
+            points = getattr(axes.__dict__.get("dataLim"), "_points", None)
+            if points is not None and points.shape == (2, 2):
+                data_interval = (float(points[0, col]),
+                                 float(points[1, col]))
+            if data_interval is None:
+                data_interval = tuple(
+                    float(v) for v in self.get_data_interval())
+            pos_bounds = None
+            axes_type = type(axes)
+            if (axes_type.get_position.__qualname__
+                    == "_AxesBase.get_position"
+                    and axes_type.apply_aspect.__qualname__
+                    == "_AxesBase.apply_aspect"
+                    and axes_type.get_aspect.__qualname__
+                    == "_AxesBase.get_aspect"):
+                pos = getattr(axes.__dict__.get("_position"),
+                              "_points", None)
+                orig = getattr(axes.__dict__.get("_originalPosition"),
+                               "_points", None)
+                if (pos is not None and pos.shape == (2, 2)
+                        and (axes.__dict__.get("_axes_locator") is not None
+                             or (axes.__dict__.get("_aspect") == "auto"
+                                 and axes.__dict__.get("_box_aspect") is None
+                                 and axes not in axes._twinned_axes
+                                 and orig is not None
+                                 and orig.shape == (2, 2)
+                                 and pos[0, 0] == orig[0, 0]
+                                 and pos[0, 1] == orig[0, 1]
+                                 and pos[1, 0] == orig[1, 0]
+                                 and pos[1, 1] == orig[1, 1]))):
+                    pos_bounds = (float(pos[0, 0]), float(pos[0, 1]),
+                                  float(pos[1, 0] - pos[0, 0]),
+                                  float(pos[1, 1] - pos[0, 1]))
+            if pos_bounds is None:
+                pos_bounds = tuple(
+                    float(v) for v in axes.get_position().bounds)
+            get_rc = rc._get
             return (
-                tuple(float(v) for v in self.get_view_interval()),
-                tuple(float(v) for v in self.get_data_interval()),
+                view_interval,
+                data_interval,
                 scale_key,
                 tuple(specs),
                 repr(self.units),
                 type(self._converter).__name__ if self._converter else None,
-                repr(sorted(self._major_tick_kw.items())),
-                repr(sorted(self._minor_tick_kw.items())),
+                tuple(sorted(self._major_tick_kw.items())),
+                tuple(sorted(self._minor_tick_kw.items())),
                 self._tick_position,
                 bool(self._remove_overlapping_locs),
-                tuple(float(v) for v in self.axes.get_position().bounds),
+                pos_bounds,
                 None if fig is None else (
                     tuple(float(v) for v in fig.get_size_inches()),
                     float(fig.dpi)),
-                rc["font.size"], tuple(rc["font.family"]),
-                rc[f"{a}tick.labelsize"], rc[f"{a}tick.direction"],
-                rc[f"{a}tick.major.size"], rc[f"{a}tick.minor.size"],
-                rc[f"{a}tick.major.pad"], rc[f"{a}tick.minor.pad"],
-                rc["axes.unicode_minus"], rc["text.usetex"],
+                get_rc("font.size"), tuple(get_rc("font.family")),
+                get_rc(f"{a}tick.labelsize"), get_rc(f"{a}tick.direction"),
+                get_rc(f"{a}tick.major.size"), get_rc(f"{a}tick.minor.size"),
+                get_rc(f"{a}tick.major.pad"), get_rc(f"{a}tick.minor.pad"),
+                get_rc("axes.unicode_minus"), get_rc("text.usetex"),
             )
         except Exception:
             return None
@@ -1187,11 +1299,14 @@ class Axis(martist.Artist):
     def _make_ticks_from_rs(self, major, n=None):
         which = "major" if major else "minor"
         rs = self.axes._rs
-        labels = [_wrap_rs_text(self._text_cache, h, self.axes)
-                  for h in rs.get_ticklabels(self.axis_name, which, False, n)]
+        label_handles = rs.get_ticklabels(self.axis_name, which, False, n)
         lines = rs.get_ticklines(self.axis_name, not major, n)
         grids = rs.get_gridlines(self.axis_name, not major, n)
         nt = len(grids)
+        # Only label1 views are wrapped now; label2 views are made on
+        # first use (see Tick.label2).
+        labels = [_wrap_rs_text(self._text_cache, h, self.axes)
+                  for h in label_handles[:nt]]
         cls = self._tick_class or Tick
         cache = self.__dict__.setdefault("_tick_cache", {})
         ticks = []
@@ -1201,10 +1316,14 @@ class Axis(martist.Artist):
             handles = (lines[2 * i], lines[2 * i + 1], grids[i])
             if (t is None or t.label1 is not labels[i]
                     or t._rs_line_handles[2].ident() != grids[i].ident()):
-                t = cls(self, i, major, handles, labels[i], labels[nt + i])
+                t = cls(self, i, major, handles, labels[i],
+                        label_handles[nt + i])
+                cache[key] = t
             else:
                 t._rs_line_handles = handles
-                cache[key] = t
+                if t._label2_handle.ident() != label_handles[nt + i].ident():
+                    t._label2_handle = label_handles[nt + i]
+                    t._label2_view = None
             t._idx = i
             ticks.append(t)
         return ticks
