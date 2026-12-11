@@ -49,7 +49,50 @@ import numpy as np
 import matplotlib_rs as mpl
 from matplotlib_rs import (
     _api, backend_tools as tools, cbook, colors, _docstring, text,
-    _tight_bbox, transforms, widgets, is_interactive, rcParams)
+    _tight_bbox, transforms, is_interactive, rcParams)
+
+# Imported lazily on first use (e.g. subplot_tool); creating a canvas must
+# not import the widgets submodule.
+widgets = _api.lazy_module("matplotlib_rs.widgets")
+
+# Defined here (and re-exported from matplotlib_rs.widgets) so that
+# canvas creation does not import the widgets submodule.
+class LockDraw:
+    """
+    Some widgets, like the cursor, draw onto the canvas, and this is not
+    desirable under all circumstances, like when the toolbar is in zoom-to-rect
+    mode and drawing a rectangle.  To avoid this, a widget can acquire a
+    canvas' lock with ``canvas.widgetlock(widget)`` before drawing on the
+    canvas; this will prevent other widgets from doing so at the same time (if
+    they also try to acquire the lock first).
+    """
+
+    def __init__(self):
+        self._owner = None
+
+    def __call__(self, o):
+        """Reserve the lock for *o*."""
+        if not self.available(o):
+            raise ValueError('already locked')
+        self._owner = o
+
+    def release(self, o):
+        """Release the lock from *o*."""
+        if not self.available(o):
+            raise ValueError('you do not own this lock')
+        self._owner = None
+
+    def available(self, o):
+        """Return whether drawing is available to *o*."""
+        return not self.locked() or self.isowner(o)
+
+    def isowner(self, o):
+        """Return whether *o* owns this lock."""
+        return self._owner is o
+
+    def locked(self):
+        """Return whether the lock is currently held by an owner."""
+        return self._owner is not None
 from matplotlib_rs._pylab_helpers import Gcf
 from matplotlib_rs.backend_managers import ToolManager
 from matplotlib_rs.cbook import _setattr_cm
@@ -60,6 +103,8 @@ from matplotlib_rs._enums import JoinStyle, CapStyle
 
 
 _log = logging.getLogger(__name__)
+
+
 _default_filetypes = {
     'eps': 'Encapsulated Postscript',
     'gif': 'Graphics Interchange Format',
@@ -1779,7 +1824,7 @@ class FigureCanvasBase:
         figure.set_canvas(self)
         self.figure = figure
         self.manager = None
-        self.widgetlock = widgets.LockDraw()
+        self.widgetlock = LockDraw()
         self._button = None  # the button pressed
         self._key = None  # the key pressed
         self.mouse_grabber = None  # the Axes currently grabbing mouse

@@ -108,8 +108,18 @@ class _ArtistPropertiesSubstitution:
     given *classname*, and are substituted with the `.kwdoc` of that class.
     """
 
+    # Placeholders registered by submodules that are imported lazily
+    # (quiver, mlab, contour, colorbar, tri); docstrings using them are
+    # completed when the owning submodule registers its placeholder.
+    _deferred_keys = frozenset({
+        "quiver_doc", "barbs_doc", "Spectral", "Single_Spectrum", "PSD",
+        "contour_doc", "contour_set_attributes", "_make_axes_kw_doc",
+        "_tricontour_doc", "_colormap_kw_doc"})
+
     def __init__(self):
         self.params = _ArtistKwdocLoader()
+        # obj -> [original docstring, [(target, note_adder), ...]]
+        self._pending = {}
 
     def register(self, **kwargs):
         """
@@ -119,10 +129,53 @@ class _ArtistPropertiesSubstitution:
         as a named parameter that will be replaced by "some value".
         """
         self.params.update(**kwargs)
+        for obj, (doc, callbacks) in list(self._pending.items()):
+            try:
+                filled = doc % self.params
+            except KeyError:
+                continue
+            obj.__doc__ = filled
+            for callback in callbacks:
+                callback(filled)
+            del self._pending[obj]
+
+    def add_doc_target(self, source, callback):
+        """
+        Call *callback(filled_docstring)* once *source*'s docstring is
+        completed.  *source* may be a wrapper (e.g. from
+        ``_preprocess_data``) around the pending function.  Return whether
+        *source* was pending.
+        """
+        obj = source
+        while obj is not None:
+            entry = self._pending.get(obj)
+            if entry is not None:
+                entry[1].append(callback)
+                return True
+            obj = getattr(obj, "__wrapped__", None)
+        return False
 
     def __call__(self, obj):
         if obj.__doc__:
-            obj.__doc__ = inspect.cleandoc(obj.__doc__) % self.params
+            doc = inspect.cleandoc(obj.__doc__)
+            try:
+                obj.__doc__ = doc % self.params
+            except KeyError as err:
+                if err.args[0] not in self._deferred_keys:
+                    raise
+                # Leave deferred placeholders in place for now; they are
+                # substituted by register() when the owning submodule is
+                # imported.  Other placeholders are filled immediately.
+                params = self.params
+
+                class _Deferred(dict):
+                    def __missing__(self, key):
+                        if key in _ArtistPropertiesSubstitution._deferred_keys:
+                            return f"%({key})s"
+                        return params[key]
+
+                obj.__doc__ = doc % _Deferred()
+                self._pending[obj] = [doc, []]
         if isinstance(obj, type) and obj.__init__ != object.__init__:
             self(obj.__init__)
         return obj

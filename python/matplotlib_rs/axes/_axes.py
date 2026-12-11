@@ -10,31 +10,32 @@ import re
 import numpy as np
 
 import matplotlib_rs as mpl
-import matplotlib_rs.category; import matplotlib_rs as matplotlib  # Register category unit converter as side effect.
 import matplotlib_rs.cbook as cbook
 import matplotlib_rs.collections as mcoll
 import matplotlib_rs.colorizer as mcolorizer
 import matplotlib_rs.colors as mcolors
-import matplotlib_rs.contour as mcontour
-import matplotlib_rs.dates; import matplotlib_rs as matplotlib  # noqa: F401, Register date unit converter as side effect.
 import matplotlib_rs.image as mimage
-import matplotlib_rs.inset as minset
 import matplotlib_rs.legend as mlegend
 import matplotlib_rs.lines as mlines
 import matplotlib_rs.markers as mmarkers
-import matplotlib_rs.mlab as mlab
 import matplotlib_rs.patches as mpatches
 import matplotlib_rs.path as mpath
-import matplotlib_rs.quiver as mquiver
-import matplotlib_rs.stackplot as mstack
-import matplotlib_rs.streamplot as mstream
-import matplotlib_rs.table as mtable
 import matplotlib_rs.text as mtext
 import matplotlib_rs.ticker as mticker
 import matplotlib_rs.transforms as mtransforms
-import matplotlib_rs.tri as mtri
 import matplotlib_rs.units as munits
 from matplotlib_rs import _api, _docstring, _preprocess_data, _style_helpers
+
+# Subsystems that basic plotting does not need are imported lazily on first
+# use (see _api.lazy_module).  The category/date unit converters likewise
+# register on demand from units.Registry.get_converter, instead of via
+# import side effects here.
+mcontour = _api.lazy_module("matplotlib_rs.contour")
+minset = _api.lazy_module("matplotlib_rs.inset")
+mlab = _api.lazy_module(
+    "matplotlib_rs.mlab",
+    callable_attrs=("detrend_none", "window_hanning"))
+mquiver = _api.lazy_module("matplotlib_rs.quiver")
 from matplotlib_rs.axes._base import (
     _AxesBase, _TransformedBoundsLocator, _process_plot_format)
 from matplotlib_rs.axes._secondary_axes import SecondaryAxis
@@ -5996,11 +5997,23 @@ or pandas.DataFrame
         self._request_autoscale_view()
         return a
 
-    @_docstring.copy(mquiver.QuiverKey.__init__)
+    # The docstring is copied from QuiverKey.__init__ on first call, to
+    # avoid importing quiver here; pyplot registers its wrapper for the
+    # same deferred fill-in via _lazy_doc_targets.
     def quiverkey(self, Q, X, Y, U, label, **kwargs):
+        if Axes.quiverkey.__doc__ is None:
+            Axes.quiverkey.__doc__ = mquiver.QuiverKey.__init__.__doc__
+            for _target, _note_adder in getattr(
+                    Axes.quiverkey, '_lazy_doc_targets', []):
+                _target.__doc__ = Axes.quiverkey.__doc__
+                if _note_adder is not None:
+                    _note_adder(_target, Axes.quiverkey)
+            Axes.quiverkey._lazy_doc_targets = []
         qk = mquiver.QuiverKey(Q, X, Y, U, label, **kwargs)
         self.add_artist(qk)
         return qk
+
+    quiverkey._lazy_doc_targets = []
 
     # Handle units for x and y, if they've been passed
     def _quiver_units(self, args, kwargs):
@@ -9375,21 +9388,32 @@ such objects
 
         return artists
 
-    # Methods that are entirely implemented in other modules.
+    # Methods that are entirely implemented in other modules; the
+    # implementing submodule is imported on first call (see
+    # _api.lazy_method).
 
-    table = _make_axes_method(mtable.table)
+    table = _api.lazy_method(
+        "matplotlib_rs.table", "table", wrap=_make_axes_method)
 
     # args can be either Y or y1, y2, ... and all should be replaced
-    stackplot = _preprocess_data()(_make_axes_method(mstack.stackplot))
+    stackplot = _api.lazy_method(
+        "matplotlib_rs.stackplot", "stackplot",
+        wrap=lambda func: _preprocess_data()(_make_axes_method(func)))
 
-    streamplot = _preprocess_data(
+    streamplot = _api.lazy_method(
+        "matplotlib_rs.streamplot", "streamplot",
+        wrap=lambda func: _preprocess_data(
             replace_names=["x", "y", "u", "v", "start_points"])(
-        _make_axes_method(mstream.streamplot))
+            _make_axes_method(func)))
 
-    tricontour = _make_axes_method(mtri.tricontour)
-    tricontourf = _make_axes_method(mtri.tricontourf)
-    tripcolor = _make_axes_method(mtri.tripcolor)
-    triplot = _make_axes_method(mtri.triplot)
+    tricontour = _api.lazy_method(
+        "matplotlib_rs.tri", "tricontour", wrap=_make_axes_method)
+    tricontourf = _api.lazy_method(
+        "matplotlib_rs.tri", "tricontourf", wrap=_make_axes_method)
+    tripcolor = _api.lazy_method(
+        "matplotlib_rs.tri", "tripcolor", wrap=_make_axes_method)
+    triplot = _api.lazy_method(
+        "matplotlib_rs.tri", "triplot", wrap=_make_axes_method)
 
     def _get_aspect_ratio(self):
         """

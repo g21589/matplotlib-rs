@@ -79,7 +79,11 @@ from matplotlib_rs.axes import Axes
 from matplotlib_rs.axes import Subplot  # noqa: F401
 from matplotlib_rs.backends import BackendFilter, backend_registry
 from matplotlib_rs.colorizer import _ColorizerInterface, ColorizingArtist, Colorizer
-from matplotlib_rs import mlab  # for detrend_none, window_hanning
+# Lazy: only the detrend_none/window_hanning defaults below are needed at
+# definition time; the mlab submodule imports on first real use.
+mlab = _api.lazy_module(
+    "matplotlib_rs.mlab",
+    callable_attrs=("detrend_none", "window_hanning"))
 from matplotlib_rs.scale import get_scale_names  # noqa: F401
 
 from matplotlib_rs.cm import _colormaps
@@ -166,7 +170,6 @@ from matplotlib_rs.lines import Line2D, AxLine
 from matplotlib_rs.text import Text, Annotation
 from matplotlib_rs.patches import Arrow, Circle, Rectangle  # noqa: F401
 from matplotlib_rs.patches import Polygon
-from matplotlib_rs.widgets import Button, Slider, Widget  # noqa: F401
 
 from .ticker import (  # noqa: F401
     TickHelper, Formatter, FixedFormatter, NullFormatter, FuncFormatter,
@@ -175,6 +178,24 @@ from .ticker import (  # noqa: F401
     LinearLocator, LogLocator, AutoLocator, MultipleLocator, MaxNLocator)
 
 _log = logging.getLogger(__name__)
+
+
+# Widgets are re-exported lazily so importing pyplot does not import the
+# widgets submodule.
+_LAZY_WIDGETS = ("Button", "Slider", "Widget")
+
+
+def __getattr__(name):
+    if name in _LAZY_WIDGETS:
+        from matplotlib_rs import widgets
+        value = getattr(widgets, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_WIDGETS))
 
 
 # Explicit rename instead of import-as for typing's sake.
@@ -201,6 +222,19 @@ def _copy_docstring_and_deprecators(
     if func is None:
         return cast('Callable[[Callable[_P, _R]], Callable[_P, _R]]',
                     functools.partial(_copy_docstring_and_deprecators, method))
+    if getattr(method, "_is_lazy_method", False):
+        # The implementing submodule is not imported yet; fill in the
+        # docstring (and pyplot note) when the method first materializes.
+        method._lazy_descriptor.register_doc_target(func, _add_pyplot_note)
+        return func
+    if hasattr(method, "_lazy_doc_targets") or method.__doc__ is None:
+        # e.g. Axes.quiverkey, whose docstring is copied from
+        # QuiverKey.__init__ on first call to avoid importing quiver.
+        targets = getattr(method, "_lazy_doc_targets", None)
+        if targets is not None:
+            targets.append((func, _add_pyplot_note))
+            return func
+    orig_method = method
     decorators: list[Callable[[Callable[_P, _R]], Callable[_P, _R]]] = [
         _docstring.copy(method)
     ]
@@ -214,6 +248,14 @@ def _copy_docstring_and_deprecators(
         method = method.__wrapped__
     for decorator in decorators[::-1]:
         func = decorator(func)
+    def _fill_doc(_filled, _orig=orig_method, _method=method, _func=func):
+        _func.__doc__ = _orig.__doc__
+        _add_pyplot_note(_func, _method)
+
+    if _docstring.interpd.add_doc_target(method, _fill_doc):
+        # Docstring placeholders from a lazily imported submodule are
+        # still pending; the note is added when they are filled in.
+        return func
     _add_pyplot_note(func, method)
     return func
 

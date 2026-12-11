@@ -21,9 +21,9 @@ normalization and a colormap.
 """
 
 import functools
+import sys
 
 import numpy as np
-from numpy import ma
 
 from matplotlib_rs import _api, colors, cbook, artist, scale
 import matplotlib_rs as mpl
@@ -141,7 +141,11 @@ class Colorizer:
             return self._pass_image_data(x, alpha, bytes, norm)
 
         # Otherwise run norm -> colormap pipeline
-        x = ma.asarray(x)
+        # Only wrap in a MaskedArray if numpy.ma is already loaded (masked
+        # input cannot exist otherwise); avoids importing numpy.ma for
+        # plain data.
+        ma = sys.modules.get("numpy.ma")
+        x = ma.asarray(x) if ma is not None else np.asarray(x)
         if norm:
             x = self.norm(x)
         rgba = self.cmap(x, alpha=alpha, bytes=bytes)
@@ -186,8 +190,9 @@ class Colorizer:
                              "floating point; found %s" % xx.dtype)
         # Account for any masked entries in the original array
         # If any of R, G, B, or A are masked for an entry, we set alpha to 0
-        if np.ma.is_masked(x):
-            xx[np.any(np.ma.getmaskarray(x), axis=2), 3] = 0
+        ma = sys.modules.get("numpy.ma")
+        if ma is not None and ma.is_masked(x):
+            xx[np.any(ma.getmaskarray(x), axis=2), 3] = 0
         return xx
 
     def autoscale(self, A):
@@ -468,7 +473,8 @@ class _ColorizerInterface:
 
         # Note if cm.ScalarMappable is depreciated, this functionality should be
         # implemented as format_cursor_data() on ColorizingArtist.
-        if np.ma.getmask(data) or data is None:
+        ma = sys.modules.get("numpy.ma")
+        if data is None or (ma is not None and ma.getmask(data)):
             # NOTE: for multivariate data, if *any* of the fields are masked,
             # "[]" is returned here
             return "[]"
