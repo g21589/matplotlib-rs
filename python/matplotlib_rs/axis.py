@@ -41,6 +41,33 @@ _line_param_aliases = [next(iter(d)) for d in _line_inspector.aliasd.values()]
 _gridline_param_names = ['grid_' + name
                          for name in _line_param_names + _line_param_aliases]
 
+# Valid tick_params keywords and their axis-key translations, used by
+# Axis._translate_tick_params on every set_tick_params call (dozens per
+# figure during Axes creation); hoisted so they are not rebuilt per call.
+_tick_param_allowed_keys = [
+    'size', 'width', 'color', 'tickdir', 'pad',
+    'labelsize', 'labelcolor', 'labelfontfamily', 'zorder', 'gridOn',
+    'tick1On', 'tick2On', 'label1On', 'label2On',
+    'length', 'direction', 'left', 'bottom', 'right', 'top',
+    'labelleft', 'labelbottom', 'labelright', 'labeltop',
+    'labelrotation', 'labelrotation_mode',
+    *_gridline_param_names]
+_tick_param_keymap = {
+    # tick_params key -> axis key
+    'length': 'size',
+    'direction': 'tickdir',
+    'rotation': 'labelrotation',
+    'rotation_mode': 'labelrotation_mode',
+    'left': 'tick1On',
+    'bottom': 'tick1On',
+    'right': 'tick2On',
+    'top': 'tick2On',
+    'labelleft': 'label1On',
+    'labelbottom': 'label1On',
+    'labelright': 'label2On',
+    'labeltop': 'label2On',
+}
+
 # --------------------------------------------------------------------------
 # Native tick helpers
 
@@ -49,7 +76,11 @@ def _locator_spec(loc):
     """Rust spec for a locator, or None if it has to run in Python."""
     t = type(loc)
     if t is mticker.AutoLocator:
-        if (loc._nbins == "auto" and list(loc._steps) == [1, 2, 2.5, 5, 10]
+        steps = loc._steps
+        if (loc._nbins == "auto"
+                and (steps == [1, 2, 2.5, 5, 10] if type(steps) is list
+                     else steps == (1, 2, 2.5, 5, 10) if type(steps) is tuple
+                     else list(steps) == [1, 2, 2.5, 5, 10])
                 and not loc._integer and not loc._symmetric and loc._prune is None
                 and loc._min_n_ticks == 2):
             return ("auto",)
@@ -772,31 +803,8 @@ class Axis(martist.Artist):
     def _translate_tick_params(cls, kw, reverse=False):
         kw_ = {**kw}
 
-        # The following lists may be moved to a more accessible location.
-        allowed_keys = [
-            'size', 'width', 'color', 'tickdir', 'pad',
-            'labelsize', 'labelcolor', 'labelfontfamily', 'zorder', 'gridOn',
-            'tick1On', 'tick2On', 'label1On', 'label2On',
-            'length', 'direction', 'left', 'bottom', 'right', 'top',
-            'labelleft', 'labelbottom', 'labelright', 'labeltop',
-            'labelrotation', 'labelrotation_mode',
-            *_gridline_param_names]
-
-        keymap = {
-            # tick_params key -> axis key
-            'length': 'size',
-            'direction': 'tickdir',
-            'rotation': 'labelrotation',
-            'rotation_mode': 'labelrotation_mode',
-            'left': 'tick1On',
-            'bottom': 'tick1On',
-            'right': 'tick2On',
-            'top': 'tick2On',
-            'labelleft': 'label1On',
-            'labelbottom': 'label1On',
-            'labelright': 'label2On',
-            'labeltop': 'label2On',
-        }
+        allowed_keys = _tick_param_allowed_keys
+        keymap = _tick_param_keymap
         if reverse:
             kwtrans = {}
             is_x_axis = cls.axis_name == 'x'
@@ -1065,6 +1073,22 @@ class Axis(martist.Artist):
     # when no Rust-backed artist has unsynced Python-side changes, so any
     # direct mutation of tick labels/lines bypasses the cache.
 
+    def _tick_kw_key(self, major):
+        """``tuple(sorted(tick_kw.items()))``, cached while unchanged.
+
+        The cache is validated by comparing against a copy of the dict,
+        so any change through set_tick_params or direct mutation of
+        the dict is seen on the next call.
+        """
+        kw = self._major_tick_kw if major else self._minor_tick_kw
+        cache = self.__dict__.setdefault("_tick_kw_key_cache", {})
+        cached = cache.get(major)
+        if cached is not None and cached[0] == kw:
+            return cached[1]
+        key = tuple(sorted(kw.items()))
+        cache[major] = (dict(kw), key)
+        return key
+
     def _tick_cache_key(self):
         try:
             specs = []
@@ -1166,6 +1190,24 @@ class Axis(martist.Artist):
                 pos_bounds = tuple(
                     float(v) for v in axes.get_position().bounds)
             get_rc = rc._get
+            if fig is None:
+                fig_key = None
+            else:
+                # fig.get_size_inches() is np.array(bbox_inches.p1);
+                # read the points directly when that is provably the
+                # same value.
+                fig_size = None
+                if type(fig).get_size_inches.__qualname__ == \
+                        "Figure.get_size_inches":
+                    points = getattr(fig.__dict__.get("bbox_inches"),
+                                     "_points", None)
+                    if points is not None and points.shape == (2, 2):
+                        fig_size = (float(points[1, 0]),
+                                    float(points[1, 1]))
+                if fig_size is None:
+                    fig_size = tuple(
+                        float(v) for v in fig.get_size_inches())
+                fig_key = (fig_size, float(fig.dpi))
             return (
                 view_interval,
                 data_interval,
@@ -1173,14 +1215,12 @@ class Axis(martist.Artist):
                 tuple(specs),
                 repr(self.units),
                 type(self._converter).__name__ if self._converter else None,
-                tuple(sorted(self._major_tick_kw.items())),
-                tuple(sorted(self._minor_tick_kw.items())),
+                self._tick_kw_key(True),
+                self._tick_kw_key(False),
                 self._tick_position,
                 bool(self._remove_overlapping_locs),
                 pos_bounds,
-                None if fig is None else (
-                    tuple(float(v) for v in fig.get_size_inches()),
-                    float(fig.dpi)),
+                fig_key,
                 get_rc("font.size"), tuple(get_rc("font.family")),
                 get_rc(f"{a}tick.labelsize"), get_rc(f"{a}tick.direction"),
                 get_rc(f"{a}tick.major.size"), get_rc(f"{a}tick.minor.size"),
