@@ -13,7 +13,6 @@ Parts of this file are from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB).
 """
 import datetime
 import functools
-import logging
 from numbers import Real
 import warnings
 
@@ -31,13 +30,20 @@ from . import transforms as mtransforms
 from . import units as munits
 from .ticker import NullLocator
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 GRIDLINE_INTERPOLATION_STEPS = 180
 
-_line_inspector = martist.ArtistInspector(mlines.Line2D)
-_line_param_names = _line_inspector.get_setters()
-_line_param_aliases = [next(iter(d)) for d in _line_inspector.aliasd.values()]
+# The Line2D setter names come from the precomputed doc cache (the
+# same list ArtistInspector.get_setters() returns; see _doc_cache),
+# so importing axis does not scan Line2D's setters and their
+# docstrings.  The aliases are Line2D's property aliases, in the
+# order ArtistInspector.get_aliases() reports them.
+_line_param_names = martist._doc_cache_get(mlines.Line2D, "setters")
+if _line_param_names is None:  # MPLRS_NO_DOC_CACHE or stale cache
+    _line_param_names = martist.ArtistInspector(mlines.Line2D).get_setters()
+_line_param_aliases = ['aa', 'c', 'ds', 'ls', 'lw', 'mec', 'mew', 'mfc',
+                       'mfcalt', 'ms']
 _gridline_param_names = ['grid_' + name
                          for name in _line_param_names + _line_param_aliases]
 
@@ -1144,8 +1150,10 @@ class Axis(martist.Artist):
                 scale_key = (name, float(scale.linear_width))
             else:
                 return None
-            axes = self.axes
-            fig = axes.get_figure(root=False)
+            axes = self.__dict__.get("_axes")
+            if axes is None:
+                axes = self.axes
+            fig = axes.__dict__.get("_parent_figure")
             rc = mpl.rcParams
             a = self.axis_name
             # The key is computed on every tick-cache lookup (208 times for
@@ -1172,16 +1180,16 @@ class Axis(martist.Artist):
                 points = getattr(axes.__dict__.get("_viewLim"),
                                  "_points", None)
                 if points is not None and points.shape == (2, 2):
-                    rows = points.tolist()
-                    view_interval = (rows[0][col], rows[1][col])
+                    view_interval = (float(points[0, col]),
+                                     float(points[1, col]))
             if view_interval is None:
                 view_interval = tuple(
                     float(v) for v in self.get_view_interval())
             data_interval = None
             points = getattr(axes.__dict__.get("dataLim"), "_points", None)
             if points is not None and points.shape == (2, 2):
-                rows = points.tolist()
-                data_interval = (rows[0][col], rows[1][col])
+                data_interval = (float(points[0, col]),
+                                 float(points[1, col]))
             if data_interval is None:
                 data_interval = tuple(
                     float(v) for v in self.get_data_interval())
@@ -1197,24 +1205,24 @@ class Axis(martist.Artist):
                               "_points", None)
                 orig = getattr(axes.__dict__.get("_originalPosition"),
                                "_points", None)
-                if (pos is not None and pos.shape == (2, 2)
-                        and (axes.__dict__.get("_axes_locator") is not None
-                             or (axes.__dict__.get("_aspect") == "auto"
-                                 and axes.__dict__.get("_box_aspect") is None
-                                 and (not axes._twinned_axes._mapping
-                                      or axes not in axes._twinned_axes)
-                                 and orig is not None
-                                 and orig.shape == (2, 2)
-                                 and pos[0, 0] == orig[0, 0]
-                                 and pos[0, 1] == orig[0, 1]
-                                 and pos[1, 0] == orig[1, 0]
-                                 and pos[1, 1] == orig[1, 1]))):
-                    (x0, y0), (x1, y1) = pos.tolist()
-                    pos_bounds = (x0, y0, x1 - x0, y1 - y0)
+                if pos is not None and pos.shape == (2, 2):
+                    pos_list = pos.tolist()
+                    if (axes.__dict__.get("_axes_locator") is not None
+                            or (axes.__dict__.get("_aspect") == "auto"
+                                and axes.__dict__.get("_box_aspect") is None
+                                and (not axes._twinned_axes._mapping
+                                     or axes not in axes._twinned_axes)
+                                and orig is not None
+                                and orig.shape == (2, 2)
+                                and pos_list == orig.tolist())):
+                        (x0, y0), (x1, y1) = pos_list
+                        pos_bounds = (x0, y0, x1 - x0, y1 - y0)
             if pos_bounds is None:
                 pos_bounds = tuple(
                     float(v) for v in axes.get_position().bounds)
-            get_rc = rc._get
+            # dict.__getitem__ directly: rc._get is exactly that, and
+            # this runs on every tick-cache lookup.
+            getitem = dict.__getitem__
             if fig is None:
                 fig_key = None
             else:
@@ -1237,7 +1245,7 @@ class Axis(martist.Artist):
                 data_interval,
                 scale_key,
                 tuple(specs),
-                repr(self.units),
+                "None" if self.units is None else repr(self.units),
                 type(self._converter).__name__ if self._converter else None,
                 self._tick_kw_key(True),
                 self._tick_kw_key(False),
@@ -1245,9 +1253,11 @@ class Axis(martist.Artist):
                 bool(self._remove_overlapping_locs),
                 pos_bounds,
                 fig_key,
-                get_rc("font.size"), tuple(get_rc("font.family")),
-                *(get_rc(key) for key in _TICK_RC_KEYS[a]),
-                get_rc("axes.unicode_minus"), get_rc("text.usetex"),
+                getitem(rc, "font.size"),
+                tuple(getitem(rc, "font.family")),
+                *(getitem(rc, key) for key in _TICK_RC_KEYS[a]),
+                getitem(rc, "axes.unicode_minus"),
+                getitem(rc, "text.usetex"),
             )
         except Exception:
             return None
@@ -1261,10 +1271,22 @@ class Axis(martist.Artist):
         """
         if not martist._DIRTY:
             return False
-        relevant = {id(t) for t in self._text_cache.values()}
-        relevant.update(id(ln) for ln in self._line_cache.values())
-        relevant.add(id(self.label))
-        relevant.add(id(self.offsetText))
+        # The relevant-id set only changes when a cache dict is
+        # replaced (clear) or grows (a view is first wrapped); entries
+        # are never replaced in place, so (id, len) validates it.
+        text_cache, line_cache = self._text_cache, self._line_cache
+        stamp = (id(text_cache), len(text_cache),
+                 id(line_cache), len(line_cache),
+                 id(self.label), id(self.offsetText))
+        cached = self.__dict__.get("_tick_relevant_cache")
+        if cached is not None and cached[0] == stamp:
+            relevant = cached[1]
+        else:
+            relevant = {id(t) for t in text_cache.values()}
+            relevant.update(id(ln) for ln in line_cache.values())
+            relevant.add(id(self.label))
+            relevant.add(id(self.offsetText))
+            self.__dict__["_tick_relevant_cache"] = (stamp, relevant)
         return any(id(d) in relevant for d in martist._DIRTY)
 
     def _tick_cache_stats(self):

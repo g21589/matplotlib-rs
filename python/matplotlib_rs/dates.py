@@ -176,7 +176,6 @@ The available date formatters are:
 
 import datetime
 import functools
-import logging
 import re
 
 # dateutil is vendored: matplotlib_rs needs only NumPy.
@@ -204,7 +203,7 @@ __all__ = ('datestr2num', 'date2num', 'num2date', 'num2timedelta', 'drange',
            'DateConverter', 'ConciseDateConverter', 'rrulewrapper')
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 UTC = datetime.timezone.utc
 
 

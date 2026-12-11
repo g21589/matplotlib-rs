@@ -6,7 +6,6 @@ import gzip
 import hashlib
 from io import BytesIO
 import itertools
-import logging
 import os
 import re
 import uuid
@@ -15,6 +14,7 @@ import numpy as np
 
 import matplotlib_rs as mpl
 from matplotlib_rs import _png, cbook, font_manager as fm
+from matplotlib_rs import _api
 from matplotlib_rs.backend_bases import (
      _Backend, FigureCanvasBase, FigureManagerBase, RendererBase)
 from matplotlib_rs.backends.backend_mixed import MixedModeRenderer
@@ -25,7 +25,7 @@ from matplotlib_rs import _path
 from matplotlib_rs.transforms import Affine2D, Affine2DBase
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 # ----------------------------------------------------------------------

@@ -22,7 +22,7 @@ from matplotlib_rs._animation_data import (
 from matplotlib_rs import _api, cbook
 import matplotlib_rs.colors as mcolors
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 # Process creation flag for subprocess to prevent it raising a terminal
 # window. See for example https://stackoverflow.com/q/24130623/

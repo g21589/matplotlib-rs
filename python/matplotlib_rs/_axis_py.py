@@ -5,7 +5,6 @@ Classes for the ticks and x- and y-axis.
 
 import datetime
 import functools
-import logging
 from numbers import Real
 import warnings
 
@@ -23,7 +22,7 @@ import matplotlib_rs.transforms as mtransforms
 import matplotlib_rs.units as munits
 from matplotlib_rs.ticker import NullLocator
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 GRIDLINE_INTERPOLATION_STEPS = 180
 

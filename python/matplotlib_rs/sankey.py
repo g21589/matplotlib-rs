@@ -3,7 +3,6 @@
 Module for creating Sankey diagrams using Matplotlib.
 """
 
-import logging
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,8 +12,9 @@ from matplotlib_rs.path import Path
 from matplotlib_rs.patches import PathPatch
 from matplotlib_rs.transforms import Affine2D
 from matplotlib_rs import _docstring
+from matplotlib_rs import _api
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 __author__ = "Kevin L. Davies"
 __credits__ = ["Yannick Copin"]

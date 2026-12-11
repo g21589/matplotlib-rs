@@ -9,7 +9,7 @@ decoded values are bit-identical to the literal tables this
 replaces; ``cmaps`` and the ``_<name>_data`` attributes are
 available as before, built on first access.
 """
-import base64 as _base64
+import binascii as _binascii
 
 import numpy as _np
 
@@ -1462,7 +1462,7 @@ _cmap_cache = {}
 def _data(name):
     """The (N, 3) float array of the listed colormap *name*."""
     return _np.frombuffer(
-        _base64.b64decode(_DATA[name]), dtype='<f8').reshape(
+        _binascii.a2b_base64(_DATA[name]), dtype='<f8').reshape(
             _SHAPES[name]).astype(float)
 
 

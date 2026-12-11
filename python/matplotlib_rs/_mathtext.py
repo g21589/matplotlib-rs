@@ -10,7 +10,6 @@ import copy
 import enum
 import functools
 import itertools
-import logging
 import math
 import os
 import re
@@ -31,6 +30,7 @@ from ._vendor.pyparsing import (
 
 import matplotlib_rs as mpl
 from . import cbook
+from . import _api
 from ._mathtext_data import (
     latex_to_bakoma, stix_glyph_fixes, stix_virtual_fonts, tex2uni)
 from .font_manager import FontProperties, findfont, get_font
@@ -43,7 +43,7 @@ if T.TYPE_CHECKING:
 
 
 ParserElement.enable_packrat()
-_log = logging.getLogger("matplotlib.mathtext")
+_log = _api._get_logger("matplotlib.mathtext")
 
 
 ##############################################################################

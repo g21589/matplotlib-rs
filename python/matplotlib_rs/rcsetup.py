@@ -17,7 +17,6 @@ in :file:`lib/matplotlib/typing.py`.
 
 
 import ast
-from dataclasses import dataclass
 from functools import lru_cache, reduce
 from numbers import Real
 import operator
@@ -1507,24 +1506,38 @@ _validators = {k: _convert_validator_spec(k, conv)
                for k, conv in _validators.items()}
 
 
-@dataclass
-class _Param:
-    name: str
-    default: Any
-    validator: Callable[[Any], Any]
-    description: str = None
+def _definition_classes():
+    """The (_Param, _Section, _Subsection) dataclasses of the rcParams
+    definition, built on first use: only documentation tooling needs
+    them, so importing rcsetup does not run the dataclass machinery
+    for them.  The classes are cached in the module namespace, so
+    ``rcsetup._Param`` etc. keep working (via __getattr__) with a
+    stable identity."""
+    if "_Param" not in globals():
+        from dataclasses import dataclass
 
+        @dataclass
+        class _Param:
+            name: str
+            default: Any
+            validator: Callable[[Any], Any]
+            description: str = None
 
-@dataclass
-class _Section:
-    title: str
-    description: str = None
+        @dataclass
+        class _Section:
+            title: str
+            description: str = None
 
+        @dataclass
+        class _Subsection:
+            title: str
+            description: str = None
 
-@dataclass
-class _Subsection:
-    title: str
-    description: str = None
+        for _cls in (_Param, _Section, _Subsection):
+            _cls.__qualname__ = _cls.__name__
+        globals().update(_Param=_Param, _Section=_Section,
+                         _Subsection=_Subsection)
+    return globals()["_Param"], globals()["_Section"], globals()["_Subsection"]
 
 
 # Definition of all rcParams. This is currently only used to generate the documentation.
@@ -1543,6 +1556,7 @@ class _Subsection:
 # The list is built lazily (only documentation tooling needs it); the
 # entries below keep their original indentation inside the brackets.
 def _make_definition():
+    _Param, _Section, _Subsection = _definition_classes()
     return [
     _Section("Backends"),
     _Param(
@@ -3451,6 +3465,9 @@ def _make_definition():
 
 
 def __getattr__(name):
+    if name in ("_Param", "_Section", "_Subsection"):
+        _definition_classes()
+        return globals()[name]
     if name == "_DEFINITION":
         value = _make_definition()
         globals()["_DEFINITION"] = value
@@ -3459,5 +3476,6 @@ def __getattr__(name):
 
 
 def _params_list():
+    _Param = _definition_classes()[0]
     return [elem for elem in __getattr__("_DEFINITION")
             if isinstance(elem, _Param)]

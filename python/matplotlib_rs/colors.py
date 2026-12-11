@@ -40,7 +40,7 @@ Colors that Matplotlib recognizes are listed at
 .. _xkcd color survey: https://xkcd.com/color/rgb/
 """
 
-import base64
+import binascii
 from collections.abc import Sequence, Mapping
 from abc import ABC, abstractmethod
 import functools
@@ -139,6 +139,10 @@ _NAMED_COLOR_CHARS = {ord(c): None
 
 
 def __getattr__(name):
+    if name == 'base64':
+        import base64
+        globals()['base64'] = base64
+        return base64
     if name in ('BASE_COLORS', 'TABLEAU_COLORS', 'CSS4_COLORS',
                 'XKCD_COLORS'):
         from . import _color_data
@@ -1310,7 +1314,7 @@ class Colormap:
     def _repr_html_(self):
         """Generate an HTML representation of the Colormap."""
         png_bytes = self._repr_png_()
-        png_base64 = base64.b64encode(png_bytes).decode('ascii')
+        png_base64 = binascii.b2a_base64(png_bytes, newline=False).decode('ascii')
         def color_block(color):
             hex_color = to_hex(color, keep_alpha=True)
             return (f'<div title="{hex_color}" '
@@ -2407,7 +2411,7 @@ class BivarColormap:
     def _repr_html_(self):
         """Generate an HTML representation of the Colormap."""
         png_bytes = self._repr_png_()
-        png_base64 = base64.b64encode(png_bytes).decode('ascii')
+        png_base64 = binascii.b2a_base64(png_bytes, newline=False).decode('ascii')
         def color_block(color):
             hex_color = to_hex(color, keep_alpha=True)
             return (f'<div title="{hex_color}" '
