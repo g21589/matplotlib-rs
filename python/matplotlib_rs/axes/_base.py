@@ -22,7 +22,14 @@ import matplotlib_rs.collections as mcoll
 import matplotlib_rs.colors as mcolors
 import matplotlib_rs.font_manager as font_manager
 from matplotlib_rs.gridspec import SubplotSpec
-import matplotlib_rs.image as mimage
+# Imported lazily on first use (imshow/add_image/.images); isinstance
+# checks use _axes_image_types() so they do not trigger the import.
+mimage = _api.lazy_module("matplotlib_rs.image")
+
+
+def _axes_image_types():
+    image = sys.modules.get("matplotlib_rs.image")
+    return (image.AxesImage,) if image is not None else ()
 import matplotlib_rs.lines as mlines
 import matplotlib_rs.patches as mpatches
 import matplotlib_rs.path as mpath
@@ -1611,8 +1618,8 @@ class _AxesBase(martist.Artist):
         table_types = ((mtable.Table,)
                        if "matplotlib_rs.table" in sys.modules else ())
         return self.ArtistList(self, 'artists', invalid_types=(
-            mcoll.Collection, mimage.AxesImage, mlines.Line2D, mpatches.Patch,
-            *table_types, mtext.Text))
+            mcoll.Collection, *_axes_image_types(), mlines.Line2D,
+            mpatches.Patch, *table_types, mtext.Text))
 
     @property
     def collections(self):
@@ -2376,7 +2383,7 @@ class _AxesBase(martist.Artist):
         ``pyplot.viridis``, and other functions such as `~.pyplot.clim`.  The
         current image is an attribute of the current Axes.
         """
-        _api.check_isinstance((mcoll.Collection, mimage.AxesImage), im=im)
+        _api.check_isinstance((mcoll.Collection, *_axes_image_types()), im=im)
         if im not in self._children:
             raise ValueError("Argument must be an image or collection in this Axes")
         self._current_image = im
@@ -2395,7 +2402,7 @@ class _AxesBase(martist.Artist):
         """
         if _base_rs._pending_children(self):  # (lines and patches)
             return True
-        return any(isinstance(a, (mcoll.Collection, mimage.AxesImage,
+        return any(isinstance(a, (mcoll.Collection, *_axes_image_types(),
                                   mlines.Line2D, mpatches.Patch))
                    for a in self._children)
 
@@ -2744,6 +2751,7 @@ class _AxesBase(martist.Artist):
                 for points in pending.limit_points(visible_only):
                     self.update_datalim(points)
 
+        image_types = _axes_image_types()
         for artist in children:
             if not visible_only or artist.get_visible():
                 if not artist._get_in_autoscale():
@@ -2752,7 +2760,7 @@ class _AxesBase(martist.Artist):
                     self._update_line_limits(artist)
                 elif isinstance(artist, mpatches.Patch):
                     self._update_patch_limits(artist)
-                elif isinstance(artist, mimage.AxesImage):
+                elif isinstance(artist, image_types):
                     self._update_image_limits(artist)
                 elif isinstance(artist, mcoll.Collection):
                     self._update_collection_limits(artist)
@@ -3436,7 +3444,7 @@ class _AxesBase(martist.Artist):
         if artists_rasterized:
             _draw_rasterized(self.get_figure(root=True), artists_rasterized, renderer)
 
-        mimage._draw_list_compositing_images(
+        cbook._draw_list_compositing_images(
             renderer, self, artists, self.get_figure(root=True).suppressComposite)
 
         renderer.close_group('axes')

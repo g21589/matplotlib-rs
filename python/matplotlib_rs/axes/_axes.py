@@ -14,7 +14,6 @@ import matplotlib_rs.cbook as cbook
 import matplotlib_rs.collections as mcoll
 import matplotlib_rs.colorizer as mcolorizer
 import matplotlib_rs.colors as mcolors
-import matplotlib_rs.image as mimage
 import matplotlib_rs.legend as mlegend
 import matplotlib_rs.lines as mlines
 import matplotlib_rs.markers as mmarkers
@@ -30,6 +29,7 @@ from matplotlib_rs import _api, _docstring, _preprocess_data, _style_helpers
 # use (see _api.lazy_module).  The category/date unit converters likewise
 # register on demand from units.Registry.get_converter, instead of via
 # import side effects here.
+mimage = _api.lazy_module("matplotlib_rs.image")
 mcontour = _api.lazy_module("matplotlib_rs.contour")
 minset = _api.lazy_module("matplotlib_rs.inset")
 mlab = _api.lazy_module(

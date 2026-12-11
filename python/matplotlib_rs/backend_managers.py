@@ -1,5 +1,7 @@
 # Vendored from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB), adapted for matplotlib_rs.
-from matplotlib_rs import _api, backend_tools, cbook
+from matplotlib_rs import _api, cbook
+
+backend_tools = _api.lazy_module("matplotlib_rs.backend_tools")
 from matplotlib_rs.backend_bases import LockDraw
 
 

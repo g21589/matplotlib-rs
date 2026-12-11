@@ -19,21 +19,95 @@ from collections.abc import Mapping
 
 import matplotlib_rs as mpl
 from . import _api, colors
-# TODO make this warn on access
-from ._cm import datad
-from ._cm_listed import cmaps as cmaps_listed
-from ._cm_multivar import cmap_families as multivar_cmaps
-from ._cm_bivar import cmaps as bivar_cmaps
+
+# Builtin colormaps are constructed on first use, per name: importing this
+# module (which happens for every ``import matplotlib``) must not build all
+# ~180 colormaps or load their data tables (_cm, _cm_listed, _cm_bivar,
+# _cm_multivar).  The name tables below fix the registry contents and order
+# (listed, then datad, then aliases, then the reversed variants); they must
+# be kept in sync with those data modules.
+_LISTED_NAMES = ('magma', 'inferno', 'plasma', 'viridis', 'cividis',
+                 'twilight', 'twilight_shifted', 'turbo', 'berlin',
+                 'managua', 'vanimo')
+_DATAD_NAMES = ('Blues', 'BrBG', 'BuGn', 'BuPu', 'CMRmap', 'GnBu', 'Greens',
+                'Greys', 'OrRd', 'Oranges', 'PRGn', 'PiYG', 'PuBu', 'PuBuGn',
+                'PuOr', 'PuRd', 'Purples', 'RdBu', 'RdGy', 'RdPu', 'RdYlBu',
+                'RdYlGn', 'Reds', 'Spectral', 'Wistia', 'YlGn', 'YlGnBu',
+                'YlOrBr', 'YlOrRd', 'afmhot', 'autumn', 'binary', 'bone',
+                'brg', 'bwr', 'cool', 'coolwarm', 'copper', 'cubehelix',
+                'flag', 'gist_earth', 'gist_gray', 'gist_heat', 'gist_ncar',
+                'gist_rainbow', 'gist_stern', 'gist_yarg', 'gnuplot',
+                'gnuplot2', 'gray', 'hot', 'hsv', 'jet', 'nipy_spectral',
+                'ocean', 'pink', 'prism', 'rainbow', 'seismic', 'spring',
+                'summer', 'terrain', 'winter', 'Accent', 'okabe_ito', 'Dark2',
+                'Paired', 'Pastel1', 'Pastel2', 'Set1', 'Set2', 'Set3',
+                'tab10', 'tab20', 'tab20b', 'tab20c')
+_ALIASES = {
+    # alias -> original name
+    'grey': 'gray',
+    'gist_grey': 'gist_gray',
+    'gist_yerg': 'gist_yarg',
+    'Grays': 'Greys',
+}
+_BASE_NAMES = _LISTED_NAMES + _DATAD_NAMES + tuple(_ALIASES)
+_BUILTIN_NAMES = _BASE_NAMES + tuple(name + '_r' for name in _BASE_NAMES)
+_BUILTIN_SET = frozenset(_BUILTIN_NAMES)
+_MULTIVAR_NAMES = ('2VarAddA', '2VarSubA', '3VarAddA')
+_BIVAR_NAMES = ('BiPeak', 'BiOrangeBlue', 'BiCone')
 
 
 def __getattr__(name):
     if name == 'ScalarMappable':
         from .colorizer import _ScalarMappable
         return _ScalarMappable
+    if name in _BUILTIN_SET:
+        # e.g. ``cm.viridis``; cache the copy in the module namespace so
+        # repeated access returns the same object, as the eager
+        # ``globals().update(_colormaps)`` did.
+        value = _colormaps[name]
+        globals()[name] = value
+        return value
     raise AttributeError(name)
 
 
+def __dir__():
+    return sorted(set(globals()) | _BUILTIN_SET | {'ScalarMappable'})
+
+
 _LUTSIZE = mpl.rcParams['image.lut']
+
+
+def _make_builtin_cmap(name):
+    """Construct the builtin colormap *name* (loading its data table)."""
+    if name in _LISTED_NAMES:
+        from ._cm_listed import cmaps
+        return cmaps[name]
+    if name in _DATAD_NAMES:
+        from ._cm import datad
+        spec = datad[name]
+        # Precache the cmaps at a fixed lutsize..
+        return (colors.LinearSegmentedColormap(name, spec, _LUTSIZE)
+                if 'red' in spec else
+                colors.ListedColormap(spec['listed'], name)
+                if 'listed' in spec else
+                colors.LinearSegmentedColormap.from_list(name, spec, _LUTSIZE))
+    if name in _ALIASES:
+        cmap = _make_builtin_cmap(_ALIASES[name]).copy()
+        cmap.name = name
+        return cmap
+    if name.endswith('_r') and name[:-2] in _BASE_NAMES:
+        return _make_builtin_cmap(name[:-2]).reversed()
+    raise KeyError(name)
+
+
+def _make_multivar_cmap(name):
+    from ._cm_multivar import cmap_families
+    return cmap_families[name]
+
+
+def _make_bivar_cmap(name):
+    from ._cm_bivar import cmaps
+    return cmaps[name]
 
 
 def _gen_cmap_registry():
@@ -41,33 +115,7 @@ def _gen_cmap_registry():
     Generate a dict mapping standard colormap names to standard colormaps, as
     well as the reversed colormaps.
     """
-    cmap_d = {**cmaps_listed}
-    for name, spec in datad.items():
-        cmap_d[name] = (  # Precache the cmaps at a fixed lutsize..
-            colors.LinearSegmentedColormap(name, spec, _LUTSIZE)
-            if 'red' in spec else
-            colors.ListedColormap(spec['listed'], name)
-            if 'listed' in spec else
-            colors.LinearSegmentedColormap.from_list(name, spec, _LUTSIZE))
-
-    # Register colormap aliases for gray and grey.
-    aliases = {
-        # alias -> original name
-        'grey': 'gray',
-        'gist_grey': 'gist_gray',
-        'gist_yerg': 'gist_yarg',
-        'Grays': 'Greys',
-    }
-    for alias, original_name in aliases.items():
-        cmap = cmap_d[original_name].copy()
-        cmap.name = alias
-        cmap_d[alias] = cmap
-
-    # Generate reversed cmaps.
-    for cmap in list(cmap_d.values()):
-        rmap = cmap.reversed()
-        cmap_d[rmap.name] = rmap
-    return cmap_d
+    return {name: _make_builtin_cmap(name) for name in _BUILTIN_NAMES}
 
 
 class ColormapRegistry(Mapping):
@@ -94,22 +142,34 @@ class ColormapRegistry(Mapping):
         from matplotlib_rs import colormaps
         list(colormaps)
     """
-    def __init__(self, cmaps):
-        self._cmaps = cmaps
-        self._builtin_cmaps = tuple(cmaps)
+    def __init__(self, cmaps=None, *, _builtin_names=None, _factory=None):
+        # With *_factory*, builtin colormaps are constructed on first access
+        # and cached in ``_cmaps``; membership/iteration/length are answered
+        # from *_builtin_names* without constructing anything.
+        self._cmaps = {} if cmaps is None else cmaps
+        self._builtin_cmaps = (tuple(_builtin_names)
+                               if _builtin_names is not None
+                               else tuple(self._cmaps))
+        self._builtin_set = frozenset(self._builtin_cmaps)
+        self._factory = _factory
+        self._extra_names = [name for name in self._cmaps
+                             if name not in self._builtin_set]
 
     def __contains__(self, item):
-        return item in self._cmaps
+        return item in self._cmaps or item in self._builtin_set
 
     def __getitem__(self, item):
+        if item not in self._cmaps and item in self._builtin_set \
+                and self._factory is not None:
+            self._cmaps[item] = self._factory(item)
         cmap = _api.getitem_checked(self._cmaps, colormap=item, _error_cls=KeyError)
         return cmap.copy()
 
     def __iter__(self):
-        return iter(self._cmaps)
+        return iter([*self._builtin_cmaps, *self._extra_names])
 
     def __len__(self):
-        return len(self._cmaps)
+        return len(self._builtin_cmaps) + len(self._extra_names)
 
     def __str__(self):
         return ('ColormapRegistry; available colormaps:\n' +
@@ -168,6 +228,8 @@ class ColormapRegistry(Mapping):
             _api.warn_external(f"Overwriting the cmap {name!r} "
                                "that was already in the registry.")
 
+        if name not in self._builtin_set and name not in self._extra_names:
+            self._extra_names.append(name)
         self._cmaps[name] = cmap.copy()
         # Someone may set the extremes of a builtin colormap and want to register it
         # with a different name for future lookups. The object would still have the
@@ -206,6 +268,8 @@ class ColormapRegistry(Mapping):
             raise ValueError(f"cannot unregister {name!r} which is a builtin "
                              "colormap.")
         self._cmaps.pop(name, None)
+        if name in self._extra_names:
+            self._extra_names.remove(name)
 
     def get_cmap(self, cmap):
         """
@@ -243,9 +307,11 @@ class ColormapRegistry(Mapping):
 # public access to the colormaps should be via `matplotlib.colormaps`. For now,
 # we still create the registry here, but that should stay an implementation
 # detail.
-_colormaps = ColormapRegistry(_gen_cmap_registry())
-globals().update(_colormaps)
+_colormaps = ColormapRegistry(_builtin_names=_BUILTIN_NAMES,
+                              _factory=_make_builtin_cmap)
 
-_multivar_colormaps = ColormapRegistry(multivar_cmaps)
+_multivar_colormaps = ColormapRegistry(_builtin_names=_MULTIVAR_NAMES,
+                                       _factory=_make_multivar_cmap)
 
-_bivar_colormaps = ColormapRegistry(bivar_cmaps)
+_bivar_colormaps = ColormapRegistry(_builtin_names=_BIVAR_NAMES,
+                                    _factory=_make_bivar_cmap)
