@@ -320,7 +320,28 @@ class MarkerStyle:
                 marker[1] in (0, 1, 2)):
             self._marker_function = self._set_tuple_marker
         elif isinstance(marker, MarkerStyle):
-            self.__dict__ = copy.deepcopy(marker.__dict__)
+            # Copy the marker state, deep-copying only the mutable
+            # values.  A plain copy.deepcopy of the whole __dict__
+            # also deep-copies the bound _marker_function method,
+            # which recursively copies the source MarkerStyle itself;
+            # legend creation copies a marker per handle, so that
+            # dominated its cost.  The remaining values (strings,
+            # enums, numbers, bools) are immutable.
+            state = dict(marker.__dict__)
+            for key in ('_path', '_alt_path', '_transform',
+                        '_alt_transform', '_user_transform'):
+                value = state.get(key)
+                if value is not None:
+                    state[key] = copy.deepcopy(value)
+            marker_value = state.get('_marker')
+            if not isinstance(marker_value, (str, int, float, tuple,
+                                             type(None))):
+                state['_marker'] = copy.deepcopy(marker_value)
+            marker_function = state.get('_marker_function')
+            if getattr(marker_function, '__self__', None) is marker:
+                state['_marker_function'] = getattr(
+                    self, marker_function.__func__.__name__)
+            self.__dict__ = state
         else:
             try:
                 Path(marker)
