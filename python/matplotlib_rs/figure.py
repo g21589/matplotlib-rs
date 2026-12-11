@@ -38,14 +38,17 @@ import threading
 import numpy as np
 
 import matplotlib_rs as mpl
-from matplotlib_rs import _blocking_input, backend_bases, _docstring, projections
+from matplotlib_rs import backend_bases, _docstring, projections
+
 from matplotlib_rs.artist import (
     Artist, allow_rasterization, _finalize_rasterization)
 from matplotlib_rs.backend_bases import (
     DrawEvent, FigureCanvasBase, NonGuiException, MouseButton, _get_renderer)
 import matplotlib_rs._api as _api
+
+_blocking_input = _api.lazy_module("matplotlib_rs._blocking_input")
 import matplotlib_rs.cbook as cbook
-import matplotlib_rs.image as mimage
+mimage = _api.lazy_module("matplotlib_rs.image")
 
 from matplotlib_rs.axes import Axes
 from matplotlib_rs.gridspec import GridSpec, SubplotParams
@@ -2423,7 +2426,7 @@ class SubFigure(FigureBase):
         try:
             renderer.open_group('subfigure', gid=self.get_gid())
             self.patch.draw(renderer)
-            mimage._draw_list_compositing_images(
+            cbook._draw_list_compositing_images(
                 renderer, self, artists, self.get_figure(root=True).suppressComposite)
             renderer.close_group('subfigure')
 
@@ -3283,7 +3286,7 @@ None}, default: None
                         # ValueError can occur when resizing a window.
 
                 self.patch.draw(renderer)
-                mimage._draw_list_compositing_images(
+                cbook._draw_list_compositing_images(
                     renderer, self, artists, self.suppressComposite)
 
                 renderer.close_group('figure')

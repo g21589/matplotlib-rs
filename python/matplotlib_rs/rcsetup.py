@@ -33,7 +33,6 @@ from . import _api, cbook
 from .backends import backend_registry
 from .cbook import ls_mapper
 from .colors import Colormap, is_color_like
-from ._fontconfig_pattern import parse_fontconfig_pattern
 from ._enums import JoinStyle, CapStyle
 
 # Don't let the original cycler collide with our validating cycler.  An
@@ -478,7 +477,24 @@ def validate_fontstretch(s):
         raise ValueError(f'{s} is not a valid font stretch.') from e
 
 
+_FONTCONFIG_CONSTANTS = frozenset({
+    'thin', 'extralight', 'ultralight', 'light', 'book', 'regular',
+    'normal', 'medium', 'demibold', 'semibold', 'bold', 'extrabold',
+    'black', 'heavy', 'roman', 'italic', 'oblique', 'ultracondensed',
+    'extracondensed', 'condensed', 'semicondensed', 'expanded',
+    'extraexpanded', 'ultraexpanded'})
+
+
 def validate_font_properties(s):
+    # A bare family name, optionally followed by :constant properties
+    # (the mathtext.* defaults, e.g. 'sans:bold'), always parses; only
+    # load the fontconfig pattern parser for anything else.  This runs
+    # while parsing rcParams at import.
+    if isinstance(s, str) and s and not any(ch in s for ch in '-,\\'):
+        family, *props = s.split(':')
+        if family and all(prop in _FONTCONFIG_CONSTANTS for prop in props):
+            return s
+    from ._fontconfig_pattern import parse_fontconfig_pattern
     parse_fontconfig_pattern(s)
     return s
 
@@ -1524,7 +1540,10 @@ class _Subsection:
 # single source of truth.
 #
 # In the transition phase, consistency is ensured via tests.
-_DEFINITION = [
+# The list is built lazily (only documentation tooling needs it); the
+# entries below keep their original indentation inside the brackets.
+def _make_definition():
+    return [
     _Section("Backends"),
     _Param(
         "webagg.port",
@@ -3428,8 +3447,17 @@ _DEFINITION = [
         validator=validate_bool
     ),
     _Param("backend", None, validate_backend),
-]
+    ]
+
+
+def __getattr__(name):
+    if name == "_DEFINITION":
+        value = _make_definition()
+        globals()["_DEFINITION"] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _params_list():
-    return [elem for elem in _DEFINITION if isinstance(elem, _Param)]
+    return [elem for elem in __getattr__("_DEFINITION")
+            if isinstance(elem, _Param)]

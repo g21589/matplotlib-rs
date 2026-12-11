@@ -55,37 +55,196 @@ import sys
 
 import matplotlib_rs as mpl
 import numpy as np
-from . import _api, _cm, _colormap, cbook, scale
-from ._color_data import BASE_COLORS, TABLEAU_COLORS, CSS4_COLORS, XKCD_COLORS
+from . import _api, _colormap, cbook, scale
+
+# The named-color tables (_color_data: CSS4/XKCD/...) and the qualitative
+# sequence data (_cm) are loaded on first use, not at import: the common
+# colors below (base + tableau, the resolved values in the full map) are
+# answered without them, which covers rcParams validation and default
+# plotting.  Accessing any other named color builds the full map exactly
+# as the eager version did.
+_FAST_NAMED_COLORS = {
+    # BASE_COLORS
+    'b': (0, 0, 1), 'g': (0, 0.5, 0), 'r': (1, 0, 0), 'c': (0, 0.75, 0.75),
+    'm': (0.75, 0, 0.75), 'y': (0.75, 0.75, 0), 'k': (0, 0, 0),
+    'w': (1, 1, 1),
+    # TABLEAU_COLORS (plus the gray/grey variant added to the full map)
+    'tab:blue': '#1f77b4', 'tab:orange': '#ff7f0e', 'tab:green': '#2ca02c',
+    'tab:red': '#d62728', 'tab:purple': '#9467bd', 'tab:brown': '#8c564b',
+    'tab:pink': '#e377c2', 'tab:gray': '#7f7f7f', 'tab:grey': '#7f7f7f',
+    'tab:olive': '#bcbd22', 'tab:cyan': '#17becf',
+    # Used by the default rcParams (facecolor/edgecolor/...).
+    'white': '#FFFFFF', 'black': '#000000',
+}
+_MISSING = object()
+
+
+def __getattr__(name):
+    if name in ('BASE_COLORS', 'TABLEAU_COLORS', 'CSS4_COLORS',
+                'XKCD_COLORS'):
+        from . import _color_data
+        value = getattr(_color_data, name)
+        globals()[name] = value
+        return value
+    if name == 'cnames':
+        value = __getattr__('CSS4_COLORS')
+        globals()['cnames'] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | {'BASE_COLORS', 'TABLEAU_COLORS',
+                                     'CSS4_COLORS', 'XKCD_COLORS', 'cnames'})
 
 
 class _ColorMapping(dict):
-    def __init__(self, mapping):
-        super().__init__(mapping)
+    """The global named-color mapping, built lazily (see above).
+
+    Behaves as the plain dict it replaces: any operation that needs the
+    full contents (iteration, length, deletion, lookup of a non-fast
+    name, ...) builds it first.  Assignments before the build are kept as
+    overrides and applied on top, so user customization is honored either
+    way.
+    """
+
+    def __init__(self):
+        super().__init__()
         self.cache = {}
+        self._built = False
+        self._overrides = {}
+
+    def _build(self):
+        if self._built:
+            return
+        from ._color_data import (BASE_COLORS, TABLEAU_COLORS, CSS4_COLORS,
+                                  XKCD_COLORS)
+        mapping = {}
+        # Set by reverse priority order.
+        mapping.update(XKCD_COLORS)
+        mapping.update({k.replace('grey', 'gray'): v
+                        for k, v in XKCD_COLORS.items()
+                        if 'grey' in k})
+        mapping.update(CSS4_COLORS)
+        mapping.update(TABLEAU_COLORS)
+        mapping.update({k.replace('gray', 'grey'): v
+                        for k, v in TABLEAU_COLORS.items()
+                        if 'gray' in k})
+        mapping.update(BASE_COLORS)
+        dict.clear(self)
+        dict.update(self, mapping)
+        for key, value in self._overrides.items():
+            dict.__setitem__(self, key, value)
+        self._overrides.clear()
+        self._built = True
+
+    def __getitem__(self, key):
+        if not self._built:
+            value = self._overrides.get(key, _MISSING)
+            if value is _MISSING:
+                value = _FAST_NAMED_COLORS.get(key, _MISSING)
+            if value is not _MISSING:
+                return value
+            if isinstance(key, str) and (key.startswith('#')
+                                         or any(ch.isdigit() for ch in key)):
+                # No builtin named color contains a digit or starts with
+                # '#', so hex/gray/sequence-name lookups (which reach here
+                # via to_rgba) miss without building the full map.  User
+                # overrides were already checked above.
+                raise KeyError(key)
+            self._build()
+        return dict.__getitem__(self, key)
+
+    def __contains__(self, key):
+        if not self._built:
+            if key in self._overrides or key in _FAST_NAMED_COLORS:
+                return True
+            if isinstance(key, str) and (key.startswith('#')
+                                         or any(ch.isdigit() for ch in key)):
+                return False
+        self._build()
+        return dict.__contains__(self, key)
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
 
     def __setitem__(self, key, value):
-        super().__setitem__(key, value)
+        if self._built:
+            dict.__setitem__(self, key, value)
+        else:
+            self._overrides[key] = value
         self.cache.clear()
 
     def __delitem__(self, key):
-        super().__delitem__(key)
+        self._build()
+        dict.__delitem__(self, key)
+        self.cache.clear()
+
+    def __iter__(self):
+        self._build()
+        return dict.__iter__(self)
+
+    def __len__(self):
+        self._build()
+        return dict.__len__(self)
+
+    def __repr__(self):
+        self._build()
+        return dict.__repr__(self)
+
+    def __eq__(self, other):
+        self._build()
+        return dict.__eq__(self, other)
+
+    def keys(self):
+        self._build()
+        return dict.keys(self)
+
+    def items(self):
+        self._build()
+        return dict.items(self)
+
+    def values(self):
+        self._build()
+        return dict.values(self)
+
+    def copy(self):
+        self._build()
+        return dict.copy(self)
+
+    def pop(self, *args):
+        self._build()
+        value = dict.pop(self, *args)
+        self.cache.clear()
+        return value
+
+    def popitem(self):
+        self._build()
+        value = dict.popitem(self)
+        self.cache.clear()
+        return value
+
+    def setdefault(self, key, default=None):
+        self._build()
+        value = dict.setdefault(self, key, default)
+        self.cache.clear()
+        return value
+
+    def update(self, *args, **kwargs):
+        self._build()
+        dict.update(self, *args, **kwargs)
+        self.cache.clear()
+
+    def clear(self):
+        self._build()
+        dict.clear(self)
         self.cache.clear()
 
 
-_colors_full_map = {}
-# Set by reverse priority order.
-_colors_full_map.update(XKCD_COLORS)
-_colors_full_map.update({k.replace('grey', 'gray'): v
-                         for k, v in XKCD_COLORS.items()
-                         if 'grey' in k})
-_colors_full_map.update(CSS4_COLORS)
-_colors_full_map.update(TABLEAU_COLORS)
-_colors_full_map.update({k.replace('gray', 'grey'): v
-                         for k, v in TABLEAU_COLORS.items()
-                         if 'gray' in k})
-_colors_full_map.update(BASE_COLORS)
-_colors_full_map = _ColorMapping(_colors_full_map)
+_colors_full_map = _ColorMapping()
 
 _REPR_PNG_SIZE = (512, 64)
 _BIVAR_REPR_PNG_SIZE = 256
@@ -119,37 +278,76 @@ class ColorSequenceRegistry(Mapping):
         mpl.color_sequences.register('rgb', ['r', 'g', 'b'])
     """
 
-    _BUILTIN_COLOR_SEQUENCES = {
-        'tab10': _cm._tab10_data,
-        'tab20': _cm._tab20_data,
-        'tab20b': _cm._tab20b_data,
-        'tab20c': _cm._tab20c_data,
-        'Pastel1': _cm._Pastel1_data,
-        'Pastel2': _cm._Pastel2_data,
-        'Paired': _cm._Paired_data,
-        'Accent': _cm._Accent_data,
-        'okabe_ito': _cm._okabe_ito_data,
-        'Dark2': _cm._Dark2_data,
-        'Set1': _cm._Set1_data,
-        'Set2': _cm._Set2_data,
-        'Set3': _cm._Set3_data,
-        'petroff6': _cm._petroff6_data,
-        'petroff8': _cm._petroff8_data,
-        'petroff10': _cm._petroff10_data,
-    }
+    _BUILTIN_NAMES = ('tab10', 'tab20', 'tab20b', 'tab20c', 'Pastel1',
+                      'Pastel2', 'Paired', 'Accent', 'okabe_ito', 'Dark2',
+                      'Set1', 'Set2', 'Set3', 'petroff6', 'petroff8',
+                      'petroff10')
+    # tab10 is needed while parsing the default rcParams
+    # (axes.prop_cycle), so its data (from _cm._tab10_data) is inlined;
+    # the other sequences load _cm on first use.
+    _TAB10_DATA = (
+        (0.12156862745098039, 0.4666666666666667, 0.7058823529411765),
+        (1.0, 0.4980392156862745, 0.054901960784313725),
+        (0.17254901960784313, 0.6274509803921569, 0.17254901960784313),
+        (0.8392156862745098, 0.15294117647058825, 0.1568627450980392),
+        (0.5803921568627451, 0.403921568627451, 0.7411764705882353),
+        (0.5490196078431373, 0.33725490196078434, 0.29411764705882354),
+        (0.8901960784313725, 0.4666666666666667, 0.7607843137254902),
+        (0.4980392156862745, 0.4980392156862745, 0.4980392156862745),
+        (0.7372549019607844, 0.7411764705882353, 0.13333333333333333),
+        (0.09019607843137255, 0.7450980392156863, 0.8117647058823529),
+    )
+
+    @classmethod
+    def _builtin_sequences(cls):
+        from . import _cm
+        return {
+            'tab10': _cm._tab10_data,
+            'tab20': _cm._tab20_data,
+            'tab20b': _cm._tab20b_data,
+            'tab20c': _cm._tab20c_data,
+            'Pastel1': _cm._Pastel1_data,
+            'Pastel2': _cm._Pastel2_data,
+            'Paired': _cm._Paired_data,
+            'Accent': _cm._Accent_data,
+            'okabe_ito': _cm._okabe_ito_data,
+            'Dark2': _cm._Dark2_data,
+            'Set1': _cm._Set1_data,
+            'Set2': _cm._Set2_data,
+            'Set3': _cm._Set3_data,
+            'petroff6': _cm._petroff6_data,
+            'petroff8': _cm._petroff8_data,
+            'petroff10': _cm._petroff10_data,
+        }
+
+    @property
+    def _BUILTIN_COLOR_SEQUENCES(self):
+        return self._builtin_sequences()
 
     def __init__(self):
-        self._color_sequences = {**self._BUILTIN_COLOR_SEQUENCES}
+        # Only user-registered sequences; builtins are answered from
+        # _BUILTIN_NAMES / _builtin_sequences().
+        self._color_sequences = {}
 
     def __getitem__(self, item):
-        return list(_api.getitem_checked(self._color_sequences, _error_cls=KeyError,
-                                         sequence_name=item))
+        if item in self._color_sequences:
+            return list(self._color_sequences[item])
+        if item == 'tab10':
+            return list(self._TAB10_DATA)
+        if item in self._BUILTIN_NAMES:
+            return list(self._builtin_sequences()[item])
+        return list(_api.getitem_checked(
+            {**dict.fromkeys(self._BUILTIN_NAMES), **self._color_sequences},
+            _error_cls=KeyError, sequence_name=item))
+
+    def __contains__(self, item):
+        return item in self._color_sequences or item in self._BUILTIN_NAMES
 
     def __iter__(self):
-        return iter(self._color_sequences)
+        return iter([*self._BUILTIN_NAMES, *self._color_sequences])
 
     def __len__(self):
-        return len(self._color_sequences)
+        return len(self._BUILTIN_NAMES) + len(self._color_sequences)
 
     def __str__(self):
         return ('ColorSequenceRegistry; available colormaps:\n' +
@@ -175,7 +373,7 @@ class ColorSequenceRegistry(Mapping):
             list regardless of the input type.
 
         """
-        if name in self._BUILTIN_COLOR_SEQUENCES:
+        if name in self._BUILTIN_NAMES:
             raise ValueError(f"{name!r} is a reserved name for a builtin "
                              "color sequence")
 
@@ -197,7 +395,7 @@ class ColorSequenceRegistry(Mapping):
 
         If the name is not registered, returns with no error.
         """
-        if name in self._BUILTIN_COLOR_SEQUENCES:
+        if name in self._BUILTIN_NAMES:
             raise ValueError(
                 f"Cannot unregister builtin color sequence {name!r}")
         self._color_sequences.pop(name, None)
@@ -586,7 +784,7 @@ def to_hex(c, keep_alpha=False):
 ### Backwards-compatible color-conversion API
 
 
-cnames = CSS4_COLORS  #: :meta private:
+# cnames (= CSS4_COLORS) is provided lazily by module __getattr__ above.
 hexColorPattern = re.compile(r"\A#[a-fA-F0-9]{6}\Z")  #: :meta private:
 rgb2hex = to_hex  #: :meta private:
 hex2color = to_rgb  #: :meta private:

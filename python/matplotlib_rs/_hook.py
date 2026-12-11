@@ -1,8 +1,10 @@
 """Import hook making ``import matplotlib`` resolve to ``matplotlib_rs`` (and
 ``import mpl_toolkits`` to its vendored copy, ``matplotlib_rs.mpl_toolkits``)."""
 import importlib
-import importlib.abc
 import importlib.util
+# Note: importlib.abc is deliberately not imported (it pulls in pathlib,
+# tempfile and shutil); the finder/loader below are duck-typed, which is
+# all the import system requires.
 import sys
 
 _PREFIX = "matplotlib"
@@ -11,7 +13,7 @@ _TARGET = "matplotlib_rs"
 _ALIASES = (("matplotlib", "matplotlib_rs"), ("mpl_toolkits", "matplotlib_rs.mpl_toolkits"))
 
 
-class _AliasLoader(importlib.abc.Loader):
+class _AliasLoader:
     def __init__(self, target):
         self.target = target
 
@@ -22,7 +24,7 @@ class _AliasLoader(importlib.abc.Loader):
         pass
 
 
-class _Finder(importlib.abc.MetaPathFinder):
+class _Finder:
     def find_spec(self, fullname, path=None, target=None):
         for prefix, repl in _ALIASES:
             if fullname == prefix or fullname.startswith(prefix + "."):

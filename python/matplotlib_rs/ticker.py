@@ -133,8 +133,8 @@ and examples of using date locators and formatters.
 
 import itertools
 import logging
-import locale
 import math
+import os
 from numbers import Integral
 import string
 
@@ -612,6 +612,8 @@ class ScalarFormatter(Formatter):
         """
         Format *arg* with *fmt*, applying Unicode minus and locale if desired.
         """
+        if self._useLocale:
+            import locale
         return self.fix_minus(
                 # Escape commas introduced by locale.format_string if using math text,
                 # but not those present from the beginning in fmt.
@@ -656,7 +658,8 @@ class ScalarFormatter(Formatter):
                 except ValueError:
                     ufont = None
 
-                if ufont == str(cbook._get_data_path("fonts/ttf/cmr10.ttf")):
+                if ufont == os.path.join(mpl.get_data_path(), "fonts",
+                                         "ttf", "cmr10.ttf"):
                     _api.warn_external(
                         "cmr10 font should ideally be used with "
                         "mathtext, set axes.formatter.use_mathtext to True"

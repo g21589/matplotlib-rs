@@ -4,6 +4,26 @@ import inspect
 from . import _api
 
 
+_cleandoc_cache = {}
+
+
+def cached_cleandoc(doc):
+    """``inspect.cleandoc`` memoized by docstring.
+
+    The same docstring is cleaned repeatedly at import (interpd
+    substitution, data-doc augmentation, pyplot wrapper notes), and
+    cleandoc is a per-line Python loop over what are often long texts.
+    """
+    try:
+        return _cleandoc_cache[doc]
+    except KeyError:
+        result = inspect.cleandoc(doc)
+        if len(_cleandoc_cache) > 1024:
+            _cleandoc_cache.clear()
+        _cleandoc_cache[doc] = result
+        return result
+
+
 def kwarg_doc(text):
     """
     Decorator for defining the kwdoc documentation of artist properties.
@@ -66,7 +86,7 @@ class Substitution:
 
     def __call__(self, func):
         if func.__doc__:
-            func.__doc__ = inspect.cleandoc(func.__doc__) % self.params
+            func.__doc__ = cached_cleandoc(func.__doc__) % self.params
         return func
 
 
@@ -157,7 +177,7 @@ class _ArtistPropertiesSubstitution:
 
     def __call__(self, obj):
         if obj.__doc__:
-            doc = inspect.cleandoc(obj.__doc__)
+            doc = cached_cleandoc(obj.__doc__)
             try:
                 obj.__doc__ = doc % self.params
             except KeyError as err:
