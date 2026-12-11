@@ -1,16 +1,21 @@
 //! Port of `matplotlib.axis` (Tick, XTick/YTick, Axis, XAxis/YAxis).
 
-use super::artist::{shared, ClipBoxSpec, ClipCtx, Lock, Shared, TSpec, TransCtx, Which};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use super::artist::{shared, ClipBoxSpec, ClipCtx, GcState, Lock, Shared, TSpec, TransCtx, Which};
 use super::colors::ColorSpec;
 use super::fonts::NumOrName;
 use super::lines::Line2D;
 use super::markers::MarkerStyle;
 use super::rc::{rc, RcValue};
-use super::renderer::Renderer;
+use super::renderer::{GlyphDraw, Renderer};
 use super::scale::Scale;
 use super::text::Text;
 use super::ticker::{AxisInfo, Formatter, Locator, MaxNLocator, ScalarFormatter};
 use super::transforms::{Bbox, Transform};
+use crate::agg::TransAffine;
+use crate::backend::renderer_agg::{CoverStamp, MarkerStamp};
 
 pub const GRIDLINE_INTERPOLATION_STEPS: usize = 180;
 
@@ -301,16 +306,30 @@ impl Tick {
     }
 
     pub fn update_position(&mut self, loc: f64) {
+        // Mutate the single data value in place (no allocation, and the
+        // line cache survives when the location is unchanged, as it is on
+        // a redraw with the same limits).
+        fn set_one(line: &Shared<Line2D>, is_x: bool, loc: f64) {
+            let mut l = line.lk();
+            let data = if is_x { &mut l.xorig } else { &mut l.yorig };
+            if data.len() == 1 {
+                if data[0] != loc {
+                    data[0] = loc;
+                    l.invalidate();
+                }
+            } else if is_x {
+                l.set_xdata(vec![loc]);
+            } else {
+                l.set_ydata(vec![loc]);
+            }
+        }
+        set_one(&self.tick1line, self.is_x, loc);
+        set_one(&self.tick2line, self.is_x, loc);
+        set_one(&self.gridline, self.is_x, loc);
         if self.is_x {
-            self.tick1line.lk().set_xdata(vec![loc]);
-            self.tick2line.lk().set_xdata(vec![loc]);
-            self.gridline.lk().set_xdata(vec![loc]);
             self.label1.lk().x = loc;
             self.label2.lk().x = loc;
         } else {
-            self.tick1line.lk().set_ydata(vec![loc]);
-            self.tick2line.lk().set_ydata(vec![loc]);
-            self.gridline.lk().set_ydata(vec![loc]);
             self.label1.lk().y = loc;
             self.label2.lk().y = loc;
         }
@@ -486,6 +505,31 @@ pub struct AxisCtx<'a> {
     pub dpi: f64,
 }
 
+/// Formatted tick labels cached across draws (mass-tick axes only; see
+/// `Axis::format_labels`).  Keyed by the formatter descriptor, the exact
+/// locations and the axis info the formatter saw, plus the offset string
+/// it reported afterwards.
+#[derive(Clone, Debug)]
+struct FmtCache {
+    descriptor: u64,
+    locs: Vec<f64>,
+    info_key: (u64, u64, u64, u64, u64, i64, u64),
+    offset: String,
+    labels: Vec<String>,
+}
+
+/// The context an `update_ticks` result was computed for, within one
+/// draw/tightbbox epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UpdateKey {
+    view: (u64, u64),
+    data: (u64, u64),
+    minpos: u64,
+    dpi: u64,
+    axes_bbox: (u64, u64, u64, u64),
+    tick_space: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Axis {
     pub is_x: bool,
@@ -515,6 +559,17 @@ pub struct Axis {
     pub is_default_label: bool,
     /// clip box of the tick gridlines (set via `set_clip_path(axes.patch)`)
     pub clip_box: ClipBoxSpec,
+    /// cached formatted major/minor labels (see `FmtCache`)
+    fmt_cache_major: Option<FmtCache>,
+    fmt_cache_minor: Option<FmtCache>,
+    /// within a draw/tightbbox epoch, the last `update_ticks` result:
+    /// `Axis::draw` (and the spine-extent closure it calls) would otherwise
+    /// re-run the locator and formatter two or three times per draw
+    update_cache: Option<(UpdateKey, (Vec<usize>, Vec<usize>))>,
+    update_epoch: bool,
+    /// tick label layout/shaping templates by style fingerprint and text
+    /// (shared with clones of the axis; templates are immutable)
+    label_cache: Arc<Mutex<LabelCache>>,
 }
 
 pub const OFFSETTEXTPAD: f64 = 3.0;
@@ -554,6 +609,11 @@ impl Axis {
             autoscale_on: true,
             is_default_label: true,
             clip_box: ClipBoxSpec::AxesBbox,
+            fmt_cache_major: None,
+            fmt_cache_minor: None,
+            update_cache: None,
+            update_epoch: false,
+            label_cache: Arc::new(Mutex::new(LabelCache::default())),
         };
         a.init();
         a
@@ -829,20 +889,112 @@ impl Axis {
             || kw.grid_on != Some(false)
     }
 
+    /// Format *locs*, reusing the cached labels of a previous draw when
+    /// the formatter, locations and axis info are unchanged (mass-tick
+    /// axes only: below the threshold the formatter always runs, so
+    /// ordinary charts keep matplotlib's call-every-draw semantics).
+    /// The offset string is re-checked on a hit, and native formatters
+    /// are primed so their derived offset/order state is current.
+    /// Returns `true` when the labels are in *cache*.
+    fn format_labels(
+        fmt: &mut Formatter,
+        cache: &mut Option<FmtCache>,
+        locs: &[f64],
+        info: &AxisInfo,
+    ) -> Option<Vec<String>> {
+        const CACHE_MIN_LOCS: usize = 256;
+        if locs.len() < CACHE_MIN_LOCS {
+            *cache = None;
+            return Some(fmt.format_ticks(locs, info));
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        info.axis_name.hash(&mut h);
+        info.scale.hash(&mut h);
+        for v in &info.major_locs {
+            v.to_bits().hash(&mut h);
+        }
+        let info_key = (
+            info.view.0.to_bits(),
+            info.view.1.to_bits(),
+            info.data.0.to_bits(),
+            info.data.1.to_bits(),
+            info.minpos.to_bits(),
+            info.tick_space,
+            h.finish(),
+        );
+        let descriptor = fmt.descriptor_hash();
+        if let Some(c) = cache.as_ref() {
+            if c.descriptor == descriptor && c.info_key == info_key && c.locs == locs {
+                fmt.prime(locs, info);
+                if fmt.get_offset() == c.offset {
+                    return None;
+                }
+            }
+        }
+        let labels = fmt.format_ticks(locs, info);
+        let offset = fmt.get_offset();
+        *cache = Some(FmtCache { descriptor, locs: locs.to_vec(), info_key, offset, labels });
+        None
+    }
+
+    fn apply_labels(ticks: &mut [Tick], locs: &[f64], labels: &[String]) {
+        for (i, (&loc, label)) in locs.iter().zip(labels.iter()).enumerate() {
+            ticks[i].update_position(loc);
+            let mut l1 = ticks[i].label1.lk();
+            if l1.text != *label {
+                l1.text = label.clone();
+            }
+            drop(l1);
+            let mut l2 = ticks[i].label2.lk();
+            if l2.text != *label {
+                l2.text = label.clone();
+            }
+        }
+    }
+
+    /// Start an epoch in which repeated `update_ticks` calls with the
+    /// same context reuse the first result (one draw of an axis asks
+    /// two or three times).  Returns the saved state for `end_epoch`.
+    fn begin_epoch(&mut self) -> (bool, Option<(UpdateKey, (Vec<usize>, Vec<usize>))>) {
+        (std::mem::replace(&mut self.update_epoch, true), self.update_cache.take())
+    }
+
+    fn end_epoch(&mut self, saved: (bool, Option<(UpdateKey, (Vec<usize>, Vec<usize>))>)) {
+        self.update_epoch = saved.0;
+        self.update_cache = saved.1;
+    }
+
     /// `_update_ticks()`: returns (major indices, minor indices) to draw.
     pub fn update_ticks(&mut self, ctx: &AxisCtx) -> (Vec<usize>, Vec<usize>) {
         let mut info = self.axis_info(ctx);
+        let key = UpdateKey {
+            view: (ctx.view.0.to_bits(), ctx.view.1.to_bits()),
+            data: (ctx.data.0.to_bits(), ctx.data.1.to_bits()),
+            minpos: ctx.minpos.to_bits(),
+            dpi: ctx.dpi.to_bits(),
+            axes_bbox: (ctx.axes_bbox.x0.to_bits(), ctx.axes_bbox.y0.to_bits(), ctx.axes_bbox.x1.to_bits(), ctx.axes_bbox.y1.to_bits()),
+            tick_space: info.tick_space,
+        };
+        if self.update_epoch {
+            if let Some((k, sel)) = &self.update_cache {
+                if *k == key {
+                    return sel.clone();
+                }
+            }
+        }
         let mut nmaj = 0;
         let mut major_locs = Vec::new();
         if Self::tick_group_visible(&self.major_tick_kw) && !self.major_locator.is_null() {
             major_locs = self.major_locator.call(&info);
-            let labels = self.major_formatter.format_ticks(&major_locs, &info);
             self.ensure_major_ticks(major_locs.len());
-            let ticks = self.major_ticks.as_mut().unwrap();
-            for (i, (&loc, label)) in major_locs.iter().zip(labels.iter()).enumerate() {
-                ticks[i].update_position(loc);
-                ticks[i].label1.lk().text = label.clone();
-                ticks[i].label2.lk().text = label.clone();
+            match Self::format_labels(&mut self.major_formatter, &mut self.fmt_cache_major, &major_locs, &info) {
+                Some(labels) => Self::apply_labels(self.major_ticks.as_mut().unwrap(), &major_locs, &labels),
+                None => {
+                    let Axis { fmt_cache_major, major_ticks, .. } = self;
+                    let labels = &fmt_cache_major.as_ref().unwrap().labels;
+                    Self::apply_labels(major_ticks.as_mut().unwrap(), &major_locs, labels);
+                }
             }
             nmaj = major_locs.len();
         }
@@ -863,36 +1015,42 @@ impl Axis {
                     !tmaj.iter().any(|&t| (tm - t).abs() <= tol)
                 });
             }
-            let labels = self.minor_formatter.format_ticks(&minor_locs, &info);
             self.ensure_minor_ticks(minor_locs.len());
-            let ticks = self.minor_ticks.as_mut().unwrap();
-            for (i, (&loc, label)) in minor_locs.iter().zip(labels.iter()).enumerate() {
-                ticks[i].update_position(loc);
-                ticks[i].label1.lk().text = label.clone();
-                ticks[i].label2.lk().text = label.clone();
+            match Self::format_labels(&mut self.minor_formatter, &mut self.fmt_cache_minor, &minor_locs, &info) {
+                Some(labels) => Self::apply_labels(self.minor_ticks.as_mut().unwrap(), &minor_locs, &labels),
+                None => {
+                    let Axis { fmt_cache_minor, minor_ticks, .. } = self;
+                    let labels = &fmt_cache_minor.as_ref().unwrap().labels;
+                    Self::apply_labels(minor_ticks.as_mut().unwrap(), &minor_locs, labels);
+                }
             }
             nmin = minor_locs.len();
         }
-        if nmaj + nmin == 0 {
-            return (Vec::new(), Vec::new());
-        }
-        let (mut lo, mut hi) = ctx.view;
-        if lo > hi {
-            std::mem::swap(&mut lo, &mut hi);
-        }
-        let (ia, ib) = (self.scale_t(lo), self.scale_t(hi));
-        let contains = |v: f64| {
-            let (a, b) = if ia > ib { (ib, ia) } else { (ia, ib) };
-            let rtol = (b - a) * 1e-10;
-            a - rtol <= v && v <= b + rtol
+        let result = if nmaj + nmin == 0 {
+            (Vec::new(), Vec::new())
+        } else {
+            let (mut lo, mut hi) = ctx.view;
+            if lo > hi {
+                std::mem::swap(&mut lo, &mut hi);
+            }
+            let (ia, ib) = (self.scale_t(lo), self.scale_t(hi));
+            let contains = |v: f64| {
+                let (a, b) = if ia > ib { (ib, ia) } else { (ia, ib) };
+                let rtol = (b - a) * 1e-10;
+                a - rtol <= v && v <= b + rtol
+            };
+            let mj: Vec<usize> = (0..nmaj)
+                .filter(|&i| contains(self.scale_t(self.major_ticks.as_ref().unwrap()[i].loc)))
+                .collect();
+            let mn: Vec<usize> = (0..nmin)
+                .filter(|&i| contains(self.scale_t(self.minor_ticks.as_ref().unwrap()[i].loc)))
+                .collect();
+            (mj, mn)
         };
-        let mj: Vec<usize> = (0..nmaj)
-            .filter(|&i| contains(self.scale_t(self.major_ticks.as_ref().unwrap()[i].loc)))
-            .collect();
-        let mn: Vec<usize> = (0..nmin)
-            .filter(|&i| contains(self.scale_t(self.minor_ticks.as_ref().unwrap()[i].loc)))
-            .collect();
-        (mj, mn)
+        if self.update_epoch {
+            self.update_cache = Some((key, result.clone()));
+        }
+        result
     }
 
     fn ticks_iter<'a>(&'a self, sel: &'a (Vec<usize>, Vec<usize>)) -> impl Iterator<Item = &'a Tick> + 'a {
@@ -1042,23 +1200,37 @@ impl Axis {
             return;
         }
         renderer.open_group("matplotlib.axis", None);
+        // One tick update and one tick-label bbox pass serve the tick
+        // draw, _update_label_position (whose "sibling" boxes are this
+        // axis again) and the spine-extent closure (via the epoch cache).
+        let epoch = self.begin_epoch();
         let sel = self.update_ticks(ctx);
-        let (tlb1, tlb2) = self.ticklabel_bboxes(&sel, renderer, ctx.trans);
-        let name = if self.is_x { "xtick" } else { "ytick" };
-        for t in self.ticks_iter(&sel) {
-            t.draw(renderer, ctx.trans, clip, name);
+        let plan = if renderer.disabled { None } else { self.plan_fast_ticks(renderer, ctx, clip, &sel) };
+        let (plan, tlb) = match plan {
+            Some((plan, bb)) => (Some(plan), bb),
+            None => (None, None),
+        };
+        let (tlb1, tlb2) = match tlb {
+            Some(bb) => bb,
+            None => self.ticklabel_bboxes(&sel, renderer, ctx.trans),
+        };
+        match &plan {
+            Some(plan) => self.draw_fast_ticks(plan, renderer, ctx, clip),
+            None => {
+                let name = if self.is_x { "xtick" } else { "ytick" };
+                for t in self.ticks_iter(&sel) {
+                    t.draw(renderer, ctx.trans, clip, name);
+                }
+            }
         }
-        // _update_label_position: tick boxes of the (unaligned) siblings,
-        // i.e. this axis again
-        let sel2 = self.update_ticks(ctx);
-        let (b1, b2) = self.ticklabel_bboxes(&sel2, renderer, ctx.trans);
         let sbb = spine_bb(self);
-        self.update_label_position(&b1, &b2, sbb, ctx.dpi);
+        self.update_label_position(&tlb1, &tlb2, sbb, ctx.dpi);
         self.label.lk().draw(renderer, ctx.trans, clip);
         self.update_offset_text_position(&tlb1, &tlb2, ctx.axes_bbox, ctx.dpi);
         let off = self.major_formatter.get_offset();
         self.offset_text.lk().text = off;
         self.offset_text.lk().draw(renderer, ctx.trans, clip);
+        self.end_epoch(epoch);
         renderer.close_group("matplotlib.axis");
     }
 
@@ -1067,12 +1239,18 @@ impl Axis {
         if !self.visible {
             return None;
         }
+        let epoch = self.begin_epoch();
         let sel = self.update_ticks(ctx);
-        let sel2 = self.update_ticks(ctx);
-        let (b1, b2) = self.ticklabel_bboxes(&sel2, renderer, ctx.trans);
+        // Mass-tick label extents from cached templates when available
+        // (extents are still computed for every label; nothing is
+        // skipped, only the repeated layout is cached).
+        let plan = self.plan_fast_ticks(renderer, ctx, &ClipCtx { axes_bbox: Some(ctx.axes_bbox), trans: ctx.trans }, &sel);
+        let (tlb1, tlb2) = match plan {
+            Some((_, Some(bb))) => bb,
+            _ => self.ticklabel_bboxes(&sel, renderer, ctx.trans),
+        };
         let sbb = spine_bb(self);
-        self.update_label_position(&b1, &b2, sbb, ctx.dpi);
-        let (tlb1, tlb2) = self.ticklabel_bboxes(&sel, renderer, ctx.trans);
+        self.update_label_position(&tlb1, &tlb2, sbb, ctx.dpi);
         self.update_offset_text_position(&tlb1, &tlb2, ctx.axes_bbox, ctx.dpi);
         let off = self.major_formatter.get_offset();
         self.offset_text.lk().text = off;
@@ -1103,6 +1281,7 @@ impl Axis {
             }
         }
         let bboxes: Vec<Bbox> = bboxes.into_iter().filter(|b| b.is_finite()).collect();
+        self.end_epoch(epoch);
         if bboxes.is_empty() {
             None
         } else {
@@ -1135,6 +1314,847 @@ pub fn axis_transform_1d(axis: &Axis) -> Transform {
                 Transform::Separable(Some(t), None)
             } else {
                 Transform::Separable(None, Some(t))
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mass-tick fast path.
+//
+// When an axis draws hundreds of ticks whose gridlines, tick marks and
+// labels all share one style (per major/minor set), drawing each tick
+// artist separately re-rasterizes the same segment/marker/glyphs thousands
+// of times.  Instead, per set:
+//
+// * gridlines become a recorded cover stamp (see `CoverStamp`) replayed at
+//   integer offsets; over the interior rows/columns where the stamp
+//   pattern is constant and no tick mark or label can reach, all
+//   gridlines are applied as per-column/row blend sequences in draw
+//   order (exact sequential blending, simulated per distinct initial
+//   pixel).  The boundary rows/columns are replayed per tick, interleaved
+//   with marks and labels exactly as the original draw order.
+// * tick marks become one marker stamp per set/side, stamped per tick.
+// * tick labels use cached layout+shaping templates (by style and text)
+//   and the renderer's glyph bitmap cache; their window extents come
+//   from the same templates, so tight-bbox layout needs no re-layout.
+//
+// Anything that does not fit (non-uniform styles, clip paths, sketches,
+// rotated/math text, custom transforms or data, ...) falls back per
+// component to the original per-tick draw, in the original order.  The
+// fast path is Agg-only; foreign (vector) renderers keep the original
+// path with its groups and per-artist calls.
+
+/// A tick label's layout and shaped glyphs, independent of its position.
+struct LabelTemplate {
+    bbox: Bbox,
+    line_xy: (f64, f64),
+    glyphs: Vec<GlyphDraw>,
+    fonts: Vec<Arc<crate::font::FontData>>,
+}
+
+#[derive(Default)]
+struct LabelCache {
+    /// style fingerprint -> text -> template
+    map: HashMap<u64, HashMap<String, Arc<LabelTemplate>, super::FastBuildHasher>, super::FastBuildHasher>,
+}
+
+impl std::fmt::Debug for LabelCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LabelCache").field("styles", &self.map.len()).finish()
+    }
+}
+
+struct GridPlan {
+    stamps: Vec<CoverStamp>,
+    stamp_idx: Vec<usize>,
+    offsets: Vec<i32>,
+    draw: Vec<bool>,
+    clip: (i32, i32, i32, i32),
+    interior: Option<(i32, i32)>,
+}
+
+struct MarkPlan {
+    stamp: MarkerStamp,
+    cliprect: Option<[f64; 4]>,
+    points: Vec<(i32, i32)>,
+}
+
+struct LabelPlan {
+    gc: GcState,
+    anchors: Vec<(f64, f64)>,
+    templates: Vec<Option<Arc<LabelTemplate>>>,
+    bboxes: Vec<Option<Bbox>>,
+}
+
+enum GridMode {
+    Skip,
+    Original,
+    Fast(Box<GridPlan>),
+}
+enum MarkMode {
+    Skip,
+    Original,
+    Fast(Box<MarkPlan>),
+}
+enum LabelMode {
+    Skip,
+    Original,
+    Fast(Box<LabelPlan>),
+}
+
+struct TickSetPlan {
+    major: bool,
+    indices: Vec<usize>,
+    grid: GridMode,
+    mark1: MarkMode,
+    mark2: MarkMode,
+    label1: LabelMode,
+    label2: LabelMode,
+}
+
+struct FastPlan {
+    vertical: bool,
+    sets: Vec<TickSetPlan>,
+    /// interior rows (vertical) or columns (horizontal) drawn batched
+    interior: Option<(i32, i32)>,
+}
+
+fn line_style_eq(a: &Line2D, b: &Line2D) -> bool {
+    a.base.visible == b.base.visible
+        && a.base.alpha == b.base.alpha
+        && a.base.clip_on == b.base.clip_on
+        && a.base.clip_box == b.base.clip_box
+        && a.base.clip_path.is_none() == b.base.clip_path.is_none()
+        && a.base.snap == b.base.snap
+        && a.base.sketch == b.base.sketch
+        && a.base.transform == b.base.transform
+        && a.base.in_layout == b.base.in_layout
+        && a.linewidth == b.linewidth
+        && a.linestyle == b.linestyle
+        && a.dash_pattern == b.dash_pattern
+        && a.color == b.color
+        && a.gapcolor == b.gapcolor
+        && a.markersize == b.markersize
+        && a.antialiased == b.antialiased
+        && a.markeredgecolor == b.markeredgecolor
+        && a.markeredgewidth == b.markeredgewidth
+        && a.markerfacecolor == b.markerfacecolor
+        && a.markerfacecoloralt == b.markerfacecoloralt
+        && a.dash_capstyle == b.dash_capstyle
+        && a.solid_capstyle == b.solid_capstyle
+        && a.dash_joinstyle == b.dash_joinstyle
+        && a.solid_joinstyle == b.solid_joinstyle
+        && a.drawstyle == b.drawstyle
+        && a.marker.spec == b.marker.spec
+        && a.marker.fillstyle == b.marker.fillstyle
+        && a.marker.user_transform == b.marker.user_transform
+        && a.marker.user_capstyle == b.marker.user_capstyle
+        && a.marker.user_joinstyle == b.marker.user_joinstyle
+        && a.marker.path == b.marker.path
+        && a.marker.transform == b.marker.transform
+        && a.marker.alt_path == b.marker.alt_path
+        && a.marker.alt_transform == b.marker.alt_transform
+        && a.marker.snap_threshold == b.marker.snap_threshold
+        && a.marker.joinstyle == b.marker.joinstyle
+        && a.marker.capstyle == b.marker.capstyle
+        && a.marker.filled == b.marker.filled
+        && a.marker.is_nothing == b.marker.is_nothing
+        && a.marker.is_pixel == b.marker.is_pixel
+}
+
+fn text_style_eq(a: &Text, b: &Text) -> bool {
+    a.base.visible == b.base.visible
+        && a.base.alpha == b.base.alpha
+        && a.base.clip_on == b.base.clip_on
+        && a.base.clip_box == b.base.clip_box
+        && a.base.clip_path.is_none() == b.base.clip_path.is_none()
+        && a.base.snap == b.base.snap
+        && a.base.transform == b.base.transform
+        && a.base.in_layout == b.base.in_layout
+        && a.color == b.color
+        && a.fontproperties == b.fontproperties
+        && a.usetex == b.usetex
+        && a.parse_math == b.parse_math
+        && a.wrap == b.wrap
+        && a.va == b.va
+        && a.ha == b.ha
+        && a.multialignment == b.multialignment
+        && a.rotation == b.rotation
+        && a.transform_rotates_text == b.transform_rotates_text
+        && a.linespacing == b.linespacing
+        && a.rotation_mode == b.rotation_mode
+        && a.antialiased == b.antialiased
+        && a.bbox_patch.is_none() == b.bbox_patch.is_none()
+}
+
+/// Whether *spec* is the expected tick transform for this axis/component.
+fn tick_transform_ok(is_x: bool, spec: &TSpec, which: u8) -> bool {
+    // which: 0 grid, 1 tick1, 2 tick2, 3 label1, 4 label2
+    match (is_x, which, spec) {
+        (true, 0, TSpec::XAxis(Which::Grid)) => true,
+        (true, 1, TSpec::XAxis(Which::Tick1)) => true,
+        (true, 2, TSpec::XAxis(Which::Tick2)) => true,
+        (true, 3, TSpec::XText1(_)) => true,
+        (true, 4, TSpec::XText2(_)) => true,
+        (false, 0, TSpec::YAxis(Which::Grid)) => true,
+        (false, 1, TSpec::YAxis(Which::Tick1)) => true,
+        (false, 2, TSpec::YAxis(Which::Tick2)) => true,
+        (false, 3, TSpec::YText1(_)) => true,
+        (false, 4, TSpec::YText2(_)) => true,
+        _ => false,
+    }
+}
+
+/// The data-coordinate point of a tick component at location *loc*
+/// (which: 0/1 = span start/end or side 1/2 anchor).
+fn tick_point(is_x: bool, loc: f64, end: f64) -> (f64, f64) {
+    if is_x {
+        (loc, end)
+    } else {
+        (end, loc)
+    }
+}
+
+impl Axis {
+    /// Plan the mass-tick fast path for the selected ticks, if it applies.
+    /// Returns the plan and, when every visible label is fast/skipped,
+    /// the tick label bboxes (label1, label2) in `ticklabel_bboxes`
+    /// order.  Draws nothing.
+    fn plan_fast_ticks(
+        &mut self,
+        renderer: &mut Renderer,
+        ctx: &AxisCtx,
+        clip: &ClipCtx,
+        sel: &(Vec<usize>, Vec<usize>),
+    ) -> Option<(FastPlan, Option<(Vec<Bbox>, Vec<Bbox>)>)> {
+        const MIN_TICKS: usize = 256;
+        if renderer.foreign.is_some() {
+            return None;
+        }
+        let total = sel.0.len() + sel.1.len();
+        if total < MIN_TICKS {
+            return None;
+        }
+        let mut sets = Vec::new();
+        let mut visible_total = 0usize;
+        for (major, indices) in [(true, &sel.0), (false, &sel.1)] {
+            if indices.is_empty() {
+                continue;
+            }
+            let ticks = if major { self.major_ticks.as_deref() } else { self.minor_ticks.as_deref() }?;
+            if indices.iter().any(|&i| !ticks[i].visible) {
+                return None;
+            }
+            let visible: Vec<usize> = indices.clone();
+            visible_total += visible.len();
+            let set = self.plan_tick_set(renderer, ctx, clip, major, visible)?;
+            sets.push(set);
+        }
+        if visible_total < MIN_TICKS || sets.is_empty() {
+            return None;
+        }
+        // Interior batching: only when every visible gridline is fast
+        // (same clip) and every visible mark/label is fast or skipped,
+        // so their reach into the grid area is known exactly.
+        let vertical = self.is_x;
+        let mut interior: Option<(i32, i32)> = None;
+        let mut batch_ok = true;
+        let mut grid_clip: Option<(i32, i32, i32, i32)> = None;
+        for set in &sets {
+            match &set.grid {
+                GridMode::Skip => {}
+                GridMode::Original => batch_ok = false,
+                GridMode::Fast(g) => {
+                    match grid_clip {
+                        None => grid_clip = Some(g.clip),
+                        Some(c) if c != g.clip => batch_ok = false,
+                        _ => {}
+                    }
+                    match (interior, g.interior) {
+                        (_, None) => batch_ok = false,
+                        (None, Some(r)) => interior = Some(r),
+                        (Some(a), Some(b)) => interior = Some((a.0.max(b.0), a.1.min(b.1))),
+                    }
+                }
+            }
+            for m in [&set.mark1, &set.mark2] {
+                if matches!(m, MarkMode::Original) {
+                    batch_ok = false;
+                }
+            }
+            for l in [&set.label1, &set.label2] {
+                if matches!(l, LabelMode::Original) {
+                    batch_ok = false;
+                }
+            }
+        }
+        if batch_ok {
+            if let Some(range) = interior {
+                // Exclude rows/columns tick marks or labels can reach.
+                let h = renderer.height;
+                let (mut lo, mut hi) = range;
+                for set in &sets {
+                    for (side, mark, label) in [(1u8, &set.mark1, &set.label1), (2u8, &set.mark2, &set.label2)] {
+                        // reach: display coordinate nearest the axes
+                        // interior (top of side-1 elements for x, etc.)
+                        let mut reach: Option<f64> = None;
+                        if let MarkMode::Fast(m) = mark {
+                            let b = m.stamp.bounds();
+                            if b.0 <= b.2 && b.1 <= b.3 {
+                                for &(dx, dy) in &m.points {
+                                    let r = if vertical {
+                                        if side == 1 { h - (b.1 + dy) as f64 } else { h - (b.3 + dy + 1) as f64 }
+                                    } else if side == 1 {
+                                        (b.2 + dx + 1) as f64
+                                    } else {
+                                        (b.0 + dx) as f64
+                                    };
+                                    reach = Some(match reach {
+                                        None => r,
+                                        Some(old) => {
+                                            if side == 1 { old.max(r) } else { old.min(r) }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        if let LabelMode::Fast(l) = label {
+                            for bb in l.bboxes.iter().flatten() {
+                                let r = if vertical {
+                                    if side == 1 { bb.y1 } else { bb.y0 }
+                                } else if side == 1 {
+                                    bb.x1
+                                } else {
+                                    bb.x0
+                                };
+                                if r.is_finite() {
+                                    reach = Some(match reach {
+                                        None => r,
+                                        Some(old) => {
+                                            if side == 1 { old.max(r) } else { old.min(r) }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(r) = reach {
+                            if vertical {
+                                if side == 1 {
+                                    hi = hi.min((h - r).floor() as i32);
+                                } else {
+                                    lo = lo.max((h - r).ceil() as i32 + 1);
+                                }
+                            } else if side == 1 {
+                                lo = lo.max(r.floor() as i32 + 2);
+                            } else {
+                                hi = hi.min(r.ceil() as i32 - 1);
+                            }
+                        }
+                    }
+                }
+                interior = if hi - lo >= 8 { Some((lo, hi)) } else { None };
+            }
+        } else {
+            interior = None;
+        }
+        // Tick label bboxes, if all labels are fast/skipped.
+        let mut bboxes = Some((Vec::new(), Vec::new()));
+        for set in &sets {
+            for (label, out) in [(&set.label1, 0), (&set.label2, 1)] {
+                match label {
+                    LabelMode::Skip => {}
+                    LabelMode::Original => bboxes = None,
+                    LabelMode::Fast(l) => {
+                        if let Some(bb) = &mut bboxes {
+                            let v = if out == 0 { &mut bb.0 } else { &mut bb.1 };
+                            v.extend(l.bboxes.iter().flatten().copied());
+                        }
+                    }
+                }
+            }
+        }
+        Some((FastPlan { vertical, sets, interior }, bboxes))
+    }
+
+    fn plan_tick_set(
+        &self,
+        renderer: &mut Renderer,
+        ctx: &AxisCtx,
+        clip: &ClipCtx,
+        major: bool,
+        indices: Vec<usize>,
+    ) -> Option<TickSetPlan> {
+        let ticks = if major { self.major_ticks.as_deref() } else { self.minor_ticks.as_deref() }?;
+        let locs: Vec<f64> = indices.iter().map(|&i| ticks[i].loc).collect();
+        if locs.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let grid = self.plan_grid(renderer, ctx, clip, ticks, &indices, &locs);
+        let mark1 = self.plan_mark(renderer, ctx, clip, ticks, &indices, &locs, 1);
+        let mark2 = self.plan_mark(renderer, ctx, clip, ticks, &indices, &locs, 2);
+        let label1 = self.plan_label(renderer, ctx, ticks, &indices, &locs, 1);
+        let label2 = self.plan_label(renderer, ctx, ticks, &indices, &locs, 2);
+        Some(TickSetPlan { major, indices, grid, mark1, mark2, label1, label2 })
+    }
+
+    fn plan_grid(
+        &self,
+        renderer: &mut Renderer,
+        ctx: &AxisCtx,
+        clip: &ClipCtx,
+        ticks: &[Tick],
+        indices: &[usize],
+        locs: &[f64],
+    ) -> GridMode {
+        let rep = ticks[indices[0]].gridline.lk().clone();
+        if !rep.base.visible {
+            // skip only if all invisible
+            let all_invisible = indices.iter().all(|&i| !ticks[i].gridline.lk().base.visible);
+            return if all_invisible { GridMode::Skip } else { GridMode::Original };
+        }
+        let eligible = rep.linestyle != "None"
+            && rep.linewidth > 0.0
+            && rep.base.clip_path.is_none()
+            && rep.base.sketch.is_none()
+            && !(rep.is_dashed() && rep.gapcolor.is_some())
+            && tick_transform_ok(self.is_x, &rep.base.transform, 0);
+        if !eligible {
+            return GridMode::Original;
+        }
+        // Uniformity, data pattern, and Agg-space segment positions.
+        let transform = ctx.trans.resolve(&rep.base.transform);
+        let affine = TransAffine::from_matrix(&transform.get_affine());
+        let mut agg_axis: Vec<f64> = Vec::with_capacity(indices.len());
+        let mut span_agg: Option<(f64, f64)> = None;
+        for (k, &i) in indices.iter().enumerate() {
+            let g = ticks[i].gridline.lk();
+            if !line_style_eq(&g, &rep) {
+                return GridMode::Original;
+            }
+            let loc = locs[k];
+            let data_ok = if self.is_x {
+                g.xorig == [loc] && g.yorig == [0.0, 1.0]
+            } else {
+                g.yorig == [loc] && g.xorig == [0.0, 1.0]
+            };
+            if !data_ok {
+                return GridMode::Original;
+            }
+            drop(g);
+            let p0 = tick_point(self.is_x, loc, 0.0);
+            let p1 = tick_point(self.is_x, loc, 1.0);
+            let n0 = transform.transform_non_affine(p0.0, p0.1);
+            let n1 = transform.transform_non_affine(p1.0, p1.1);
+            let a0 = renderer.agg.agg_point(&affine, [n0.0, n0.1]);
+            let a1 = renderer.agg.agg_point(&affine, [n1.0, n1.1]);
+            let (axis0, axis1, span) = if self.is_x { (a0.0, a1.0, (a0.1, a1.1)) } else { (a0.1, a1.1, (a0.0, a1.0)) };
+            if axis0 != axis1 || !axis0.is_finite() {
+                return GridMode::Original;
+            }
+            match span_agg {
+                None => span_agg = Some(span),
+                Some(s) if s != span => return GridMode::Original,
+                _ => {}
+            }
+            agg_axis.push(axis0);
+        }
+        let gc_state = rep.stroke_gc(clip);
+        let mut gc = gc_state.to_agg();
+        let clip_rect = renderer.agg.clip_buffer_rect(gc.cliprect);
+        let canvas_axis = if self.is_x { renderer.agg.width as f64 } else { renderer.agg.height as f64 };
+        let draw: Vec<bool> = agg_axis.iter().map(|&a| a >= 0.0 && a <= canvas_axis).collect();
+        if !draw.iter().any(|&d| d) {
+            return GridMode::Skip;
+        }
+        let snap = gc.snap_mode != crate::backend::path_converters::SnapMode::False;
+        // Group ticks by stamp variant; pick a template tick per variant.
+        const MAX_VARIANTS: usize = 64;
+        let mut variant_keys: Vec<u64> = Vec::new();
+        let mut stamp_idx = vec![0usize; indices.len()];
+        for (k, &a) in agg_axis.iter().enumerate() {
+            let key = if snap { 0 } else { (a - a.floor()).to_bits() };
+            match variant_keys.iter().position(|&v| v == key) {
+                Some(v) => stamp_idx[k] = v,
+                None => {
+                    if variant_keys.len() >= MAX_VARIANTS {
+                        return GridMode::Original;
+                    }
+                    stamp_idx[k] = variant_keys.len();
+                    variant_keys.push(key);
+                }
+            }
+        }
+        // Expand the template clip on the axis of movement.
+        if let Some(cr) = &mut gc.cliprect {
+            if self.is_x {
+                cr[0] = 0.0;
+                cr[2] = renderer.agg.width as f64;
+            } else {
+                cr[1] = 0.0;
+                cr[3] = renderer.agg.height as f64;
+            }
+        }
+        let sp = super::lines::simplify_params();
+        let mut stamps: Vec<CoverStamp> = Vec::new();
+        let mut template_axis: Vec<f64> = Vec::new();
+        for v in 0..variant_keys.len() {
+            let Some(k) = (0..indices.len()).find(|&k| stamp_idx[k] == v && draw[k]) else {
+                // No tick of this variant is on canvas; a dummy stamp
+                // (never drawn: draw flags are false for the variant).
+                stamps.push(CoverStamp::empty());
+                template_axis.push(0.0);
+                continue;
+            };
+            let loc = locs[k];
+            let verts = [tick_point(self.is_x, loc, 0.0), tick_point(self.is_x, loc, 1.0)];
+            let verts: Vec<[f64; 2]> = verts
+                .iter()
+                .map(|&(x, y)| {
+                    let p = transform.transform_non_affine(x, y);
+                    [p.0, p.1]
+                })
+                .collect();
+            let Some(stamp) = renderer.agg.record_cover_stamp(&gc, &verts, None, sp.simplify, sp.threshold, &affine) else {
+                return GridMode::Original;
+            };
+            if stamp.is_empty() {
+                return GridMode::Original;
+            }
+            stamps.push(stamp);
+            template_axis.push(agg_axis[k]);
+        }
+        let mut offsets = vec![0i32; indices.len()];
+        for k in 0..indices.len() {
+            if !draw[k] {
+                continue;
+            }
+            let t = template_axis[stamp_idx[k]];
+            offsets[k] = if snap {
+                (agg_axis[k] + 0.5).floor() as i32 - (t + 0.5).floor() as i32
+            } else {
+                let off = (agg_axis[k] - t).round();
+                if agg_axis[k] != t + off {
+                    return GridMode::Original;
+                }
+                off as i32
+            };
+        }
+        let interior = stamps
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.interior_range(self.is_x).map(|(r, _)| r))
+            .fold(Some((i32::MIN, i32::MAX)), |acc, r| match (acc, r) {
+                (Some(a), Some(b)) => Some((a.0.max(b.0), a.1.min(b.1))),
+                _ => None,
+            })
+            .filter(|r| r.1 - r.0 >= 8);
+        GridMode::Fast(Box::new(GridPlan { stamps, stamp_idx, offsets, draw, clip: clip_rect, interior }))
+    }
+
+    fn plan_mark(
+        &self,
+        renderer: &mut Renderer,
+        ctx: &AxisCtx,
+        clip: &ClipCtx,
+        ticks: &[Tick],
+        indices: &[usize],
+        locs: &[f64],
+        side: u8,
+    ) -> MarkMode {
+        let rep_line = if side == 1 { &ticks[indices[0]].tick1line } else { &ticks[indices[0]].tick2line };
+        let rep = rep_line.lk().clone();
+        if !rep.base.visible {
+            let all_invisible = indices.iter().all(|&i| {
+                let l = if side == 1 { &ticks[i].tick1line } else { &ticks[i].tick2line };
+                !l.lk().base.visible
+            });
+            return if all_invisible { MarkMode::Skip } else { MarkMode::Original };
+        }
+        if rep.linestyle == "None" && (rep.marker.path.vertices.is_empty() || rep.markersize <= 0.0) {
+            let uniform = indices.iter().all(|&i| {
+                let l = if side == 1 { &ticks[i].tick1line } else { &ticks[i].tick2line };
+                line_style_eq(&l.lk(), &rep)
+            });
+            return if uniform { MarkMode::Skip } else { MarkMode::Original };
+        }
+        let eligible = rep.linestyle == "None"
+            && rep.marker.alt_path.is_none()
+            && rep.base.clip_path.is_none()
+            && rep.base.sketch.is_none()
+            && tick_transform_ok(self.is_x, &rep.base.transform, side);
+        if !eligible {
+            return MarkMode::Original;
+        }
+        let transform = ctx.trans.resolve(&rep.base.transform);
+        let affine = TransAffine::from_matrix(&transform.get_affine());
+        let end = if side == 1 { 0.0 } else { 1.0 };
+        let mut points = Vec::with_capacity(indices.len());
+        for (k, &i) in indices.iter().enumerate() {
+            let l = if side == 1 { &ticks[i].tick1line } else { &ticks[i].tick2line };
+            let line = l.lk();
+            if !line_style_eq(&line, &rep) {
+                return MarkMode::Original;
+            }
+            let loc = locs[k];
+            let data_ok = if self.is_x {
+                line.xorig == [loc] && line.yorig == [end]
+            } else {
+                line.yorig == [loc] && line.xorig == [end]
+            };
+            if !data_ok {
+                return MarkMode::Original;
+            }
+            drop(line);
+            let p = tick_point(self.is_x, loc, end);
+            let np = transform.transform_non_affine(p.0, p.1);
+            points.push(renderer.agg.marker_position(&affine, [np.0, np.1]));
+        }
+        let plan = rep.marker_plan(renderer, clip);
+        let gc = plan.gc.to_agg();
+        let face = plan.gc.face(Some(plan.face), false);
+        let stamp = renderer.agg.prepare_markers(&gc, &rep.marker.path, &TransAffine::from_matrix(&plan.trans), face);
+        MarkMode::Fast(Box::new(MarkPlan { stamp, cliprect: gc.cliprect, points }))
+    }
+
+    fn plan_label(
+        &self,
+        renderer: &mut Renderer,
+        ctx: &AxisCtx,
+        ticks: &[Tick],
+        indices: &[usize],
+        locs: &[f64],
+        side: u8,
+    ) -> LabelMode {
+        let rep_label = if side == 1 { &ticks[indices[0]].label1 } else { &ticks[indices[0]].label2 };
+        let rep = rep_label.lk().clone();
+        if !rep.base.visible {
+            let all_invisible = indices.iter().all(|&i| {
+                let l = if side == 1 { &ticks[i].label1 } else { &ticks[i].label2 };
+                !l.lk().base.visible
+            });
+            return if all_invisible { LabelMode::Skip } else { LabelMode::Original };
+        }
+        let eligible = rep.rotation == 0.0
+            && !rep.usetex
+            && !rep.wrap
+            && rep.bbox_patch.is_none()
+            && rep.base.clip_path.is_none()
+            && (rep.base.clip_box == ClipBoxSpec::None || !rep.base.clip_on)
+            && tick_transform_ok(self.is_x, &rep.base.transform, side + 2);
+        if !eligible {
+            return LabelMode::Original;
+        }
+        // Style fingerprint for the template cache.
+        let fingerprint = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            rep.fontproperties.hash(&mut h);
+            rep.ha.hash(&mut h);
+            rep.va.hash(&mut h);
+            rep.multialignment.hash(&mut h);
+            rep.rotation_mode.hash(&mut h);
+            rep.linespacing.map(|v| v.to_bits()).hash(&mut h);
+            rep.parse_math.hash(&mut h);
+            ctx.dpi.to_bits().hash(&mut h);
+            super::rc::rc_version().hash(&mut h);
+            h.finish()
+        };
+        let transform = ctx.trans.resolve(&rep.base.transform);
+        let end = if side == 1 { 0.0 } else { 1.0 };
+        let mut anchors = Vec::with_capacity(indices.len());
+        let mut templates: Vec<Option<Arc<LabelTemplate>>> = Vec::with_capacity(indices.len());
+        let mut bboxes: Vec<Option<Bbox>> = Vec::with_capacity(indices.len());
+        for (k, &i) in indices.iter().enumerate() {
+            let l = if side == 1 { &ticks[i].label1 } else { &ticks[i].label2 };
+            let p = tick_point(self.is_x, locs[k], end);
+            let anchor = transform.transform_point(p.0, p.1);
+            if !anchor.0.is_finite() || !anchor.1.is_finite() {
+                return LabelMode::Original;
+            }
+            anchors.push(anchor);
+            let template = {
+                let t = l.lk();
+                let loc = locs[k];
+                let data_ok = if self.is_x { t.x == loc && t.y == end } else { t.y == loc && t.x == end };
+                if !text_style_eq(&t, &rep) || !data_ok {
+                    return LabelMode::Original;
+                }
+                if t.text.is_empty() {
+                    None
+                } else if t.text.contains('\n') || t.text.contains('$') {
+                    return LabelMode::Original;
+                } else {
+                    Some(self.label_template(renderer, ctx, &rep, fingerprint, &t.text))
+                }
+            };
+            let Some(template) = template else {
+                templates.push(None);
+                bboxes.push(rep.base.in_layout.then(|| Bbox::from_bounds(anchor.0, anchor.1, 0.0, 0.0)));
+                continue;
+            };
+            bboxes.push(rep.base.in_layout.then(|| template.bbox.translated(anchor.0, anchor.1)));
+            templates.push(Some(template));
+        }
+        let mut gc = GcState::default();
+        gc.set_foreground(rep.color);
+        gc.set_alpha(rep.base.alpha);
+        gc.antialiased = rep.antialiased;
+        gc.snap = rep.base.snap;
+        gc.url = rep.base.url.clone();
+        LabelMode::Fast(Box::new(LabelPlan { gc, anchors, templates, bboxes }))
+    }
+
+    fn label_template(
+        &self,
+        renderer: &mut Renderer,
+        ctx: &AxisCtx,
+        rep: &Text,
+        fingerprint: u64,
+        text: &str,
+    ) -> Arc<LabelTemplate> {
+        {
+            let cache = self.label_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = cache.map.get(&fingerprint).and_then(|m| m.get(text)) {
+                return t.clone();
+            }
+        }
+        let mut tmp = rep.clone();
+        tmp.text = text.to_string();
+        let layout = tmp.get_layout(renderer, ctx.trans);
+        let (line_xy, glyphs, fonts) = if layout.lines.len() == 1 {
+            let (clean, _ismath) = tmp.preprocess_math(&layout.lines[0].text);
+            match super::fonts::resolve_font(&rep.fontproperties) {
+                Some(font) => {
+                    let fts = font.ft_fonts(rep.fontproperties.size, renderer.dpi);
+                    let refs: Vec<&crate::font::FtFont> = fts.iter().collect();
+                    let cps: Vec<u32> = clean.chars().map(|c| c as u32).collect();
+                    let glyphs = crate::font::face::layout_items_with_fallbacks(&refs, &cps)
+                        .into_iter()
+                        .map(|(f, gid, dx, dy)| GlyphDraw {
+                            font: f,
+                            size: rep.fontproperties.size,
+                            gid,
+                            slant: 0.0,
+                            extend: 1.0,
+                            dx,
+                            dy,
+                        })
+                        .collect();
+                    (layout.lines[0].xy, glyphs, font.fonts.clone())
+                }
+                None => (layout.lines[0].xy, Vec::new(), Vec::new()),
+            }
+        } else {
+            ((0.0, 0.0), Vec::new(), Vec::new())
+        };
+        let template = Arc::new(LabelTemplate { bbox: layout.bbox, line_xy, glyphs, fonts });
+        let mut cache = self.label_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let total: usize = cache.map.values().map(|m| m.len()).sum();
+        if total > 65536 {
+            cache.map.clear();
+        }
+        cache.map.entry(fingerprint).or_default().insert(text.to_string(), template.clone());
+        template
+    }
+
+    /// Draw the selected ticks with a plan from `plan_fast_ticks`.
+    fn draw_fast_ticks(&self, plan: &FastPlan, renderer: &mut Renderer, ctx: &AxisCtx, clip: &ClipCtx) {
+        // Batched gridline interior first: no mark or label reaches it,
+        // and gridline order within it is preserved by the sequences.
+        if let Some(interior) = plan.interior {
+            let mut stamps: Vec<(&CoverStamp, i32)> = Vec::new();
+            let mut grid_clip = (0, 0, renderer.agg.width as i32, renderer.agg.height as i32);
+            for set in &plan.sets {
+                if let GridMode::Fast(g) = &set.grid {
+                    grid_clip = g.clip;
+                    for k in 0..set.indices.len() {
+                        if g.draw[k] {
+                            stamps.push((&g.stamps[g.stamp_idx[k]], g.offsets[k]));
+                        }
+                    }
+                }
+            }
+            let ok = if plan.vertical {
+                renderer.agg.batch_vertical_stamps(&stamps, grid_clip, interior)
+            } else {
+                renderer.agg.batch_horizontal_stamps(&stamps, grid_clip, interior)
+            };
+            debug_assert!(ok);
+            if !ok {
+                // Patterns were verified constant in planning; if this
+                // ever fails, fall back to per-tick stamps for the
+                // interior as boundary (handled below by treating the
+                // interior as not batched would double-draw, so instead
+                // draw it per tick here).
+                for set in &plan.sets {
+                    if let GridMode::Fast(g) = &set.grid {
+                        for k in 0..set.indices.len() {
+                            if g.draw[k] {
+                                let (dx, dy) = if plan.vertical { (g.offsets[k], 0) } else { (0, g.offsets[k]) };
+                                let (rows, cols) = if plan.vertical {
+                                    (Some(interior), None)
+                                } else {
+                                    (None, Some(interior))
+                                };
+                                renderer.agg.apply_cover_stamp(&g.stamps[g.stamp_idx[k]], dx, dy, g.clip, rows, cols);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for set in &plan.sets {
+            let ticks = if set.major { self.major_ticks.as_deref() } else { self.minor_ticks.as_deref() };
+            let Some(ticks) = ticks else { continue };
+            for (k, &i) in set.indices.iter().enumerate() {
+                let tick = &ticks[i];
+                match &set.grid {
+                    GridMode::Skip => {}
+                    GridMode::Original => tick.gridline.lk().draw(renderer, ctx.trans, clip, None, false),
+                    GridMode::Fast(g) => {
+                        if g.draw[k] {
+                            let (dx, dy) = if plan.vertical { (g.offsets[k], 0) } else { (0, g.offsets[k]) };
+                            let stamp = &g.stamps[g.stamp_idx[k]];
+                            match plan.interior {
+                                None => renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, None, None),
+                                Some(interior) => {
+                                    if plan.vertical {
+                                        renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, Some((i32::MIN, interior.0)), None);
+                                        renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, Some((interior.1, i32::MAX)), None);
+                                    } else {
+                                        renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, None, Some((i32::MIN, interior.0)));
+                                        renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, None, Some((interior.1, i32::MAX)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for (mark, line) in [(&set.mark1, &tick.tick1line), (&set.mark2, &tick.tick2line)] {
+                    match mark {
+                        MarkMode::Skip => {}
+                        MarkMode::Original => line.lk().draw(renderer, ctx.trans, clip, None, false),
+                        MarkMode::Fast(m) => {
+                            let (dx, dy) = m.points[k];
+                            renderer.agg.stamp_marker(&m.stamp, dx, dy, m.cliprect);
+                        }
+                    }
+                }
+                for (label, text) in [(&set.label1, &tick.label1), (&set.label2, &tick.label2)] {
+                    match label {
+                        LabelMode::Skip => {}
+                        LabelMode::Original => text.lk().draw(renderer, ctx.trans, clip),
+                        LabelMode::Fast(l) => {
+                            if let Some(t) = &l.templates[k] {
+                                let (ax, ay) = l.anchors[k];
+                                let x = t.line_xy.0 + ax;
+                                let y = renderer.height - (t.line_xy.1 + ay);
+                                renderer.draw_text_glyphs_and_boxes(&l.gc, x, y, 0.0, &t.fonts, &t.glyphs, &[]);
+                            }
+                        }
+                    }
+                }
             }
         }
     }

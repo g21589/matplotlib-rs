@@ -559,9 +559,16 @@ impl Line2D {
         marker_is_truthy(&self.marker) && self.markersize > 0.0
     }
 
+    /// The graphics context `draw` strokes the line with.
+    pub fn stroke_gc(&self, clip: &ClipCtx) -> GcState {
+        let mut gc = self.line_gc(clip);
+        self.finish_line_gc(&mut gc);
+        gc
+    }
+
     /// The arguments of `draw`'s `draw_markers` call that do not depend on
     /// the data.
-    fn marker_plan(&self, renderer: &Renderer, clip: &ClipCtx) -> MarkerPlan {
+    pub fn marker_plan(&self, renderer: &Renderer, clip: &ClipCtx) -> MarkerPlan {
         let mut gc = GcState::default();
         gc.set_clip_from(&self.base, clip);
         gc.url = self.base.url.clone();

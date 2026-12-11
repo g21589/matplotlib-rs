@@ -1302,6 +1302,21 @@ impl MarkerStamp {
     fn rows(&self) -> (i32, i32) {
         self.rows
     }
+
+    /// The buffer bounds (min_x, min_y, max_x, max_y, inclusive) of the
+    /// marker rendered at (0, 0); empty when min > max.
+    pub fn bounds(&self) -> (i32, i32, i32, i32) {
+        let mut b = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for st in self.fill.iter().map(|f| &f.0).chain([&self.stroke]) {
+            if !st.scanlines.is_empty() {
+                b.0 = b.0.min(st.min_x);
+                b.1 = b.1.min(st.min_y);
+                b.2 = b.2.max(st.max_x);
+                b.3 = b.3.max(st.max_y);
+            }
+        }
+        b
+    }
 }
 
 /// A `draw_path(gc, path, trans, face)` call of `draw_artists`, with the
@@ -1967,5 +1982,648 @@ impl RendererAgg {
             }
         };
         crate::pool::run(threads, work);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cover stamps and batched axis-aligned lines (mass tick gridlines).
+//
+// A stamp is what one `draw_path` of a straight segment rasterizes to,
+// recorded once and replayed at integer offsets.  Replaying is pixel-exact
+// when the segment only moves by whole pixels (snapped gridlines, or a
+// fixed fractional offset), because the rasterizer works in 1/256-pixel
+// fixed point and the clip rectangle is integer-aligned: covers inside the
+// clip are unchanged by expanding the clip on the axis of movement, which
+// the caller does for the template, and replay clips to the real clip.
+//
+// Batching many stamps that share a long straight span goes further: for
+// the rows (vertical lines) where every stamp's cover pattern is constant,
+// each pixel column receives a known sequence of same-colour blends, in
+// draw order.  The sequence is applied exactly as the sequential blends
+// would be -- simulated per distinct initial pixel in the column (usually
+// a handful: background, a data line), or once when a fully opaque blend
+// in the sequence makes the result independent of the initial pixel.
+// No alpha-compositing approximation is involved.
+
+/// One row (repeated `repeat` times) of a [`CoverStamp`]: spans of
+/// (x, per-pixel covers).
+#[derive(Clone, Debug)]
+struct StampRow {
+    y: i32,
+    repeat: u32,
+    spans: Vec<(i32, Vec<u8>)>,
+}
+
+/// The recorded scanlines of one stroked segment, in buffer coordinates.
+#[derive(Clone, Debug)]
+pub struct CoverStamp {
+    color: Rgba8,
+    rows: Vec<StampRow>,
+    /// (min_x, min_y, max_x, max_y) covered, inclusive; empty if min > max
+    pub bounds: (i32, i32, i32, i32),
+}
+
+impl CoverStamp {
+    pub fn empty() -> CoverStamp {
+        CoverStamp { color: Rgba8::default(), rows: Vec::new(), bounds: (1, 1, 0, 0) }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The (x offset, cover) pattern of buffer row *y*, if the stamp
+    /// covers it with a pattern constant over rows `y0..y1` (the caller
+    /// picks a range away from the segment ends).  None when the pattern
+    /// varies over the range or the row is not covered.
+    fn constant_pattern(&self, y0: i32, y1: i32) -> Option<Vec<(i32, u8)>> {
+        let mut pattern: Option<Vec<(i32, u8)>> = None;
+        let mut covered_to = y0;
+        for row in &self.rows {
+            let (ry0, ry1) = (row.y, row.y + row.repeat as i32 + 1);
+            if ry1 <= y0 || ry0 >= y1 {
+                continue;
+            }
+            if ry0 > covered_to {
+                return None;
+            }
+            covered_to = covered_to.max(ry1);
+            let mut p = Vec::new();
+            for (x, covers) in &row.spans {
+                for (i, &cv) in covers.iter().enumerate() {
+                    if cv != 0 {
+                        p.push((x + i as i32, cv));
+                    }
+                }
+            }
+            match &pattern {
+                None => pattern = Some(p),
+                Some(q) if *q != p => return None,
+                _ => {}
+            }
+        }
+        if covered_to < y1 {
+            return None;
+        }
+        pattern
+    }
+
+    /// The (y offset, cover) pattern at buffer column *x*, constant over
+    /// columns `x0..x1`; see `constant_pattern`.
+    fn constant_pattern_x(&self, x0: i32, x1: i32) -> Option<Vec<(i32, u8)>> {
+        // The cover at column x of each row must not vary over x0..x1.
+        let mut pattern = Vec::new();
+        for row in &self.rows {
+            let mut cover: Option<u8> = None;
+            for (sx, covers) in &row.spans {
+                let (a, b) = (*sx, *sx + covers.len() as i32);
+                if b <= x0 || a >= x1 {
+                    continue;
+                }
+                for cx in a.max(x0)..b.min(x1) {
+                    let cv = covers[(cx - sx) as usize];
+                    match cover {
+                        None => cover = Some(cv),
+                        Some(c) if c != cv => return None,
+                        _ => {}
+                    }
+                }
+            }
+            // columns of x0..x1 outside every span have cover 0
+            let covered: i32 = row
+                .spans
+                .iter()
+                .map(|(sx, covers)| {
+                    let (a, b) = (*sx, *sx + covers.len() as i32);
+                    (b.min(x1) - a.max(x0)).max(0)
+                })
+                .sum();
+            if covered < x1 - x0 {
+                match cover {
+                    None => cover = Some(0),
+                    Some(c) if c != 0 => return None,
+                    _ => {}
+                }
+            }
+            if let Some(cv) = cover {
+                if cv != 0 {
+                    for rep in 0..=row.repeat as i32 {
+                        pattern.push((row.y + rep, cv));
+                    }
+                }
+            }
+        }
+        Some(pattern)
+    }
+}
+
+/// Simulate a sequence of (colour, alpha) blends over one pixel, exactly
+/// as `blend_pix_plain` applied in order.
+fn simulate_blends(mut px: [u8; 4], seq: &[(Rgba8, u8)]) -> [u8; 4] {
+    let mut rc = Recip::new();
+    for &(c, alpha) in seq {
+        if alpha == 255 && c.a == 255 {
+            px = [c.r, c.g, c.b, 255];
+        } else if alpha != 0 {
+            blend_pix_plain(&mut px, c.r, c.g, c.b, alpha, &mut rc);
+        }
+    }
+    px
+}
+
+/// The result of a blend sequence when it contains a fully opaque blend
+/// (alpha 255 of an opaque colour): independent of the initial pixel.
+fn saturated_result(seq: &[(Rgba8, u8)]) -> Option<[u8; 4]> {
+    let last = seq.iter().rposition(|&(c, a)| a == 255 && c.a == 255)?;
+    let c = seq[last].0;
+    Some(simulate_blends([c.r, c.g, c.b, 255], &seq[last + 1..]))
+}
+
+impl RendererAgg {
+    /// Record what `draw_path(gc, path, trans, None)` would stroke, as a
+    /// stamp.  The caller expands `gc.cliprect` on the axis along which
+    /// the stamp will be replayed (see the module note above).  None for
+    /// clip paths, hatches and sketches.
+    pub fn record_cover_stamp(
+        &mut self,
+        gc: &Gc,
+        verts: &[[f64; 2]],
+        codes: Option<&[u8]>,
+        should_simplify: bool,
+        simplify_threshold: f64,
+        trans: &TransAffine,
+    ) -> Option<CoverStamp> {
+        if !Self::can_batch(gc) {
+            return None;
+        }
+        let (w, h, dpi) = (self.width, self.height, self.dpi);
+        let mut worker = PathWorker::new();
+        worker.ras.reset_clipping();
+        Self::set_clipbox_ras(&mut worker.ras, gc.cliprect_d(), w, h);
+        let mut curve = path_pipeline(
+            SlicePath::new(verts, codes),
+            verts.len(),
+            codes.is_some(),
+            should_simplify,
+            simplify_threshold,
+            Self::path_trans(trans, h),
+            true,
+            gc,
+            dpi,
+            w,
+            h,
+        );
+        let mut recorded = RecordedPath::default();
+        worker.record(&mut curve, Face::None, gc, dpi, &mut recorded);
+        let color = recorded.stroke?;
+        let rec = &recorded.stroke_rows;
+        let mut rows = Vec::with_capacity(rec.rows.len());
+        let mut bounds = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for &(y, first, n, repeat) in &rec.rows {
+            let mut spans = Vec::new();
+            for span in &rec.spans[first as usize..(first + n) as usize] {
+                let len = span.len.abs();
+                let covers: Vec<u8> = if !gc.isaa {
+                    vec![255; len as usize]
+                } else if span.len < 0 {
+                    vec![rec.covers[span.cover_idx as usize]; len as usize]
+                } else {
+                    rec.covers[span.cover_idx as usize..span.cover_idx as usize + len as usize].to_vec()
+                };
+                bounds.0 = bounds.0.min(span.x);
+                bounds.2 = bounds.2.max(span.x + len - 1);
+                spans.push((span.x, covers));
+            }
+            bounds.1 = bounds.1.min(y);
+            bounds.3 = bounds.3.max(y + repeat as i32);
+            rows.push(StampRow { y, repeat, spans });
+        }
+        if rows.is_empty() {
+            bounds = (1, 1, 0, 0);
+        }
+        Some(CoverStamp { color, rows, bounds })
+    }
+
+    /// Replay *stamp* at integer offset (dx, dy), clipped to the buffer
+    /// rectangle `clip` (x0, y0, x1, y1; exclusive) and, if given, to
+    /// buffer rows `rows.0..rows.1`.
+    pub fn apply_cover_stamp(
+        &mut self,
+        stamp: &CoverStamp,
+        dx: i32,
+        dy: i32,
+        clip: (i32, i32, i32, i32),
+        rows: Option<(i32, i32)>,
+        cols: Option<(i32, i32)>,
+    ) {
+        if stamp.color.is_transparent() {
+            return;
+        }
+        let (mut cx0, cy0, mut cx1, cy1) = clip;
+        if let Some((a, b)) = cols {
+            cx0 = cx0.max(a);
+            cx1 = cx1.min(b);
+        }
+        let (ry0, ry1) = rows.unwrap_or((i32::MIN, i32::MAX));
+        for row in &stamp.rows {
+            let y_start = (row.y + dy).max(cy0).max(ry0);
+            let y_end = (row.y + dy + row.repeat as i32 + 1).min(cy1).min(ry1);
+            for y in y_start..y_end {
+                for (sx, covers) in &row.spans {
+                    let x0 = (sx + dx).max(cx0);
+                    let x1 = (sx + dx + covers.len() as i32).min(cx1);
+                    if x1 > x0 {
+                        let off = (x0 - sx - dx) as usize;
+                        self.pixf.blend_solid_hspan(
+                            x0,
+                            y,
+                            (x1 - x0) as u32,
+                            &stamp.color,
+                            &covers[off..off + (x1 - x0) as usize],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draw many vertical stamps (each with its x offset, in draw order)
+    /// over buffer rows `rows.0..rows.1`, where every stamp's cover
+    /// pattern is constant, by applying each column's blend sequence
+    /// once per distinct initial pixel.  Clipped to `clip`.  Returns
+    /// false (drawing nothing) when a pattern is not constant.
+    pub fn batch_vertical_stamps(
+        &mut self,
+        stamps: &[(&CoverStamp, i32)],
+        clip: (i32, i32, i32, i32),
+        rows: (i32, i32),
+    ) -> bool {
+        let (cx0, cy0, cx1, cy1) = clip;
+        let (ry0, ry1) = (rows.0.max(cy0), rows.1.min(cy1));
+        if ry1 <= ry0 || cx1 <= cx0 {
+            return true;
+        }
+        // Per-column blend sequences, in draw order.
+        let width = (cx1 - cx0) as usize;
+        let mut seqs: Vec<Vec<(Rgba8, u8)>> = vec![Vec::new(); width];
+        // Cache the constant pattern per distinct stamp.
+        let mut patterns: Vec<(*const CoverStamp, Vec<(i32, u8)>)> = Vec::new();
+        for &(stamp, dx) in stamps {
+            if stamp.color.is_transparent() {
+                continue;
+            }
+            let key = stamp as *const CoverStamp;
+            let pattern = match patterns.iter().find(|(k, _)| *k == key) {
+                Some((_, p)) => p.clone(),
+                None => match stamp.constant_pattern(rows.0, rows.1) {
+                    Some(p) => {
+                        patterns.push((key, p.clone()));
+                        p
+                    }
+                    None => return false,
+                },
+            };
+            for (off, cover) in pattern {
+                let col = off + dx;
+                if col >= cx0 && col < cx1 {
+                    let alpha = mult_cover(stamp.color.a, cover);
+                    if alpha != 0 {
+                        seqs[(col - cx0) as usize].push((stamp.color, alpha));
+                    }
+                }
+            }
+        }
+        self.apply_column_sequences(&seqs, cx0, ry0, ry1);
+        true
+    }
+
+    /// Apply per-column blend sequences to rows `ry0..ry1`; column i of
+    /// *seqs* is buffer column `cx0 + i`.
+    fn apply_column_sequences(&mut self, seqs: &[Vec<(Rgba8, u8)>], cx0: i32, ry0: i32, ry1: i32) {
+        let stride = self.width as usize * 4;
+        // Per column: a saturated result, or a cache of initial -> final.
+        enum Col {
+            Empty,
+            Saturated([u8; 4]),
+            Cached(Vec<([u8; 4], [u8; 4])>),
+        }
+        let mut cols: Vec<Col> = seqs
+            .iter()
+            .map(|seq| {
+                if seq.is_empty() {
+                    Col::Empty
+                } else if let Some(px) = saturated_result(seq) {
+                    Col::Saturated(px)
+                } else {
+                    Col::Cached(Vec::new())
+                }
+            })
+            .collect();
+        for y in ry0..ry1 {
+            let row_off = y as usize * stride;
+            for (i, col) in cols.iter_mut().enumerate() {
+                let o = row_off + (cx0 as usize + i) * 4;
+                match col {
+                    Col::Empty => {}
+                    Col::Saturated(px) => {
+                        self.pixf.buf[o..o + 4].copy_from_slice(px);
+                    }
+                    Col::Cached(cache) => {
+                        let px: [u8; 4] = self.pixf.buf[o..o + 4].try_into().unwrap();
+                        let out = match cache.iter().find(|(init, _)| *init == px) {
+                            Some((_, out)) => *out,
+                            None => {
+                                let out = simulate_blends(px, &seqs[i]);
+                                cache.push((px, out));
+                                out
+                            }
+                        };
+                        self.pixf.buf[o..o + 4].copy_from_slice(&out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draw many horizontal stamps (each with its y offset, in draw
+    /// order) over buffer columns `cols.0..cols.1`, where every stamp's
+    /// cover pattern is constant; the transpose of
+    /// `batch_vertical_stamps`.
+    pub fn batch_horizontal_stamps(
+        &mut self,
+        stamps: &[(&CoverStamp, i32)],
+        clip: (i32, i32, i32, i32),
+        cols: (i32, i32),
+    ) -> bool {
+        let (cx0, cy0, cx1, cy1) = clip;
+        let (rx0, rx1) = (cols.0.max(cx0), cols.1.min(cx1));
+        if rx1 <= rx0 || cy1 <= cy0 {
+            return true;
+        }
+        let height = (cy1 - cy0) as usize;
+        let mut seqs: Vec<Vec<(Rgba8, u8)>> = vec![Vec::new(); height];
+        let mut patterns: Vec<(*const CoverStamp, Vec<(i32, u8)>)> = Vec::new();
+        for &(stamp, dy) in stamps {
+            if stamp.color.is_transparent() {
+                continue;
+            }
+            let key = stamp as *const CoverStamp;
+            let pattern = match patterns.iter().find(|(k, _)| *k == key) {
+                Some((_, p)) => p.clone(),
+                None => match stamp.constant_pattern_x(cols.0, cols.1) {
+                    Some(p) => {
+                        patterns.push((key, p.clone()));
+                        p
+                    }
+                    None => return false,
+                },
+            };
+            for (off, cover) in pattern {
+                let row = off + dy;
+                if row >= cy0 && row < cy1 {
+                    let alpha = mult_cover(stamp.color.a, cover);
+                    if alpha != 0 {
+                        seqs[(row - cy0) as usize].push((stamp.color, alpha));
+                    }
+                }
+            }
+        }
+        // Per row: apply its sequence across the interior columns.
+        let stride = self.width as usize * 4;
+        for (i, seq) in seqs.iter().enumerate() {
+            if seq.is_empty() {
+                continue;
+            }
+            let y = cy0 + i as i32;
+            let row_off = y as usize * stride;
+            if let Some(px) = saturated_result(seq) {
+                for x in rx0..rx1 {
+                    let o = row_off + x as usize * 4;
+                    self.pixf.buf[o..o + 4].copy_from_slice(&px);
+                }
+            } else {
+                let mut cache: Vec<([u8; 4], [u8; 4])> = Vec::new();
+                for x in rx0..rx1 {
+                    let o = row_off + x as usize * 4;
+                    let px: [u8; 4] = self.pixf.buf[o..o + 4].try_into().unwrap();
+                    let out = match cache.iter().find(|(init, _)| *init == px) {
+                        Some((_, out)) => *out,
+                        None => {
+                            let out = simulate_blends(px, seq);
+                            cache.push((px, out));
+                            out
+                        }
+                    };
+                    self.pixf.buf[o..o + 4].copy_from_slice(&out);
+                }
+            }
+        }
+        true
+    }
+
+    /// Render a marker stamp at buffer position (dx, dy) with the clip
+    /// rectangle of its graphics context, as `draw_markers` does for one
+    /// point (no clip path).
+    pub fn stamp_marker(&mut self, stamp: &MarkerStamp, dx: i32, dy: i32, cliprect: Option<[f64; 4]>) {
+        if !stamp.clipping_rect.hit_test(dx as f64, dy as f64) {
+            return;
+        }
+        let (w, h) = (self.width, self.height);
+        let mut rb = RendererBase::new(&mut self.pixf);
+        Self::set_clipbox_rb(&mut rb, cliprect.unwrap_or([0.0; 4]), w, h);
+        stamp.render(dx, dy, &mut rb);
+    }
+
+    /// The buffer rectangle a graphics context's clip rectangle clips
+    /// rasterized scanlines to (x0, y0, x1, y1; exclusive), as
+    /// `set_clipbox_ras` computes it.
+    pub fn clip_buffer_rect(&self, cliprect: Option<[f64; 4]>) -> (i32, i32, i32, i32) {
+        match cliprect {
+            Some([x1, y1, x2, y2]) if x1 != 0.0 || y1 != 0.0 || x2 != 0.0 || y2 != 0.0 => {
+                let h = self.height as f64;
+                let xa = ((x1 + 0.5).floor() as i32).max(0);
+                let xb = ((x2 + 0.5).floor() as i32).min(self.width as i32);
+                let ya = ((h - y2 + 0.5).floor() as i32).max(0);
+                let yb = ((h - y1 + 0.5).floor() as i32).min(self.height as i32);
+                (xa.min(xb), ya.min(yb), xa.max(xb), ya.max(yb))
+            }
+            _ => (0, 0, self.width as i32, self.height as i32),
+        }
+    }
+}
+
+impl CoverStamp {
+    /// The longest contiguous range of buffer rows (vertical stamp) or
+    /// columns (horizontal stamp) over which the cover pattern is
+    /// constant, if it is at least 8 long: the stamp's interior, away
+    /// from the segment ends.  Returns the range and the pattern
+    /// (offset, cover) there.
+    pub fn interior_range(&self, vertical: bool) -> Option<((i32, i32), Vec<(i32, u8)>)> {
+        if vertical {
+            // Row groups in order, each with its pattern.
+            let mut best: Option<((i32, i32), Vec<(i32, u8)>)> = None;
+            for row in &self.rows {
+                let (y0, y1) = (row.y, row.y + row.repeat as i32 + 1);
+                let mut p = Vec::new();
+                for (x, covers) in &row.spans {
+                    for (i, &cv) in covers.iter().enumerate() {
+                        if cv != 0 {
+                            p.push((x + i as i32, cv));
+                        }
+                    }
+                }
+                match &mut best {
+                    Some((range, pat)) if *pat == p && range.1 == y0 => range.1 = y1,
+                    _ => {
+                        if best.as_ref().map(|(r, _)| r.1 - r.0).unwrap_or(0) < y1 - y0 {
+                            best = Some(((y0, y1), p));
+                        }
+                    }
+                }
+            }
+            // The merge above only extends the current best; a later
+            // equal-pattern group separated by a different one is a
+            // separate candidate, which is fine (we take the longest).
+            best.filter(|(r, _)| r.1 - r.0 >= 8)
+        } else {
+            let (x0, x1) = (self.bounds.0, self.bounds.2 + 1);
+            if x1 - x0 < 8 {
+                return None;
+            }
+            let pattern_at = |x: i32| -> Vec<(i32, u8)> {
+                let mut p = Vec::new();
+                for row in &self.rows {
+                    for (sx, covers) in &row.spans {
+                        if x >= *sx && x < sx + covers.len() as i32 {
+                            let cv = covers[(x - sx) as usize];
+                            if cv != 0 {
+                                for rep in 0..=row.repeat as i32 {
+                                    p.push((row.y + rep, cv));
+                                }
+                            }
+                        }
+                    }
+                }
+                p
+            };
+            let mut best: Option<((i32, i32), Vec<(i32, u8)>)> = None;
+            let mut start = x0;
+            let mut pat = pattern_at(x0);
+            for x in x0 + 1..=x1 {
+                let p = if x < x1 { pattern_at(x) } else { Vec::new() };
+                if p != pat {
+                    if best.as_ref().map(|(r, _)| r.1 - r.0).unwrap_or(0) < x - start {
+                        best = Some(((start, x), pat.clone()));
+                    }
+                    start = x;
+                    pat = p;
+                }
+            }
+            best.filter(|(r, _)| r.1 - r.0 >= 8)
+        }
+    }
+}
+
+impl RendererAgg {
+    /// The Agg-buffer coordinates `draw_path`'s pipeline gives a point
+    /// given in the path's (non-affine-transformed) coordinates with
+    /// affine transform *trans*: the same arithmetic as the pipeline.
+    pub fn agg_point(&self, trans: &TransAffine, point: [f64; 2]) -> (f64, f64) {
+        let t = Self::path_trans(trans, self.height);
+        let (mut x, mut y) = (point[0], point[1]);
+        t.transform(&mut x, &mut y);
+        (x, y)
+    }
+
+    /// The buffer position `draw_markers` stamps a marker at, for a point
+    /// given as in `agg_point`.
+    pub fn marker_position(&self, trans: &TransAffine, point: [f64; 2]) -> (i32, i32) {
+        let t = Self::marker_points_trans(trans, self.height);
+        let (mut x, mut y) = (point[0], point[1]);
+        t.transform(&mut x, &mut y);
+        (x.floor() as i32, y.floor() as i32)
+    }
+}
+
+impl RendererAgg {
+    /// Blend a glyph bitmap's non-zero cover runs at buffer position
+    /// (left, top_row); the caller has checked it lies inside the canvas
+    /// and the graphics context has no clip rectangle (the fast path of
+    /// `draw_text_image`).
+    pub fn blend_glyph_spans(
+        &mut self,
+        gc: &Gc,
+        buffer: &[u8],
+        img_w: usize,
+        spans: &[(i32, i32, i32)],
+        left: i32,
+        top_row: i32,
+    ) {
+        let c = gc.color.to_rgba8();
+        if c.is_transparent() {
+            return;
+        }
+        for &(row, x0, x1) in spans {
+            let start = row as usize * img_w + x0 as usize;
+            self.pixf.blend_solid_hspan(
+                left + x0,
+                top_row + row,
+                (x1 - x0) as u32,
+                &c,
+                &buffer[start..start + (x1 - x0) as usize],
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp(color: Rgba8, covers: &[u8]) -> CoverStamp {
+        CoverStamp {
+            color,
+            rows: vec![
+                StampRow { y: 2, repeat: 0, spans: vec![(10, covers.to_vec())] },
+                StampRow { y: 3, repeat: 20, spans: vec![(10, covers.to_vec())] },
+                StampRow { y: 24, repeat: 0, spans: vec![(10, vec![7, 200, 7])] },
+            ],
+            bounds: (10, 2, 12, 24),
+        }
+    }
+
+    #[test]
+    fn batch_vertical_matches_sequential_stamps() {
+        let stamps = [
+            stamp(Rgba8::new(176, 176, 176, 255), &[14, 255, 14]),
+            stamp(Rgba8::new(200, 30, 30, 128), &[90, 160, 90]),
+            stamp(Rgba8::new(20, 20, 200, 90), &[255, 40, 255]),
+        ];
+        let offsets = [0, 1, 1, 2, 0, 3, 1, 0, 2, 2, 1, 0];
+        let clip = (0, 0, 40, 30);
+        for initial in [Rgba8::new(255, 255, 255, 255), Rgba8::new(10, 200, 90, 0), Rgba8::new(10, 200, 90, 77)] {
+            let mut seq = RendererAgg::new(40, 30, 100.0);
+            let mut batch = RendererAgg::new(40, 30, 100.0);
+            for r in [&mut seq, &mut batch] {
+                for px in r.pixf.buf.chunks_exact_mut(4) {
+                    px.copy_from_slice(&[initial.r, initial.g, initial.b, initial.a]);
+                }
+                // a data line crossing the interior
+                for x in 0..40usize {
+                    let o = (13 * 40 + x) * 4;
+                    r.pixf.buf[o..o + 4].copy_from_slice(&[31, 119, 180, 255]);
+                }
+            }
+            let list: Vec<(&CoverStamp, i32)> = offsets
+                .iter()
+                .enumerate()
+                .map(|(i, &off)| (&stamps[i % stamps.len()], off))
+                .collect();
+            for &(s, off) in &list {
+                seq.apply_cover_stamp(s, off, 0, clip, Some((3, 24)), None);
+            }
+            assert!(batch.batch_vertical_stamps(&list, clip, (3, 24)));
+            assert_eq!(seq.pixf.buf, batch.pixf.buf);
+        }
     }
 }

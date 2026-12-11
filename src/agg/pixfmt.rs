@@ -118,7 +118,7 @@ fn quotient(n: u32, m: u64) -> u8 {
 /// matplotlib's `fixed_blender_rgba_plain::blend_pix` (without cover):
 /// identical results to `blend_pix_plain_div`.
 #[inline(always)]
-fn blend_pix_plain(p: &mut [u8], cr: u8, cg: u8, cb: u8, alpha: u8, rc: &mut Recip) {
+pub(crate) fn blend_pix_plain(p: &mut [u8], cr: u8, cg: u8, cb: u8, alpha: u8, rc: &mut Recip) {
     if alpha == 0 {
         return;
     }
@@ -254,27 +254,56 @@ const LUT_MIN_PIXELS: usize = 64;
 /// arithmetic, tabulated), one slot per alpha.
 #[derive(Clone, Default)]
 struct BlendLuts {
-    slots: Vec<Option<(u32, Box<[[u8; 256]; 3]>)>>,
+    slots: Vec<Option<(u32, Option<Box<[[u8; 256]; 3]>>, u32)>>,
 }
 
 impl BlendLuts {
+    fn build(c: &Rgba8, alpha: u8) -> Box<[[u8; 256]; 3]> {
+        let (nr, ng, nb, k, m) = opaque_blend_constants(c, alpha);
+        let mut t = Box::new([[0u8; 256]; 3]);
+        for x in 0..256u32 {
+            t[0][x as usize] = quotient(nr + x * k, m);
+            t[1][x as usize] = quotient(ng + x * k, m);
+            t[2][x as usize] = quotient(nb + x * k, m);
+        }
+        t
+    }
+
     fn get(&mut self, c: &Rgba8, alpha: u8) -> &[[u8; 256]; 3] {
         if self.slots.is_empty() {
-            self.slots.resize(256, None);
+            self.slots.resize_with(256, || None);
         }
         let key = u32::from_le_bytes([c.r, c.g, c.b, 0]);
         let slot = &mut self.slots[alpha as usize];
-        if !matches!(slot, Some((k, _)) if *k == key) {
-            let (nr, ng, nb, k, m) = opaque_blend_constants(c, alpha);
-            let mut t = Box::new([[0u8; 256]; 3]);
-            for x in 0..256u32 {
-                t[0][x as usize] = quotient(nr + x * k, m);
-                t[1][x as usize] = quotient(ng + x * k, m);
-                t[2][x as usize] = quotient(nb + x * k, m);
-            }
-            *slot = Some((key, t));
+        if !matches!(slot, Some((k, Some(_), _)) if *k == key) {
+            *slot = Some((key, Some(Self::build(c, alpha)), u32::MAX));
         }
-        &slot.as_ref().unwrap().1
+        slot.as_ref().unwrap().1.as_ref().unwrap()
+    }
+
+    /// The table for (colour, alpha) once that pair has been seen often
+    /// enough to be worth tabulating (text glyph covers repeat thousands
+    /// of times; a one-off span colour does not).  None until then.
+    fn get_counted(&mut self, c: &Rgba8, alpha: u8) -> Option<&[[u8; 256]; 3]> {
+        const BUILD_AFTER: u32 = 128;
+        if self.slots.is_empty() {
+            self.slots.resize_with(256, || None);
+        }
+        let key = u32::from_le_bytes([c.r, c.g, c.b, 0]);
+        let slot = &mut self.slots[alpha as usize];
+        let matches = matches!(slot, Some((k, _, _)) if *k == key);
+        if !matches {
+            *slot = Some((key, None, 1));
+            return None;
+        }
+        let (_, table, count) = slot.as_mut().unwrap();
+        if table.is_none() {
+            *count += 1;
+            if *count >= BUILD_AFTER {
+                *table = Some(Self::build(c, alpha));
+            }
+        }
+        table.as_deref()
     }
 }
 
@@ -354,14 +383,29 @@ macro_rules! impl_rgba32_pixfmt {
             return;
         }
         let o = self.offset(x, y);
-        let row = &mut self.buf[o..o + len as usize * 4];
+        let (buf, luts) = (&mut self.buf[..], &mut self.luts);
+        let row = &mut buf[o..o + len as usize * 4];
         let opaque = c.is_opaque();
         let mut rc = Recip::new();
         for (p, &cv) in row.chunks_exact_mut(4).zip(covers.iter()) {
             if opaque && cv == 255 {
                 set_pix(p, c);
-            } else {
-                blend_pix_cover(p, c, cv, &mut rc);
+            } else if cv != 0 {
+                let alpha = mult_cover(c.a, cv);
+                if alpha != 0 {
+                    if p[3] == 255 {
+                        match luts.get_counted(c, alpha) {
+                            Some(t) => {
+                                p[0] = t[0][p[0] as usize];
+                                p[1] = t[1][p[1] as usize];
+                                p[2] = t[2][p[2] as usize];
+                            }
+                            None => blend_pix_plain(p, c.r, c.g, c.b, alpha, &mut rc),
+                        }
+                    } else {
+                        blend_pix_plain(p, c.r, c.g, c.b, alpha, &mut rc);
+                    }
+                }
             }
         }
     }
