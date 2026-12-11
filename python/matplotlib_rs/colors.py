@@ -50,6 +50,7 @@ import io
 import itertools
 from numbers import Real
 import re
+import sys
 
 
 import matplotlib_rs as mpl
@@ -371,7 +372,8 @@ def _to_rgba_no_colorcycle(c, alpha=None):
     if alpha is not None and not 0 <= alpha <= 1:
         raise ValueError("'alpha' must be between 0 and 1, inclusive")
     orig_c = c
-    if c is np.ma.masked:
+    ma = sys.modules.get("numpy.ma")
+    if ma is not None and c is ma.masked:
         return (0., 0., 0., 0.)
     if isinstance(c, str):
         if c.lower() == "none":

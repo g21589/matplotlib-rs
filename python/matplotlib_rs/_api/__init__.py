@@ -13,6 +13,7 @@ This documentation is only relevant for Matplotlib developers, not for users.
 
 import difflib
 import functools
+import importlib
 import itertools
 import pathlib
 import re
@@ -493,3 +494,173 @@ def warn_external(message, category=None):
         # preemptively break reference cycle between locals and the frame
         del frame
     warnings.warn(message, category, **kwargs)
+
+
+# -- Lazy subsystem loading -------------------------------------------------
+# Helpers to defer importing heavy, rarely used submodules (widgets, tri,
+# contour, ...) until first use, so that ``import matplotlib.pyplot`` and
+# basic plotting do not pay for them.  Internal use only.
+
+class _LazyCallable:
+    """Callable proxy for ``module.attr`` that imports on first call.
+
+    Used for default argument values (e.g. ``mlab.detrend_none``) that are
+    evaluated at function definition time.  Instances are cached per
+    (module, attribute) so identity is stable across definition sites.
+    """
+
+    __slots__ = ("_module_name", "_attr_name", "_target")
+
+    def __init__(self, module_name, attr_name):
+        self._module_name = module_name
+        self._attr_name = attr_name
+        self._target = None
+
+    def _resolve(self):
+        if self._target is None:
+            module = importlib.import_module(self._module_name)
+            self._target = getattr(module, self._attr_name)
+        return self._target
+
+    def __call__(self, *args, **kwargs):
+        return self._resolve()(*args, **kwargs)
+
+    @property
+    def __wrapped__(self):
+        return self._resolve()
+
+    def __repr__(self):
+        if self._target is not None:
+            return repr(self._target)
+        return (f"<function {self._attr_name} "
+                f"(lazy, from {self._module_name})>")
+
+
+_lazy_callables = {}
+
+
+def lazy_callable(module_name, attr_name):
+    """Return a cached `_LazyCallable` for ``module_name.attr_name``."""
+    key = (module_name, attr_name)
+    try:
+        return _lazy_callables[key]
+    except KeyError:
+        return _lazy_callables.setdefault(
+            key, _LazyCallable(module_name, attr_name))
+
+
+class _LazyModule:
+    """Proxy for a submodule that is imported on first attribute access.
+
+    ``callable_attrs`` names are returned as `_LazyCallable` proxies without
+    importing, for use as default argument values evaluated at definition
+    time; every other attribute access imports the real module (once) and
+    delegates, so e.g. ``isinstance`` checks against classes obtained this
+    way behave exactly as with a direct import.
+    """
+
+    __slots__ = ("_module_name", "_callable_attrs", "_module")
+
+    def __init__(self, module_name, callable_attrs=()):
+        object.__setattr__(self, "_module_name", module_name)
+        object.__setattr__(self, "_callable_attrs", frozenset(callable_attrs))
+        object.__setattr__(self, "_module", None)
+
+    def _resolve(self):
+        module = self._module
+        if module is None:
+            module = importlib.import_module(self._module_name)
+            object.__setattr__(self, "_module", module)
+        return module
+
+    def __getattr__(self, name):
+        if name in self._callable_attrs:
+            return lazy_callable(self._module_name, name)
+        return getattr(self._resolve(), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._resolve(), name, value)
+
+    def __repr__(self):
+        if self._module is not None:
+            return repr(self._module)
+        return f"<lazy module {self._module_name!r} (not yet imported)>"
+
+
+def lazy_module(module_name, callable_attrs=()):
+    """Return a `_LazyModule` proxy for *module_name*."""
+    return _LazyModule(module_name, callable_attrs)
+
+
+class lazy_method:
+    """Descriptor deferring a method implemented in another submodule.
+
+    The real function ``module_name.attr_name`` is imported on first *call*
+    (not on attribute access, so e.g. pyplot's docstring-copying decorators
+    do not trigger the import), wrapped with *wrap* (which receives the
+    function and returns the method to install on the owner class), and
+    installed on the owner class, replacing this descriptor.  Before the
+    first call, the attribute is a plain wrapper function with no docstring
+    or signature; docstring targets registered via `register_doc_target`
+    (pyplot wrappers) are filled in when the method materializes.
+    """
+
+    def __init__(self, module_name, attr_name, wrap=None):
+        self._module_name = module_name
+        self._attr_name = attr_name
+        self._wrap = wrap
+        self._owner = None
+        self._name = None
+        self._materialized = None
+        self._doc_targets = []  # (function, note_adder or None)
+
+    def __set_name__(self, owner, name):
+        self._owner = owner
+        self._name = name
+
+    def register_doc_target(self, func, note_adder=None):
+        if self._materialized is not None:
+            self._fill_doc(func, note_adder)
+        else:
+            self._doc_targets.append((func, note_adder))
+
+    def _fill_doc(self, func, note_adder):
+        func.__doc__ = self._materialized.__doc__
+        if note_adder is not None:
+            note_adder(func, self._materialized)
+
+    def materialize(self):
+        if self._materialized is None:
+            module = importlib.import_module(self._module_name)
+            func = getattr(module, self._attr_name)
+            if self._wrap is not None:
+                func = self._wrap(func)
+            self._materialized = func
+            if self._owner is not None and self._name is not None:
+                setattr(self._owner, self._name, func)
+            for target, note_adder in self._doc_targets:
+                self._fill_doc(target, note_adder)
+            self._doc_targets = []
+        return self._materialized
+
+    def __get__(self, obj, objtype=None):
+        descriptor = self
+
+        def wrapper(*args, **kwargs):
+            func = descriptor.materialize()
+            if obj is not None:
+                return func(obj, *args, **kwargs)
+            return func(*args, **kwargs)
+
+        wrapper.__name__ = self._name or self._attr_name
+        wrapper.__qualname__ = (
+            f"{self._owner.__name__}.{wrapper.__name__}"
+            if self._owner is not None else wrapper.__name__)
+        wrapper.__module__ = (
+            self._owner.__module__ if self._owner is not None
+            else __name__)
+        wrapper._is_lazy_method = True
+        wrapper._lazy_descriptor = descriptor
+        if obj is not None:
+            wrapper.__self__ = obj
+        return wrapper

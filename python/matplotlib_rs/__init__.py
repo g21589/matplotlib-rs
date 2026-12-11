@@ -229,11 +229,40 @@ def _get_version():
 
 
 
+def _lazy_submodule(name):
+    return property(
+        lambda self: importlib.import_module(f"matplotlib_rs.{name}"))
+
+
 @_api.caching_module_getattr
 class __getattr__:
     __version__ = property(lambda self: _get_version())
     __version_info__ = property(
         lambda self: _parse_to_version_info(self.__version__))
+    # Submodules that are no longer imported as a side effect of importing
+    # pyplot/axes; attribute access (e.g. ``matplotlib.mlab``) imports them
+    # on demand, as with a direct submodule import.
+    category = _lazy_submodule("category")
+    colorbar = _lazy_submodule("colorbar")
+    contour = _lazy_submodule("contour")
+    dates = _lazy_submodule("dates")
+    inset = _lazy_submodule("inset")
+    mlab = _lazy_submodule("mlab")
+    quiver = _lazy_submodule("quiver")
+    stackplot = _lazy_submodule("stackplot")
+    streamplot = _lazy_submodule("streamplot")
+    table = _lazy_submodule("table")
+    tri = _lazy_submodule("tri")
+    widgets = _lazy_submodule("widgets")
+
+
+_LAZY_SUBMODULES = (
+    "category", "colorbar", "contour", "dates", "inset", "mlab", "quiver",
+    "stackplot", "streamplot", "table", "tri", "widgets")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_SUBMODULES))
 
 
 def _check_versions():
@@ -1559,6 +1588,13 @@ def _preprocess_data(func=None, *, replace_names=None, label_namer=None):
 
     inner.__doc__ = _add_data_doc(inner.__doc__, replace_names)
     inner.__signature__ = new_sig
+    # If the docstring still has placeholders from a lazily imported
+    # submodule, re-apply the data-doc augmentation once they are filled.
+    from matplotlib_rs import _docstring
+    _docstring.interpd.add_doc_target(
+        func,
+        lambda filled: setattr(
+            inner, "__doc__", _add_data_doc(filled, replace_names)))
     return inner
 
 
@@ -1589,10 +1625,14 @@ def _dot_uses_fma():
     import numpy as np
     """Whether numpy's 3x3 ``np.dot`` uses fused multiply-adds (the Rust
     transforms then compose matrices the same way)."""
-    rng = np.random.default_rng(0)
-    for _ in range(200):
-        a = rng.standard_normal((3, 3))
-        b = rng.standard_normal((3, 3))
+    # Deterministic pseudo-random values (instead of np.random, whose
+    # import this avoids): sin of large arguments gives well-spread
+    # doubles in (-1, 1), so FMA vs non-FMA rounding differs within a few
+    # trials whenever FMA is used.
+    vals = np.sin(np.arange(1, 200 * 18 + 1, dtype=float) * 12.9898) * 2.0
+    for k in range(200):
+        a = vals[k * 18:k * 18 + 9].reshape(3, 3)
+        b = vals[k * 18 + 9:k * 18 + 18].reshape(3, 3)
         r = np.dot(b, a)
         for i in range(3):
             for j in range(3):
