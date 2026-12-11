@@ -11,7 +11,9 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 
 /// The threads of the parallel loops: the available parallelism (at most
-/// 8), or `MPLRS_THREADS` (1: one thread).
+/// 8), capped by the cgroup CPU quota when there is one (spawning more
+/// threads than the quota only burns it on oversubscription), or
+/// `MPLRS_THREADS` (1: one thread).
 pub fn threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *THREADS.get_or_init(|| {
@@ -19,8 +21,39 @@ pub fn threads() -> usize {
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&t| t >= 1)
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |t| t.get()).min(8))
+            .unwrap_or_else(|| {
+                let visible = std::thread::available_parallelism().map_or(1, |t| t.get()).min(8);
+                match cpu_quota() {
+                    Some(quota) => visible.min((quota.ceil() as usize).max(1)),
+                    None => visible,
+                }
+            })
     })
+}
+
+/// The cgroup CPU quota in CPUs (cgroup v2 `cpu.max`, else v1
+/// `cpu.cfs_quota_us` / `cpu.cfs_period_us`), if one is set and readable.
+fn cpu_quota() -> Option<f64> {
+    if let Ok(text) = std::fs::read_to_string("/sys/fs/cgroup/cpu.max") {
+        let mut parts = text.split_whitespace();
+        if let (Some(quota), Some(period)) = (parts.next(), parts.next()) {
+            if quota != "max" {
+                if let (Ok(q), Ok(p)) = (quota.parse::<f64>(), period.parse::<f64>()) {
+                    if q > 0.0 && p > 0.0 {
+                        return Some(q / p);
+                    }
+                }
+            }
+            return None;
+        }
+    }
+    let quota: f64 = std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").ok()?.trim().parse().ok()?;
+    let period: f64 = std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_period_us").ok()?.trim().parse().ok()?;
+    if quota > 0.0 && period > 0.0 {
+        Some(quota / period)
+    } else {
+        None
+    }
 }
 
 /// The closure of the region being run (valid until `run` returns: it

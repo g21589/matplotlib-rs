@@ -422,6 +422,7 @@ impl PyRendererAgg {
         y: Option<i32>,
     ) -> PyResult<()> {
         let Some(r) = self.agg()? else { return Ok(()) };
+        r.invalidate_uniform();
         let (w, h) = (r.width as i32, r.height as i32);
         let rr = region.rect;
         match (x1, y1, x2, y2, x, y) {

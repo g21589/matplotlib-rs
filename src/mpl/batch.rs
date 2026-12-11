@@ -304,6 +304,42 @@ pub fn draw_run(
     if renderer.foreign.is_some() || renderer.disabled || run_len(items) < MIN_RUN {
         return draw_items(items, renderer, tc, clip, xbound, subslice_ok);
     }
+    // Consecutive layers of one batch may take the column-span path;
+    // everything else is planned together as before, in the same order.
+    let mut i = 0;
+    while i < items.len() {
+        if let Child::Batch(b) = &items[i].0 {
+            let mut j = i + 1;
+            while j < items.len() {
+                match &items[j].0 {
+                    Child::Batch(b2) if std::sync::Arc::ptr_eq(b, b2) => j += 1,
+                    _ => break,
+                }
+            }
+            if try_draw_batch_spans(&items[i..j], renderer, tc, clip, subslice_ok) {
+                i = j;
+                continue;
+            }
+        }
+        let mut j = i + 1;
+        while j < items.len() && !matches!(items[j].0, Child::Batch(_)) {
+            j += 1;
+        }
+        draw_run_planned(&items[i..j], renderer, tc, clip, xbound, subslice_ok);
+        i = j;
+    }
+}
+
+/// `draw_run` by planning the artists and handing them to
+/// `RendererAgg::draw_artists`.
+fn draw_run_planned(
+    items: &[RunItem],
+    renderer: &mut Renderer,
+    tc: &TransCtx,
+    clip: &ClipCtx,
+    xbound: Option<(f64, f64)>,
+    subslice_ok: bool,
+) {
     let mut start = 0;
     while start < items.len() {
         // as many items as have a plan, then the one that has none
@@ -620,4 +656,403 @@ impl ArtistOps for Run<'_> {
             }
         }
     }
+}
+
+
+/// A fast non-cryptographic hasher for the stamp cache keys (small integer
+/// slices hashed hundreds of thousands of times per draw; the default
+/// SipHash dominated emission).  Keys are compared in full, so collisions
+/// only cost time.
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_i32(&mut self, n: i32) {
+        self.0 = (self.0.rotate_left(5) ^ n as u32 as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_i64(&mut self, n: i64) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastBuildHasher = std::hash::BuildHasherDefault<FastHasher>;
+
+/// Draw the layers *items* of one batch by column-span accumulation
+/// (`RendererAgg::apply_column_spans`), if they qualify; false (drawing
+/// nothing) when they do not, leaving the caller to draw them the usual
+/// way.  This is the mass-boxplot path: the artists are tiny snapped
+/// rectilinear segments and rectangles, tens of them overlapping in each
+/// pixel column, so each distinct snapped geometry is recorded once as
+/// column spans and every column's blend sequence is simulated once per
+/// interval of constant sequence instead of blending every artist.
+///
+/// Qualification, per slot: an affine axis-aligned (or axis-swapped)
+/// transform, antialiased solid-or-dashed strokes that snap (the snapper
+/// quantizes the geometry to whole pixels, so a stamp recorded at a
+/// canonical offset replays exactly at any whole-pixel offset), at most 32
+/// points per artist, no curve codes, and markers of any kind.  Artists
+/// crossing the clip rectangle are recorded individually (exact, including
+/// the clipper); artists wholly outside it are culled.  Anything else --
+/// non-finite or diagonal geometry under `SnapMode::Auto`, a ragged line
+/// path -- abandons the fast path before anything is drawn.
+fn try_draw_batch_spans(
+    items: &[RunItem],
+    renderer: &mut Renderer,
+    tc: &TransCtx,
+    clip: &ClipCtx,
+    subslice_ok: bool,
+) -> bool {
+    use crate::agg::basics::mpl_round_to_int;
+    use crate::backend::path_converters::SnapMode;
+    use crate::backend::renderer_agg::ColumnSpan;
+    use std::collections::HashMap;
+
+    let Child::Batch(batch) = &items[0].0 else { return false };
+    let Some(batch) = try_lock(batch) else { return false };
+    if batch.exploded || batch.n == 0 || renderer.agg.width == 0 || renderer.agg.height == 0 {
+        return false;
+    }
+    let _ = subslice_ok; // (slot plans do not subslice: see layer_plans)
+    let mut stamps = Stamps::default();
+    let mut layers: Vec<Vec<SlotPlan>> = Vec::with_capacity(items.len());
+    let mut total_artists = 0usize;
+    for item in items {
+        let Some(slots) = stamps.layer_plans(&batch, item.1, renderer, tc, clip) else { return false };
+        total_artists += batch.n * slots.len();
+        layers.push(slots);
+    }
+    if total_artists < MIN_RUN {
+        return false;
+    }
+    // Per-slot emission state, prepared once.
+    /// An axis-aligned affine map to Agg coordinates: x = a * u + b,
+    /// y = c * v + d, where (u, v) is the point or its swap.  This is
+    /// `TransAffine::transform` with the zero terms dropped (exact for
+    /// finite points; non-finite points abandon the fast path either way).
+    #[derive(Clone, Copy)]
+    struct AxisMap {
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        swap: bool,
+    }
+    impl AxisMap {
+        fn of(t: &TransAffine) -> Option<AxisMap> {
+            if t.shx == 0.0 && t.shy == 0.0 {
+                Some(AxisMap { a: t.sx, b: t.tx, c: t.sy, d: t.ty, swap: false })
+            } else if t.sx == 0.0 && t.sy == 0.0 {
+                Some(AxisMap { a: t.shx, b: t.tx, c: t.shy, d: t.ty, swap: true })
+            } else {
+                None
+            }
+        }
+        #[inline]
+        fn apply(&self, pt: [f64; 2]) -> (f64, f64) {
+            let (u, v) = if self.swap { (pt[1], pt[0]) } else { (pt[0], pt[1]) };
+            (u * self.a + self.b, v * self.c + self.d)
+        }
+    }
+    struct PathEmit {
+        map: AxisMap,
+        snap_value: f64,
+        margin: f64,
+        clip: (i32, i32, i32, i32),
+    }
+    struct MarkersEmit {
+        map: AxisMap,
+        clip: (i32, i32, i32, i32),
+        template: Vec<ColumnSpan>,
+    }
+    struct SlotEmit {
+        path: Option<PathEmit>,
+        markers: Option<MarkersEmit>,
+    }
+    let dpi = renderer.agg.dpi;
+    let mut emits: Vec<Vec<SlotEmit>> = Vec::with_capacity(layers.len());
+    for slots in &layers {
+        let mut layer = Vec::with_capacity(slots.len());
+        for plan in slots {
+            let slot = &batch.slots[plan.slot];
+            let path = match &plan.path {
+                Some(p) => {
+                    let m = match &slot.kind {
+                        SlotKind::Lines { m, .. } | SlotKind::Patches { m, .. } => *m,
+                        SlotKind::Ragged { .. } => return false,
+                    };
+                    if m == 0 || m > 32 || !p.gc.isaa || p.gc.snap_mode == SnapMode::False {
+                        return false;
+                    }
+                    if let SlotKind::Patches { codes, .. } = &slot.kind {
+                        if !codes.iter().all(|&c| matches!(c, 1 | 2 | 79)) {
+                            return false;
+                        }
+                    }
+                    // The snapper's arithmetic (path_pipeline): the stroke
+                    // width in pixels decides the half-pixel offset.
+                    let snapping_lw = if p.gc.color.a == 0.0 { 0.0 } else { p.gc.linewidth * dpi / 72.0 };
+                    let snap_value = if mpl_round_to_int(snapping_lw) % 2 != 0 { 0.5 } else { 0.0 };
+                    let Some(map) = AxisMap::of(&renderer.agg.agg_trans(&p.trans)) else { return false };
+                    Some(PathEmit {
+                        map,
+                        snap_value,
+                        margin: p.gc.linewidth * dpi / 72.0 + 2.0,
+                        clip: renderer.agg.clip_buffer_rect(p.gc.cliprect),
+                    })
+                }
+                None => None,
+            };
+            let markers = match &plan.markers {
+                Some(mk) => {
+                    let Some(map) = AxisMap::of(&renderer.agg.marker_trans(&mk.trans)) else { return false };
+                    Some(MarkersEmit {
+                        map,
+                        clip: renderer.agg.marker_clip_rect(mk.cliprect),
+                        template: renderer.agg.marker_template_spans(&stamps.stamps[mk.stamp]),
+                    })
+                }
+                None => None,
+            };
+            layer.push(SlotEmit { path, markers });
+        }
+        emits.push(layer);
+    }
+
+    let width = renderer.agg.width as i32;
+    let height = renderer.agg.height as i32;
+    let threads = crate::backend::renderer_agg::collection_threads();
+
+    // Emission is parallel over chunks of boxes within each layer (layers
+    // in order, chunks merged in order, so spans stay in draw order).
+    // Each thread keeps its own stamp caches.
+    #[derive(Default)]
+    struct SlotCache {
+        map: HashMap<Box<[i32]>, u32, FastBuildHasher>,
+        /// packed keys for the common shapes: a segment (dx, dy) and a
+        /// rectangle (w, h), which most boxplot artists are
+        packed: HashMap<i64, u32, FastBuildHasher>,
+        templates: Vec<Vec<ColumnSpan>>,
+    }
+    let push_span = |out: &mut Vec<ColumnSpan>, s: ColumnSpan, clip: (i32, i32, i32, i32)| {
+        if s.col >= clip.0 && s.col < clip.2 && s.col >= 0 && s.col < width {
+            let y0 = s.y0.max(clip.1);
+            let y1 = s.y1.min(clip.3);
+            if y1 > y0 {
+                out.push(ColumnSpan { y0, y1, ..s });
+            }
+        }
+    };
+    let agg = &renderer.agg;
+    let batch_ref = &*batch;
+    let mut columns: Vec<ColumnSpan> = Vec::with_capacity(total_artists * 4);
+    for (slots, layer) in layers.iter().zip(&emits) {
+        let nchunks = if total_artists < 8192 { 1 } else { (threads * 4).min(batch.n.max(1)) };
+        let chunk_len = batch.n.div_ceil(nchunks.max(1));
+        let results: Vec<std::sync::Mutex<Option<Vec<ColumnSpan>>>> =
+            (0..nchunks).map(|_| std::sync::Mutex::new(None)).collect();
+        let aborted = std::sync::atomic::AtomicBool::new(false);
+        let next_chunk = std::sync::atomic::AtomicUsize::new(0);
+        let work = |_: usize| {
+            let mut caches: Vec<SlotCache> = (0..batch_ref.slots.len()).map(|_| SlotCache::default()).collect();
+            loop {
+                if aborted.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let chunk = next_chunk.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if chunk >= nchunks {
+                    return;
+                }
+                let (lo, hi) = (chunk * chunk_len, ((chunk + 1) * chunk_len).min(batch_ref.n));
+                let mut out: Vec<ColumnSpan> = Vec::with_capacity((hi - lo) * slots.len() * 4);
+                'boxes: for i in lo..hi {
+                    for (plan, emit) in slots.iter().zip(layer) {
+                        let slot = &batch_ref.slots[plan.slot];
+                        let pts = slot.points(i);
+                        if let (Some(p), Some(pe)) = (&plan.path, &emit.path) {
+                            if !pts.is_empty() {
+                                let codes = match &slot.kind {
+                                    SlotKind::Patches { codes, .. } => Some(&codes[..]),
+                                    _ => None,
+                                };
+                                let mut snapped = [[0.0f64; 2]; 32];
+                                let mut key = [0i32; 64];
+                                let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+                                let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+                                let mut prev: Option<(f64, f64)> = None;
+                                for (k, pt) in pts.iter().enumerate() {
+                                    let (x, y) = pe.map.apply(*pt);
+                                    if !(x.is_finite() && y.is_finite()) {
+                                        aborted.store(true, std::sync::atomic::Ordering::Relaxed);
+                                        break 'boxes;
+                                    }
+                                    if p.gc.snap_mode == SnapMode::Auto {
+                                        if let Some((px, py)) = prev {
+                                            if (px - x).abs() >= 1e-4 && (py - y).abs() >= 1e-4 {
+                                                // the snapper would not snap
+                                                aborted.store(true, std::sync::atomic::Ordering::Relaxed);
+                                                break 'boxes;
+                                            }
+                                        }
+                                    }
+                                    prev = Some((x, y));
+                                    let sx = (x + 0.5).floor() + pe.snap_value;
+                                    let sy = (y + 0.5).floor() + pe.snap_value;
+                                    snapped[k] = [sx, sy];
+                                    min_x = min_x.min(sx);
+                                    max_x = max_x.max(sx);
+                                    min_y = min_y.min(sy);
+                                    max_y = max_y.max(sy);
+                                }
+                                let (cx0, cy0, cx1, cy1) = pe.clip;
+                                let m = pe.margin;
+                                if max_x + m <= cx0 as f64
+                                    || min_x - m >= cx1 as f64
+                                    || max_y + m <= cy0 as f64
+                                    || min_y - m >= cy1 as f64
+                                {
+                                    // Wholly outside the clip rectangle: the
+                                    // rasterizer would clip every cell away.
+                                } else if min_x - m < cx0 as f64
+                                    || max_x + m > cx1 as f64
+                                    || min_y - m < cy0 as f64
+                                    || max_y + m > cy1 as f64
+                                {
+                                    // Crossing the clip rectangle: record
+                                    // this artist exactly as draw_artists
+                                    // would.
+                                    let op = ArtistOp {
+                                        path: Some(PathOp {
+                                            gc: &p.gc,
+                                            verts: pts,
+                                            codes,
+                                            should_simplify: false,
+                                            simplify_threshold: 0.0,
+                                            trans: &p.trans,
+                                            face: p.face,
+                                        }),
+                                        markers: None,
+                                    };
+                                    for s in agg.record_path_op_spans(&op) {
+                                        push_span(&mut out, s, (0, 0, width, height));
+                                    }
+                                } else {
+                                    let (ox, oy) = (snapped[0][0] - pe.snap_value, snapped[0][1] - pe.snap_value);
+                                    for k in 0..pts.len() {
+                                        key[2 * k] = (snapped[k][0] - snapped[0][0]) as i32;
+                                        key[2 * k + 1] = (snapped[k][1] - snapped[0][1]) as i32;
+                                    }
+                                    let key = &key[..2 * pts.len()];
+                                    // Packed key of a segment or of a
+                                    // rectangle (0,0),(w,0),(w,h),(0,h),
+                                    // (0,0),(0,0); None for other shapes.
+                                    let packed = if pts.len() == 2 {
+                                        Some(((key[2] as i64) << 32) | (key[3] as u32 as i64))
+                                    } else if pts.len() == 6
+                                        && key[3] == 0
+                                        && key[4] == key[2]
+                                        && key[6] == 0
+                                        && key[7] == key[5]
+                                        && key[8] == 0
+                                        && key[9] == 0
+                                        && key[10] == 0
+                                        && key[11] == 0
+                                    {
+                                        Some(((key[2] as i64) << 32) | (key[5] as u32 as i64))
+                                    } else {
+                                        None
+                                    };
+                                    let cache = &mut caches[plan.slot];
+                                    let cached = match packed {
+                                        Some(pk) => cache.packed.get(&pk).copied(),
+                                        None => cache.map.get(key).copied(),
+                                    };
+                                    let template = match cached {
+                                        Some(idx) => idx,
+                                        None => {
+                                            let verts: Vec<[f64; 2]> = (0..pts.len())
+                                                .map(|k| {
+                                                    [key[2 * k] as f64 + pe.snap_value, key[2 * k + 1] as f64 + pe.snap_value]
+                                                })
+                                                .collect();
+                                            let t = agg.record_snapped_spans(&p.gc, p.face, &verts, codes);
+                                            let idx = cache.templates.len() as u32;
+                                            cache.templates.push(t);
+                                            match packed {
+                                                Some(pk) => {
+                                                    cache.packed.insert(pk, idx);
+                                                }
+                                                None => {
+                                                    cache.map.insert(key.into(), idx);
+                                                }
+                                            }
+                                            idx
+                                        }
+                                    };
+                                    let (ox, oy) = (ox as i32, oy as i32);
+                                    for s in &cache.templates[template as usize] {
+                                        push_span(
+                                            &mut out,
+                                            ColumnSpan { col: s.col + ox, y0: s.y0 + oy, y1: s.y1 + oy, ..*s },
+                                            pe.clip,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        if let (Some(mk), Some(me)) = (&plan.markers, &emit.markers) {
+                            let stamp = &stamps.stamps[mk.stamp];
+                            for pt in pts {
+                                let (x, y) = me.map.apply(*pt);
+                                if !(x.is_finite() && y.is_finite()) {
+                                    aborted.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    break 'boxes;
+                                }
+                                let (dx, dy) = (x.floor() as i32, y.floor() as i32);
+                                if !agg.marker_hit(stamp, dx, dy) {
+                                    continue;
+                                }
+                                for s in &me.template {
+                                    push_span(
+                                        &mut out,
+                                        ColumnSpan { col: s.col + dx, y0: s.y0 + dy, y1: s.y1 + dy, ..*s },
+                                        me.clip,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                *results[chunk].lock().unwrap() = Some(out);
+            }
+        };
+        crate::pool::run(if nchunks == 1 { 1 } else { threads }, work);
+        if aborted.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        for r in results {
+            columns.append(&mut r.into_inner().unwrap().unwrap_or_default());
+        }
+    }
+    renderer.agg.apply_column_spans(&columns, threads);
+    true
 }
