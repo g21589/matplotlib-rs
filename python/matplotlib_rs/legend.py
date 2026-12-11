@@ -23,7 +23,6 @@ information.
 """
 
 import itertools
-import logging
 import numbers
 import time
 
@@ -1433,7 +1432,7 @@ def _parse_legend_args(axs, *args, handles=None, labels=None, **kwargs):
         *kwargs* with keywords handles and labels removed.
 
     """
-    log = logging.getLogger(__name__)
+    log = _api._get_logger(__name__)
 
     handlers = kwargs.get('handler_map')
 

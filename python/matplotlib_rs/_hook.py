@@ -1,10 +1,12 @@
 """Import hook making ``import matplotlib`` resolve to ``matplotlib_rs`` (and
 ``import mpl_toolkits`` to its vendored copy, ``matplotlib_rs.mpl_toolkits``)."""
 import importlib
-import importlib.util
 # Note: importlib.abc is deliberately not imported (it pulls in pathlib,
-# tempfile and shutil); the finder/loader below are duck-typed, which is
-# all the import system requires.
+# tempfile and shutil), and neither is importlib.util (it pulls in
+# threading); the finder/loader below are duck-typed, which is all the
+# import system requires, and target specs are found by delegating to
+# the other meta-path finders.
+from importlib.machinery import ModuleSpec
 import sys
 
 _PREFIX = "matplotlib"
@@ -24,6 +26,31 @@ class _AliasLoader:
         pass
 
 
+def _find_target_spec(tname, path=None):
+    """``importlib.util.find_spec(tname)`` via the other meta-path
+    finders, without importing importlib.util (or the target)."""
+    if path is None and "." in tname:
+        parent = sys.modules.get(tname.rpartition(".")[0])
+        if parent is None:
+            return None
+        path = getattr(parent, "__path__", None)
+        if path is None:
+            return None
+    for finder in sys.meta_path:
+        if finder in (_finder, _fallback_finder):
+            continue
+        find_spec = getattr(finder, "find_spec", None)
+        if find_spec is None:
+            continue
+        try:
+            spec = find_spec(tname, path)
+        except (ImportError, ValueError):
+            continue
+        if spec is not None:
+            return spec
+    return None
+
+
 class _Finder:
     def find_spec(self, fullname, path=None, target=None):
         for prefix, repl in _ALIASES:
@@ -32,15 +59,11 @@ class _Finder:
                 break
         else:
             return None
-        try:
-            tspec = importlib.util.find_spec(tname)
-        except (ImportError, ValueError):
-            tspec = None
+        tspec = _find_target_spec(tname, path)
         if tspec is None:
             return None
-        spec = importlib.util.spec_from_loader(fullname, _AliasLoader(tname),
-                                               is_package=tspec.submodule_search_locations is not None)
-        return spec
+        return ModuleSpec(fullname, _AliasLoader(tname),
+                          is_package=tspec.submodule_search_locations is not None)
 
 
 class _FallbackFinder(_Finder):
@@ -55,11 +78,11 @@ class _FallbackFinder(_Finder):
                 break
         else:
             return None
-        tspec = importlib.util.find_spec(tname)
+        tspec = _find_target_spec(tname, path)
         if tspec is None:
             return None
-        return importlib.util.spec_from_loader(
-            fullname, _AliasLoader(tname), is_package=tspec.submodule_search_locations is not None)
+        return ModuleSpec(fullname, _AliasLoader(tname),
+                          is_package=tspec.submodule_search_locations is not None)
 
 
 _FALLBACKS = (("cycler", "matplotlib_rs._vendor.cycler"),

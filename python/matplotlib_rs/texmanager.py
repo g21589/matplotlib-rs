@@ -23,7 +23,6 @@ NumPy arrays.
 
 import functools
 import hashlib
-import logging
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -32,8 +31,9 @@ import numpy as np
 
 import matplotlib_rs as mpl
 from matplotlib_rs import cbook, dviread
+from matplotlib_rs import _api
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 def _usepackage_if_not_loaded(package, *, option=None):

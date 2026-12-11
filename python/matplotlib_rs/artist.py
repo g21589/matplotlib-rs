@@ -4,7 +4,6 @@ import contextlib
 from functools import cache, reduce, wraps
 import inspect
 from inspect import Signature, Parameter
-import logging
 from numbers import Number, Real
 import operator
 import os
@@ -20,7 +19,7 @@ from .path import Path
 from .transforms import (BboxBase, Bbox, IdentityTransform, Transform, TransformedBbox,
                          TransformedPatchPath, TransformedPath)
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 def _prevent_rasterization(draw):
@@ -103,7 +102,7 @@ def _finalize_rasterization(draw):
 
 
 def _stale_axes_callback(self, val):
-    axes = self.axes
+    axes = self.__dict__.get("_axes")
     if axes:
         if val is True and axes._stale is True and not axes._animated:
             # Already stale: the setter would only re-mark the axes
@@ -184,9 +183,15 @@ def _sync_dirty():
             if (native is None and not isinstance(a, _RsOwned)
                     and isinstance(a.__dict__.get("_h"), _PLAIN_HANDLES)):
                 continue  # never handed to the Rust model
-            sync = getattr(a, "_rs_sync", None)
+            sync = a.__dict__.get("_rs_sync")
             if sync is not None:
                 sync()
+            else:
+                # Unbound lookup avoids creating a bound method for
+                # every dirty artist (hundreds per figure).
+                sync = getattr(type(a), "_rs_sync", None)
+                if sync is not None:
+                    sync(a)
 
 
 # Rust twins of plain lines, texts and patches: only those given to the Rust
@@ -209,23 +214,37 @@ def _rs_clip_path(a):
 
 def _rs_base_props(a, d):
     """Common Artist properties for a Rust `set_many` call."""
-    from ._live import tspec
-    d["visible"] = bool(a._visible)
-    d["alpha"] = None if a._alpha is None else float(a._alpha)
-    d["zorder"] = float(a.zorder)
-    d["label"] = "" if a._label is None else str(a._label)
-    d["clip_on"] = bool(a._clipon)
+    # Type-exact fast paths: the usual field types need no conversion
+    # call (this runs for every synced artist, hundreds per figure).
+    v = a._visible
+    d["visible"] = v if type(v) is bool else bool(v)
+    v = a._alpha
+    d["alpha"] = None if v is None else v if type(v) is float else float(v)
+    v = a.zorder
+    d["zorder"] = v if type(v) is float else float(v)
+    v = a._label
+    d["label"] = "" if v is None else v if type(v) is str else str(v)
+    v = a._clipon
+    d["clip_on"] = v if type(v) is bool else bool(v)
     d["snap"] = a._snap
-    d["in_layout"] = bool(a._in_layout)
+    v = a._in_layout
+    d["in_layout"] = v if type(v) is bool else bool(v)
     d["sketch_params"] = a._sketch
-    d["gid"] = None if a._gid is None else str(a._gid)
-    d["url"] = None if a._url is None else str(a._url)
-    d["animated"] = bool(a._animated)
-    try:
-        d["clip_path"] = _rs_clip_path(a)
-    except NotImplementedError:
-        d["clip_path"] = None  # (such artists are drawn by Python)
+    v = a._gid
+    d["gid"] = None if v is None else v if type(v) is str else str(v)
+    v = a._url
+    d["url"] = None if v is None else v if type(v) is str else str(v)
+    v = a._animated
+    d["animated"] = v if type(v) is bool else bool(v)
+    if a._clippath is None:
+        d["clip_path"] = None
+    else:
+        try:
+            d["clip_path"] = _rs_clip_path(a)
+        except NotImplementedError:
+            d["clip_path"] = None  # (such artists are drawn by Python)
     if a._transformSet or a._transform is not None:
+        from ._live import tspec
         try:
             d["transform"] = tspec(a.get_transform())
         except NotImplementedError:
@@ -339,7 +358,10 @@ class _RsOwned:
         h = self.__dict__.pop("_h")
         try:
             # skip re-reading a Rust object that has not changed
-            sig = h.state_hash() if hasattr(h, "state_hash") else None
+            try:
+                sig = h.state_hash()
+            except AttributeError:
+                sig = None
             if sig is not None and sig == self.__dict__.get("_rs_sig"):
                 return
             self._rs_read(h.get)
@@ -504,7 +526,7 @@ class Artist:
             setters = entry[1]
         else:
             setters = ArtistInspector(cls).get_setters()
-        cls.set.__signature__ = Signature(
+        cls.set.__signature__ = _api._fast_signature_from_params(
             [_SELF_PARAMETER,
              *[_set_parameter(prop) for prop in setters
                if prop not in Artist._PROPERTIES_EXCLUDED_FROM_SET]])
@@ -715,18 +737,21 @@ Supported properties are
 
     @stale.setter
     def stale(self, val):
-        self._stale = val
-        if val and self.__dict__.get("_h") is not None:
-            _mark_dirty(self)
-
-        # if the artist is animated it does not take normal part in the
-        # draw stack and is not expected to be drawn as part of the normal
-        # draw loop (when not saving) so do not propagate this change
-        if self._animated:
-            return
-
-        if val and self.stale_callback is not None:
-            self.stale_callback(self, val)
+        # This setter fires thousands of times per figure during
+        # construction; read the fields from __dict__ directly.
+        d = self.__dict__
+        d["_stale"] = val
+        if val:
+            if d.get("_h") is not None:
+                _mark_dirty(self)
+            # if the artist is animated it does not take normal part in
+            # the draw stack and is not expected to be drawn as part of
+            # the normal draw loop (when not saving) so do not
+            # propagate this change
+            if not self._animated:
+                callback = self.stale_callback
+                if callback is not None:
+                    callback(self, val)
 
     def get_window_extent(self, renderer=None):
         """
@@ -1723,6 +1748,8 @@ Supported properties are
         # docstring and signature are auto-generated via
         # Artist._update_set_signature_and_docstring() at the end of the
         # module.
+        if not kwargs:
+            return []
         return self._internal_update(cbook.normalize_kwargs(kwargs, self))
 
     @contextlib.contextmanager
@@ -2019,6 +2046,16 @@ class ArtistInspector:
     @cache
     def number_of_parameters(func):
         """Return number of parameters of the callable *func*."""
+        code = getattr(func, "__code__", None)
+        if code is not None and "__signature__" not in func.__dict__ \
+                and "__wrapped__" not in func.__dict__:
+            # A bound method (e.g. a classmethod accessed on the class)
+            # has its first parameter already supplied, as
+            # inspect.signature reports it.
+            bound = 1 if getattr(func, "__self__", None) is not None else 0
+            return (code.co_argcount - bound + code.co_kwonlyargcount
+                    + bool(code.co_flags & 0x04)   # *args
+                    + bool(code.co_flags & 0x08))  # **kwargs
         return len(inspect.signature(func).parameters)
 
     @staticmethod
@@ -2326,8 +2363,8 @@ def _set_parameter(prop):
     # subclasses whose set() signatures are built at import.
     param = _SET_PARAMETERS.get(prop)
     if param is None:
-        param = _SET_PARAMETERS[prop] = Parameter(
-            prop, Parameter.KEYWORD_ONLY, default=_api.UNSET)
+        param = _SET_PARAMETERS[prop] = _api._fast_parameter(
+            prop, Parameter.KEYWORD_ONLY, _api.UNSET, Parameter.empty)
     return param
 
 

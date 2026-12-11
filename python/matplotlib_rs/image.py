@@ -5,7 +5,6 @@ operations.
 """
 
 import os
-import logging
 from pathlib import Path
 import warnings
 
@@ -29,7 +28,7 @@ from matplotlib_rs.transforms import (
     Affine2D, BboxBase, Bbox, BboxTransform, BboxTransformTo,
     IdentityTransform, TransformedBbox)
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 # map interpolation strings to module constants
 _interpd_ = {

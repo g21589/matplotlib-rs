@@ -6,7 +6,6 @@ Classes for including text in a figure.
 from collections.abc import Sequence
 import functools
 import itertools
-import logging
 import math
 from numbers import Real
 import weakref
@@ -34,7 +33,7 @@ from .transforms import (
     Affine2D, Bbox, BboxBase, BboxTransformTo, IdentityTransform, Transform)
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 @functools.lru_cache(maxsize=128)
@@ -437,14 +436,20 @@ class Text(Artist):
     def _rs_props(self):
         """This text's state as a Rust `set_many` dict."""
         d = _rs_base_props(self, {})
+        # Plain numeric positions (the Rust-owned views' usual state)
+        # need no unit conversion; anything else (dates, categories)
+        # goes through convert_*units as before.
+        _x, _y = self._x, self._y
         try:
-            x = float(self.convert_xunits(self._x))
-            y = float(self.convert_yunits(self._y))
+            x = _x if type(_x) is float else float(
+                self.convert_xunits(_x))
+            y = _y if type(_y) is float else float(
+                self.convert_yunits(_y))
         except (TypeError, ValueError):
             x = y = float("nan")
         d["x"] = x
         d["y"] = y
-        text = self.get_text()
+        text = self._text
         if self._wrap and self._renderer is not None:
             # (as Text.draw does; this may set the rotation mode, which is
             # read below, and marks the text stale)
@@ -452,15 +457,21 @@ class Text(Artist):
             artist._unmark_dirty(self)
         d["text"] = text
         d["wrap"] = False
-        d["color"] = mcolors.to_rgba(self.get_color())
+        color = self._color
+        d["color"] = (color if type(color) is tuple and len(color) == 4
+                      and all(type(v) is float for v in color)
+                      else mcolors.to_rgba(color))
         d["fontproperties"] = _rs_fontprops(self._fontproperties)
         d["ha"] = self._horizontalalignment
         d["va"] = self._verticalalignment
         d["multialignment"] = self._multialignment
-        try:
-            d["rotation"] = float(self.get_rotation())
-        except Exception:
+        if not self._transform_rotates_text:
             d["rotation"] = float(self._rotation)
+        else:
+            try:
+                d["rotation"] = float(self.get_rotation())
+            except Exception:
+                d["rotation"] = float(self._rotation)
         d["rotation_mode"] = self._rotation_mode
         d["linespacing"] = None if self._linespacing == "normal" else float(self._linespacing)
         d["usetex"] = bool(self._usetex)

@@ -12,7 +12,6 @@ methods like `~.pyplot.subplots`, `~.pyplot.subplot_mosaic` and
 """
 
 import copy
-import logging
 from numbers import Integral
 
 import numpy as np
@@ -22,7 +21,7 @@ from matplotlib_rs import _api, _pylab_helpers, _tight_layout
 from matplotlib_rs._api import UNSET as _UNSET
 from matplotlib_rs.transforms import Bbox
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 class GridSpecBase:

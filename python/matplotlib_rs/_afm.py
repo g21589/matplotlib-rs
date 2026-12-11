@@ -29,15 +29,15 @@ being used.
 """
 
 import inspect
-import logging
 import re
 from typing import BinaryIO, NamedTuple, TypedDict, cast
 
 from ._mathtext_data import uni2type1
+from . import _api
 from .ft2font import CharacterCodeType, GlyphIndexType
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 def _to_int(x: bytes | str) -> int:

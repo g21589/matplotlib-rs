@@ -13,7 +13,6 @@ import math
 import numbers
 import operator
 import os
-import shlex
 import sys
 import time
 import types
@@ -46,7 +45,7 @@ def _draw_list_compositing_images(renderer, parent, artists,
 
 def __getattr__(name):
     # Accidental namespace attributes from former top-level imports.
-    if name in ("gzip", "subprocess", "traceback"):
+    if name in ("gzip", "subprocess", "traceback", "shlex"):
         import importlib
         value = importlib.import_module(name)
         globals()[name] = value
@@ -2501,8 +2500,10 @@ def _get_nonzero_slices(buf):
 
 def _pformat_subprocess(command):
     """Pretty-format a subprocess command for printing/logging purposes."""
-    return (command if isinstance(command, str)
-            else " ".join(shlex.quote(os.fspath(arg)) for arg in command))
+    if isinstance(command, str):
+        return command
+    import shlex
+    return " ".join(shlex.quote(os.fspath(arg)) for arg in command)
 
 
 def _check_and_log_subprocess(command, logger, **kwargs):

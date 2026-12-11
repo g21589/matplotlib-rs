@@ -42,7 +42,6 @@ datetime objects::
 """
 
 import datetime
-from decimal import Decimal
 import importlib
 from numbers import Number
 import sys
@@ -50,6 +49,24 @@ import sys
 import numpy as np
 
 from matplotlib_rs import cbook
+
+
+def __getattr__(name):
+    # ``Decimal`` used to be in the namespace as a side effect of the
+    # top-level import; keep the attribute working without importing
+    # the decimal module eagerly.
+    if name == "Decimal":
+        from decimal import Decimal
+        globals()["Decimal"] = Decimal
+        return Decimal
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _is_decimal(x):
+    # A Decimal instance can only exist if decimal has been imported
+    # (by user code creating it), so only consult it when loaded.
+    decimal = sys.modules.get("decimal")
+    return decimal is not None and isinstance(x, decimal.Decimal)
 
 
 def _masked_array_module():
@@ -75,9 +92,9 @@ def _is_natively_supported(x):
         for thisx in x:
             if ma is not None and thisx is ma.masked:
                 continue
-            return isinstance(thisx, Number) and not isinstance(thisx, Decimal)
+            return isinstance(thisx, Number) and not _is_decimal(thisx)
     else:
-        return isinstance(x, Number) and not isinstance(x, Decimal)
+        return isinstance(x, Number) and not _is_decimal(x)
 
 
 class AxisInfo:
@@ -158,7 +175,7 @@ class DecimalConverter(ConversionInterface):
         value : decimal.Decimal or iterable
             Decimal or list of Decimal need to be converted
         """
-        if isinstance(value, Decimal):
+        if _is_decimal(value):
             return float(value)
         # value is Iterable[Decimal]
         elif (ma := _masked_array_module()) is not None and isinstance(
@@ -173,6 +190,46 @@ class DecimalConverter(ConversionInterface):
 class Registry(dict):
     """Register types with conversion interface."""
 
+    def _ensure_decimal(self):
+        # The Decimal converter registers itself once decimal is
+        # loaded (Decimal data implies user code imported it), instead
+        # of importing decimal at axes import time.
+        decimal = sys.modules.get("decimal")
+        if decimal is not None and not dict.__contains__(self, decimal.Decimal):
+            dict.__setitem__(self, decimal.Decimal, DecimalConverter())
+
+    def __getitem__(self, key):
+        self._ensure_decimal()
+        return dict.__getitem__(self, key)
+
+    def __contains__(self, key):
+        self._ensure_decimal()
+        return dict.__contains__(self, key)
+
+    def __iter__(self):
+        self._ensure_decimal()
+        return dict.__iter__(self)
+
+    def __len__(self):
+        self._ensure_decimal()
+        return dict.__len__(self)
+
+    def get(self, key, default=None):
+        self._ensure_decimal()
+        return dict.get(self, key, default)
+
+    def keys(self):
+        self._ensure_decimal()
+        return dict.keys(self)
+
+    def items(self):
+        self._ensure_decimal()
+        return dict.items(self)
+
+    def values(self):
+        self._ensure_decimal()
+        return dict.values(self)
+
     def get_converter(self, x):
         """Get the converter interface instance for *x*, or None."""
         # The date and category converters register themselves when their
@@ -180,6 +237,7 @@ class Registry(dict):
         # axes import time) when data of a matching type is seen.  Lists and
         # arrays recurse through their first element below, so checking the
         # scalar type here covers those cases too.
+        self._ensure_decimal()
         if isinstance(x, (str, bytes, np.str_, np.bytes_)):
             if str not in self:
                 importlib.import_module("matplotlib_rs.category")
@@ -216,4 +274,3 @@ class Registry(dict):
 
 
 registry = Registry()
-registry[Decimal] = DecimalConverter()
