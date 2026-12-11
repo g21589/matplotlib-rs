@@ -221,7 +221,7 @@ impl Text {
     }
 
     /// Font height metrics from the OS/2 (or hhea) table.
-    fn font_height_metrics(&self, dpi: f64) -> Option<(f64, f64, f64)> {
+    pub(crate) fn font_height_metrics(&self, dpi: f64) -> Option<(f64, f64, f64)> {
         let font = resolve_font(&self.fontproperties)?;
         let sf = &font.fonts[0].sfnt;
         let fontsize = self.fontproperties.size;

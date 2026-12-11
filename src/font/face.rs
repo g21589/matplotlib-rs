@@ -503,6 +503,63 @@ pub fn set_text_with_fallbacks(fonts: &[&FtFont], text: &[u32], warn: &[bool]) -
     (pen.0, bbox, missing, seen)
 }
 
+/// [`set_text_with_fallbacks`] and [`layout_items_with_fallbacks`] from
+/// one shaping: (items, advance, bbox, missing, seen).  The two results
+/// are exactly those of the separate calls (including the pen arithmetic
+/// of `set_text`, which does not advance past a missing glyph).
+pub fn layout_and_metrics_with_fallbacks(
+    fonts: &[&FtFont],
+    text: &[u32],
+    warn: &[bool],
+) -> (Vec<(usize, u32, f64, f64)>, i64, BBox, Vec<u32>, Vec<usize>) {
+    let (glyphs, used) = layout_with_fallbacks_used(fonts, text);
+    let mut seen: Vec<usize> = used.into_iter().filter(|&f| !warn.get(f).copied().unwrap_or(false)).collect();
+    seen.push(0);
+    let mut items = Vec::with_capacity(glyphs.len());
+    let (mut x, mut y) = (0i64, 0i64);
+    let mut bbox = BBox { x_min: 32000, y_min: 32000, x_max: -32000, y_max: -32000 };
+    let mut pen = (0i64, 0i64);
+    let mut missing = Vec::new();
+    for (f, g) in &glyphs {
+        items.push((*f, g.index, (x + g.x_offset as i64) as f64 / 64.0, (y + g.y_offset as i64) as f64 / 64.0));
+        x += g.x_advance as i64;
+        y += g.y_advance as i64;
+        if g.index == 0 {
+            missing.push(text[g.cluster as usize]);
+            continue;
+        }
+        if warn.get(*f).copied().unwrap_or(false) {
+            missing.push(text[g.cluster as usize]);
+        }
+        let gb = match fonts[*f].bitmap_metrics(g.index) {
+            Some(m) => {
+                pen.0 += g.x_offset as i64;
+                pen.1 += g.y_offset as i64;
+                bitmap_cbox(&m)
+            }
+            None => {
+                let Ok(mut o) = fonts[*f].sfnt().load_glyph(g.index, fonts[*f].size.x_scale, fonts[*f].size.y_scale) else {
+                    continue;
+                };
+                pen.0 += g.x_offset as i64;
+                pen.1 += g.y_offset as i64;
+                o.translate(pen.0, pen.1);
+                o.cbox()
+            }
+        };
+        bbox.x_min = bbox.x_min.min(gb.x_min);
+        bbox.x_max = bbox.x_max.max(gb.x_max);
+        bbox.y_min = bbox.y_min.min(gb.y_min);
+        bbox.y_max = bbox.y_max.max(gb.y_max);
+        pen.0 += (g.x_advance - g.x_offset) as i64;
+        pen.1 += (g.y_advance - g.y_offset) as i64;
+    }
+    if bbox.x_min > bbox.x_max {
+        bbox = BBox::default();
+    }
+    (items, pen.0, bbox, missing, seen)
+}
+
 /// `FT2Font._layout` with fallbacks: (font, glyph index, x, y) in pixels.
 pub fn layout_items_with_fallbacks(fonts: &[&FtFont], text: &[u32]) -> Vec<(usize, u32, f64, f64)> {
     let glyphs = layout_with_fallbacks(fonts, text);

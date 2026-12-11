@@ -715,6 +715,84 @@ type FastBuildHasher = std::hash::BuildHasherDefault<FastHasher>;
 /// the clipper); artists wholly outside it are culled.  Anything else --
 /// non-finite or diagonal geometry under `SnapMode::Auto`, a ragged line
 /// path -- abandons the fast path before anything is drawn.
+/// The bounding box (x0, y0, x1, y1; exclusive) of column spans.
+fn spans_bbox(spans: &[crate::backend::renderer_agg::ColumnSpan]) -> (i32, i32, i32, i32) {
+    let mut b = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for s in spans {
+        b.0 = b.0.min(s.col);
+        b.1 = b.1.min(s.y0);
+        b.2 = b.2.max(s.col + 1);
+        b.3 = b.3.max(s.y1);
+    }
+    b
+}
+
+/// Everything a recorded snapped stamp depends on besides its relative
+/// geometry: the graphics context fields `record_snapped_spans` reads,
+/// the face, the dpi, the snap offset and the path codes.  (Hatch, clip
+/// path and sketch are excluded by `can_batch` before this path.)
+#[derive(Clone, PartialEq)]
+struct StampStyle {
+    linewidth: u64,
+    color: [u64; 4],
+    isaa: bool,
+    cap: crate::agg::stroke::LineCap,
+    join: crate::agg::stroke::LineJoin,
+    dashes_offset: u64,
+    dashes: Vec<(u64, u64)>,
+    face: Option<[u64; 4]>,
+    dpi: u64,
+    snap_value: u64,
+    codes: Option<Vec<u8>>,
+}
+
+impl StampStyle {
+    fn of(gc: &crate::backend::renderer_agg::Gc, face: Option<Rgba>, dpi: f64, snap_value: f64, codes: Option<&[u8]>) -> StampStyle {
+        StampStyle {
+            linewidth: gc.linewidth.to_bits(),
+            color: [gc.color.r.to_bits(), gc.color.g.to_bits(), gc.color.b.to_bits(), gc.color.a.to_bits()],
+            isaa: gc.isaa,
+            cap: gc.cap,
+            join: gc.join,
+            dashes_offset: gc.dashes.offset.to_bits(),
+            dashes: gc.dashes.dashes.iter().map(|(a, b)| (a.to_bits(), b.to_bits())).collect(),
+            face: face.map(|f| [f.r.to_bits(), f.g.to_bits(), f.b.to_bits(), f.a.to_bits()]),
+            dpi: dpi.to_bits(),
+            snap_value: snap_value.to_bits(),
+            codes: codes.map(|c| c.to_vec()),
+        }
+    }
+
+    fn hash_with(&self, geometry: &[i32]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = FastHasher::default();
+        self.linewidth.hash(&mut h);
+        self.color.hash(&mut h);
+        self.isaa.hash(&mut h);
+        (self.cap as u8).hash(&mut h);
+        (self.join as u8).hash(&mut h);
+        self.dashes_offset.hash(&mut h);
+        self.dashes.hash(&mut h);
+        self.face.hash(&mut h);
+        self.dpi.hash(&mut h);
+        self.snap_value.hash(&mut h);
+        self.codes.hash(&mut h);
+        geometry.hash(&mut h);
+        h.finish()
+    }
+}
+
+type StampTemplate = Arc<((i32, i32, i32, i32), Vec<crate::backend::renderer_agg::ColumnSpan>)>;
+
+/// Recorded snapped stamps shared across draws and emission threads:
+/// the distinct geometries of a mass boxplot are only a few hundred, and
+/// re-recording them on every redraw (once per emission thread) was a
+/// large part of the warm emission cost.  Keyed by a hash of style and
+/// geometry, compared in full.
+static STAMP_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<(std::collections::HashMap<u64, Vec<(StampStyle, Box<[i32]>, StampTemplate)>, FastBuildHasher>, usize)>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new((std::collections::HashMap::default(), 0)));
+
 fn try_draw_batch_spans(
     items: &[RunItem],
     renderer: &mut Renderer,
@@ -778,11 +856,13 @@ fn try_draw_batch_spans(
         snap_value: f64,
         margin: f64,
         clip: (i32, i32, i32, i32),
+        style: StampStyle,
     }
     struct MarkersEmit {
         map: AxisMap,
         clip: (i32, i32, i32, i32),
         template: Vec<ColumnSpan>,
+        template_bbox: (i32, i32, i32, i32),
     }
     struct SlotEmit {
         path: Option<PathEmit>,
@@ -813,11 +893,16 @@ fn try_draw_batch_spans(
                     let snapping_lw = if p.gc.color.a == 0.0 { 0.0 } else { p.gc.linewidth * dpi / 72.0 };
                     let snap_value = if mpl_round_to_int(snapping_lw) % 2 != 0 { 0.5 } else { 0.0 };
                     let Some(map) = AxisMap::of(&renderer.agg.agg_trans(&p.trans)) else { return false };
+                    let codes = match &slot.kind {
+                        SlotKind::Patches { codes, .. } => Some(&codes[..]),
+                        _ => None,
+                    };
                     Some(PathEmit {
                         map,
                         snap_value,
                         margin: p.gc.linewidth * dpi / 72.0 + 2.0,
                         clip: renderer.agg.clip_buffer_rect(p.gc.cliprect),
+                        style: StampStyle::of(&p.gc, p.face, dpi, snap_value, codes),
                     })
                 }
                 None => None,
@@ -825,10 +910,12 @@ fn try_draw_batch_spans(
             let markers = match &plan.markers {
                 Some(mk) => {
                     let Some(map) = AxisMap::of(&renderer.agg.marker_trans(&mk.trans)) else { return false };
+                    let template = renderer.agg.marker_template_spans(&stamps.stamps[mk.stamp]);
                     Some(MarkersEmit {
                         map,
                         clip: renderer.agg.marker_clip_rect(mk.cliprect),
-                        template: renderer.agg.marker_template_spans(&stamps.stamps[mk.stamp]),
+                        template_bbox: spans_bbox(&template),
+                        template,
                     })
                 }
                 None => None,
@@ -845,13 +932,21 @@ fn try_draw_batch_spans(
     // Emission is parallel over chunks of boxes within each layer (layers
     // in order, chunks merged in order, so spans stay in draw order).
     // Each thread keeps its own stamp caches.
-    #[derive(Default)]
     struct SlotCache {
         map: HashMap<Box<[i32]>, u32, FastBuildHasher>,
         /// packed keys for the common shapes: a segment (dx, dy) and a
         /// rectangle (w, h), which most boxplot artists are
         packed: HashMap<i64, u32, FastBuildHasher>,
-        templates: Vec<Vec<ColumnSpan>>,
+        /// direct-mapped packed-key cache in front of `packed`
+        direct: Vec<Option<(i64, u32)>>,
+        /// (bounding box, spans) per distinct geometry
+        templates: Vec<StampTemplate>,
+    }
+
+    impl Default for SlotCache {
+        fn default() -> SlotCache {
+            SlotCache { map: HashMap::default(), packed: HashMap::default(), direct: vec![None; 1024], templates: Vec::new() }
+        }
     }
     let push_span = |out: &mut Vec<ColumnSpan>, s: ColumnSpan, clip: (i32, i32, i32, i32)| {
         if s.col >= clip.0 && s.col < clip.2 && s.col >= 0 && s.col < width {
@@ -982,19 +1077,51 @@ fn try_draw_batch_spans(
                                         None
                                     };
                                     let cache = &mut caches[plan.slot];
-                                    let cached = match packed {
-                                        Some(pk) => cache.packed.get(&pk).copied(),
-                                        None => cache.map.get(key).copied(),
+                                    let direct_slot = packed.map(|pk| {
+                                        let h = (pk as u64).wrapping_mul(0x517cc1b727220a95);
+                                        ((h >> 32) as usize) & (cache.direct.len() - 1)
+                                    });
+                                    let cached = match (packed, direct_slot) {
+                                        (Some(pk), Some(slot)) => match cache.direct[slot] {
+                                            Some((k, idx)) if k == pk => Some(idx),
+                                            _ => cache.packed.get(&pk).copied(),
+                                        },
+                                        _ => cache.map.get(key).copied(),
                                     };
                                     let template = match cached {
                                         Some(idx) => idx,
                                         None => {
-                                            let verts: Vec<[f64; 2]> = (0..pts.len())
-                                                .map(|k| {
-                                                    [key[2 * k] as f64 + pe.snap_value, key[2 * k + 1] as f64 + pe.snap_value]
+                                            // Shared across draws/threads first.
+                                            let hash = pe.style.hash_with(key);
+                                            let shared = {
+                                                let guard = STAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                                                guard.0.get(&hash).and_then(|bucket| {
+                                                    bucket
+                                                        .iter()
+                                                        .find(|(style, geometry, _)| *style == pe.style && &**geometry == key)
+                                                        .map(|(_, _, t)| t.clone())
                                                 })
-                                                .collect();
-                                            let t = agg.record_snapped_spans(&p.gc, p.face, &verts, codes);
+                                            };
+                                            let t = match shared {
+                                                Some(t) => t,
+                                                None => {
+                                                    let verts: Vec<[f64; 2]> = (0..pts.len())
+                                                        .map(|k| {
+                                                            [key[2 * k] as f64 + pe.snap_value, key[2 * k + 1] as f64 + pe.snap_value]
+                                                        })
+                                                        .collect();
+                                                    let spans = agg.record_snapped_spans(&p.gc, p.face, &verts, codes);
+                                                    let t: StampTemplate = Arc::new((spans_bbox(&spans), spans));
+                                                    let mut guard = STAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                                                    if guard.1 > 16384 {
+                                                        guard.0.clear();
+                                                        guard.1 = 0;
+                                                    }
+                                                    guard.0.entry(hash).or_default().push((pe.style.clone(), key.into(), t.clone()));
+                                                    guard.1 += 1;
+                                                    t
+                                                }
+                                            };
                                             let idx = cache.templates.len() as u32;
                                             cache.templates.push(t);
                                             match packed {
@@ -1008,13 +1135,32 @@ fn try_draw_batch_spans(
                                             idx
                                         }
                                     };
+                                    if let (Some(pk), Some(slot)) = (packed, direct_slot) {
+                                        cache.direct[slot] = Some((pk, template));
+                                    }
                                     let (ox, oy) = (ox as i32, oy as i32);
-                                    for s in &cache.templates[template as usize] {
-                                        push_span(
-                                            &mut out,
-                                            ColumnSpan { col: s.col + ox, y0: s.y0 + oy, y1: s.y1 + oy, ..*s },
-                                            pe.clip,
-                                        );
+                                    let (bbox, spans) = &*cache.templates[template as usize];
+                                    if bbox.0 + ox >= pe.clip.0
+                                        && bbox.1 + oy >= pe.clip.1
+                                        && bbox.2 + ox <= pe.clip.2
+                                        && bbox.3 + oy <= pe.clip.3
+                                    {
+                                        // Wholly inside the clip: no per-span
+                                        // clipping (the common case).
+                                        out.extend(spans.iter().map(|s| ColumnSpan {
+                                            col: s.col + ox,
+                                            y0: s.y0 + oy,
+                                            y1: s.y1 + oy,
+                                            ..*s
+                                        }));
+                                    } else {
+                                        for s in spans {
+                                            push_span(
+                                                &mut out,
+                                                ColumnSpan { col: s.col + ox, y0: s.y0 + oy, y1: s.y1 + oy, ..*s },
+                                                pe.clip,
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -1031,12 +1177,26 @@ fn try_draw_batch_spans(
                                 if !agg.marker_hit(stamp, dx, dy) {
                                     continue;
                                 }
-                                for s in &me.template {
-                                    push_span(
-                                        &mut out,
-                                        ColumnSpan { col: s.col + dx, y0: s.y0 + dy, y1: s.y1 + dy, ..*s },
-                                        me.clip,
-                                    );
+                                let bbox = me.template_bbox;
+                                if bbox.0 + dx >= me.clip.0
+                                    && bbox.1 + dy >= me.clip.1
+                                    && bbox.2 + dx <= me.clip.2
+                                    && bbox.3 + dy <= me.clip.3
+                                {
+                                    out.extend(me.template.iter().map(|s| ColumnSpan {
+                                        col: s.col + dx,
+                                        y0: s.y0 + dy,
+                                        y1: s.y1 + dy,
+                                        ..*s
+                                    }));
+                                } else {
+                                    for s in &me.template {
+                                        push_span(
+                                            &mut out,
+                                            ColumnSpan { col: s.col + dx, y0: s.y0 + dy, y1: s.y1 + dy, ..*s },
+                                            me.clip,
+                                        );
+                                    }
                                 }
                             }
                         }

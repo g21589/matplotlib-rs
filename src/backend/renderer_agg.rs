@@ -392,6 +392,12 @@ pub struct RendererAgg {
     /// axes patch on the figure patch -- draws nothing.  Every other
     /// drawing operation clears it.
     uniform: Option<(i32, i32, i32, i32, Rgba8)>,
+    /// A `clear` not yet applied to the buffer: the first opaque
+    /// full-canvas rectangle fill (the figure patch) absorbs it, so the
+    /// buffer is written once instead of cleared and then filled.  Any
+    /// other operation that reads or writes pixels flushes it first
+    /// (`flush_clear`), so the image is always the sequential one.
+    pending_clear: Option<Rgba8>,
 }
 
 #[derive(Clone, Copy)]
@@ -406,7 +412,7 @@ impl RendererAgg {
             width,
             height,
             dpi,
-            pixf: PixfmtRgba32::new(width, height),
+            pixf: PixfmtRgba32::new_uninit(width, height),
             ras: RasterizerScanlineAa::new(),
             alpha_mask: None,
             last_clip: None,
@@ -415,21 +421,32 @@ impl RendererAgg {
             sl_p8: ScanlineP8::new(),
             sl_bin: ScanlineBin::new(),
             uniform: None,
+            pending_clear: None,
         };
         r.clear();
         r
     }
 
+    /// Clear the image to the fill colour, deferred: see `pending_clear`.
     pub fn clear(&mut self) {
         let c = self.fill_color.to_rgba8();
-        if self.width != 0 {
-            self.pixf.copy_hline(0, 0, self.width * self.height, &c);
-        }
+        self.pending_clear = Some(c);
         self.uniform = Some((0, 0, self.width as i32, self.height as i32, c));
+    }
+
+    /// Apply a deferred clear, if any.  Every operation that reads or
+    /// writes pixels calls this first (except an opaque full-canvas
+    /// rectangle fill, which absorbs the clear instead).
+    pub fn flush_clear(&mut self) {
+        if let Some(c) = self.pending_clear.take() {
+            self.pixf.fill_rect(0, 0, self.width as i32, self.height as i32, &c);
+            self.uniform = Some((0, 0, self.width as i32, self.height as i32, c));
+        }
     }
 
     /// Forget the uniform rectangle (the buffer was changed elsewhere).
     pub fn invalidate_uniform(&mut self) {
+        self.flush_clear();
         self.uniform = None;
     }
 
@@ -439,7 +456,8 @@ impl RendererAgg {
     }
 
     /// RGBA buffer (top row first).
-    pub fn buffer(&self) -> &[u8] {
+    pub fn buffer(&mut self) -> &[u8] {
+        self.flush_clear();
         &self.pixf.buf
     }
 
@@ -655,6 +673,7 @@ impl RendererAgg {
         if self.draw_opaque_rect(gc, path, trans, face) {
             return;
         }
+        self.flush_clear();
         self.uniform = None;
 
         self.ras.reset_clipping();
@@ -766,12 +785,22 @@ impl RendererAgg {
         }
         if let Some((ux0, uy0, ux1, uy1, uc)) = self.uniform {
             if uc == fc && fx0 >= ux0 && fy0 >= uy0 && fx1 <= ux1 && fy1 <= uy1 {
-                return true; // already this colour
+                // Already this colour (with a deferred clear of this
+                // colour, the flush or an absorbing fill still produces
+                // it everywhere, this rectangle included).
+                return true;
             }
         }
-        for y in fy0..fy1 {
-            self.pixf.copy_hline(fx0, y, (fx1 - fx0) as u32, &fc);
+        if self.pending_clear.is_some() {
+            if fx0 == 0 && fy0 == 0 && fx1 == self.width as i32 && fy1 == self.height as i32 {
+                // The fill covers the whole canvas opaquely: it absorbs
+                // the deferred clear.
+                self.pending_clear = None;
+            } else {
+                self.flush_clear();
+            }
         }
+        self.pixf.fill_rect(fx0, fy0, fx1, fy1, &fc);
         self.uniform = Some((fx0, fy0, fx1, fy1, fc));
         true
     }
@@ -914,6 +943,7 @@ impl RendererAgg {
         trans: &TransAffine,
         face: Option<Rgba>,
     ) {
+        self.flush_clear();
         self.uniform = None;
         let stamp = Self::marker_stamp(&mut self.ras, gc, marker_path, marker_trans, face, self.dpi, self.width, self.height);
         let points = ConvTransform::new(path.iter(), Self::marker_points_trans(trans, self.height));
@@ -941,6 +971,7 @@ impl RendererAgg {
     /// `draw_text_image` for angle == 0: blend a gray8 coverage image whose
     /// bottom-left corner is at (x, y) (y measured from the top).
     pub fn draw_text_image(&mut self, gc: &Gc, image: &[u8], img_w: usize, img_h: usize, x: i32, y: i32) {
+        self.flush_clear();
         self.uniform = None;
         self.ras.reset_clipping();
         let deltay = y - img_h as i32;
@@ -976,6 +1007,7 @@ impl RendererAgg {
     /// it (Agg attaches it with a negative stride).  Clip paths are not yet
     /// supported for images (they use the plain clip box).
     pub fn draw_image(&mut self, gc: &Gc, x: f64, y: f64, image: &[u8], img_w: usize, img_h: usize) {
+        self.flush_clear();
         self.uniform = None;
         let x = mpl_round(x);
         let y = mpl_round(y);
@@ -1060,6 +1092,7 @@ impl RendererAgg {
         has_codes: bool,
         hatchcolors: &[Rgba],
     ) {
+        self.flush_clear();
         self.uniform = None;
         let npaths = paths.len();
         let noffsets = offsets.len();
@@ -1177,6 +1210,7 @@ impl RendererAgg {
 
     /// `draw_gouraud_triangles(gc, points, colors, trans)`.
     pub fn draw_gouraud_triangles(&mut self, gc: &Gc, points: &[[[f64; 2]; 3]], colors: &[[[f64; 4]; 3]], trans: &TransAffine) {
+        self.flush_clear();
         self.uniform = None;
         self.ras.reset_clipping();
         Self::set_clipbox_ras(&mut self.ras, gc.cliprect_d(), self.width, self.height);
@@ -1485,6 +1519,7 @@ impl RendererAgg {
     /// rendered on several threads (see `draw_artists_parallel`); the image
     /// is the same as when drawing them one after the other.
     pub fn draw_artists(&mut self, ops: &dyn ArtistOps) {
+        self.flush_clear();
         self.uniform = None;
         let n = ops.len();
         let threads = if n >= PARALLEL_MIN_PATHS { collection_threads() } else { 1 };
@@ -2256,7 +2291,7 @@ impl RendererAgg {
     /// the stamp will be replayed (see the module note above).  None for
     /// clip paths, hatches and sketches.
     pub fn record_cover_stamp(
-        &mut self,
+        &self,
         gc: &Gc,
         verts: &[[f64; 2]],
         codes: Option<&[u8]>,
@@ -2327,6 +2362,7 @@ impl RendererAgg {
         rows: Option<(i32, i32)>,
         cols: Option<(i32, i32)>,
     ) {
+        self.flush_clear();
         self.uniform = None;
         if stamp.color.is_transparent() {
             return;
@@ -2370,6 +2406,8 @@ impl RendererAgg {
         clip: (i32, i32, i32, i32),
         rows: (i32, i32),
     ) -> bool {
+        self.flush_clear();
+        self.uniform = None;
         let (cx0, cy0, cx1, cy1) = clip;
         let (ry0, ry1) = (rows.0.max(cy0), rows.1.min(cy1));
         if ry1 <= ry0 || cx1 <= cx0 {
@@ -2382,7 +2420,6 @@ impl RendererAgg {
         let mut patterns: Vec<(*const CoverStamp, Vec<(i32, u8)>)> = Vec::new();
         for &(stamp, dx) in stamps {
             if stamp.color.is_transparent() {
-        self.uniform = None;
                 continue;
             }
             let key = stamp as *const CoverStamp;
@@ -2468,6 +2505,8 @@ impl RendererAgg {
         clip: (i32, i32, i32, i32),
         cols: (i32, i32),
     ) -> bool {
+        self.flush_clear();
+        self.uniform = None;
         let (cx0, cy0, cx1, cy1) = clip;
         let (rx0, rx1) = (cols.0.max(cx0), cols.1.min(cx1));
         if rx1 <= rx0 || cy1 <= cy0 {
@@ -2478,7 +2517,6 @@ impl RendererAgg {
         let mut patterns: Vec<(*const CoverStamp, Vec<(i32, u8)>)> = Vec::new();
         for &(stamp, dy) in stamps {
             if stamp.color.is_transparent() {
-        self.uniform = None;
                 continue;
             }
             let key = stamp as *const CoverStamp;
@@ -2539,6 +2577,7 @@ impl RendererAgg {
     /// rectangle of its graphics context, as `draw_markers` does for one
     /// point (no clip path).
     pub fn stamp_marker(&mut self, stamp: &MarkerStamp, dx: i32, dy: i32, cliprect: Option<[f64; 4]>) {
+        self.flush_clear();
         self.uniform = None;
         if !stamp.clipping_rect.hit_test(dx as f64, dy as f64) {
             return;
@@ -2674,6 +2713,7 @@ impl RendererAgg {
         left: i32,
         top_row: i32,
     ) {
+        self.flush_clear();
         self.uniform = None;
         let c = gc.color.to_rgba8();
         if c.is_transparent() {
@@ -2689,6 +2729,135 @@ impl RendererAgg {
                 &buffer[start..start + (x1 - x0) as usize],
             );
         }
+    }
+
+    /// Apply per-pixel blend sequences of one colour over the rectangle
+    /// `rect` (x0, y0, x1, y1; exclusive, inside the image): pixel
+    /// (x, y) of the rectangle receives `alphas[offsets[i]..offsets[i+1]]`
+    /// (i in row-major order) as `blend_pix_plain` alphas of *color*, in
+    /// order -- exactly the sequential blends, simulated per pixel.
+    /// This is the mass tick-label band: tens of thousands of labels
+    /// overlap in a band of a few thousand pixels, so each pixel's
+    /// sequence is folded once (stopping when it saturates to the label
+    /// colour) instead of blending every glyph span.
+    pub fn apply_label_band(&mut self, rect: (i32, i32, i32, i32), offsets: &[u32], alphas: &[u8], color: Rgba8) {
+        self.flush_clear();
+        self.uniform = None;
+        if color.is_transparent() || rect.2 <= rect.0 || rect.3 <= rect.1 {
+            return;
+        }
+        let (w, rw) = (self.width as usize, (rect.2 - rect.0) as usize);
+        struct BufPtr(*mut u8);
+        unsafe impl Send for BufPtr {}
+        unsafe impl Sync for BufPtr {}
+        let buf = BufPtr(self.pixf.buf.as_mut_ptr());
+        let buf = &buf;
+        let rows: Vec<(i32, i32)> = {
+            let threads = crate::pool::threads();
+            let n = if alphas.len() < 65536 { 1 } else { (threads * 2).min((rect.3 - rect.1) as usize) };
+            let chunk = ((rect.3 - rect.1) as usize).div_ceil(n.max(1)) as i32;
+            (0..n as i32).map(|c| (rect.1 + c * chunk, (rect.1 + (c + 1) * chunk).min(rect.3))).filter(|r| r.0 < r.1).collect()
+        };
+        crate::pool::for_each(crate::pool::threads(), rows, |(ry0, ry1)| {
+            // Opaque-destination blend constants by alpha.
+            let mut consts: [Option<(u32, u32, u32, u32, u64)>; 256] = [None; 256];
+            let mut rc = Recip::new();
+            for y in ry0..ry1 {
+                for x in rect.0..rect.2 {
+                    let i = (y - rect.1) as usize * rw + (x - rect.0) as usize;
+                    let seq = &alphas[offsets[i] as usize..offsets[i + 1] as usize];
+                    if seq.is_empty() {
+                        continue;
+                    }
+                    // SAFETY: row bands are disjoint; the rectangle is
+                    // inside the image and the buffer outlives the region.
+                    let px = unsafe { std::slice::from_raw_parts_mut(buf.0.add((y as usize * w + x as usize) * 4), 4) };
+                    let mut p: [u8; 4] = px.try_into().unwrap();
+                    for &alpha in seq {
+                        if alpha == 255 && color.a == 255 {
+                            p = [color.r, color.g, color.b, 255];
+                            break;
+                        }
+                        if p[3] == 255 {
+                            if p == [color.r, color.g, color.b, 255] {
+                                break;
+                            }
+                            let (nr, ng, nb, k, m) = *consts[alpha as usize]
+                                .get_or_insert_with(|| opaque_blend_constants(&color, alpha));
+                            p[0] = quotient(nr + p[0] as u32 * k, m);
+                            p[1] = quotient(ng + p[1] as u32 * k, m);
+                            p[2] = quotient(nb + p[2] as u32 * k, m);
+                        } else {
+                            blend_pix_plain(&mut p, color.r, color.g, color.b, alpha, &mut rc);
+                        }
+                    }
+                    px.copy_from_slice(&p);
+                }
+            }
+        });
+    }
+
+    /// [`apply_label_band`] with a colour per blend: `packed` entries
+    /// are `r | g<<8 | b<<16 | a<<24 | alpha<<32`.
+    pub fn apply_label_band_multi(&mut self, rect: (i32, i32, i32, i32), offsets: &[u32], packed: &[u64]) {
+        self.flush_clear();
+        self.uniform = None;
+        if rect.2 <= rect.0 || rect.3 <= rect.1 {
+            return;
+        }
+        let (w, rw) = (self.width as usize, (rect.2 - rect.0) as usize);
+        struct BufPtr(*mut u8);
+        unsafe impl Send for BufPtr {}
+        unsafe impl Sync for BufPtr {}
+        let buf = BufPtr(self.pixf.buf.as_mut_ptr());
+        let buf = &buf;
+        let rows: Vec<(i32, i32)> = {
+            let threads = crate::pool::threads();
+            let n = if packed.len() < 65536 { 1 } else { (threads * 2).min((rect.3 - rect.1) as usize) };
+            let chunk = ((rect.3 - rect.1) as usize).div_ceil(n.max(1)) as i32;
+            (0..n as i32).map(|c| (rect.1 + c * chunk, (rect.1 + (c + 1) * chunk).min(rect.3))).filter(|r| r.0 < r.1).collect()
+        };
+        crate::pool::for_each(crate::pool::threads(), rows, |(ry0, ry1)| {
+            let mut consts: Vec<Vec<(u32, (u32, u32, u32, u32, u64))>> = Vec::new();
+            consts.resize_with(256, Vec::new);
+            let mut rc = Recip::new();
+            for y in ry0..ry1 {
+                for x in rect.0..rect.2 {
+                    let i = (y - rect.1) as usize * rw + (x - rect.0) as usize;
+                    let seq = &packed[offsets[i] as usize..offsets[i + 1] as usize];
+                    if seq.is_empty() {
+                        continue;
+                    }
+                    // SAFETY: as in apply_label_band.
+                    let px = unsafe { std::slice::from_raw_parts_mut(buf.0.add((y as usize * w + x as usize) * 4), 4) };
+                    let mut p: [u8; 4] = px.try_into().unwrap();
+                    for &entry in seq {
+                        let color = Rgba8::new(entry as u8, (entry >> 8) as u8, (entry >> 16) as u8, (entry >> 24) as u8);
+                        let alpha = (entry >> 32) as u8;
+                        if alpha == 255 && color.a == 255 {
+                            p = [color.r, color.g, color.b, 255];
+                        } else if p[3] == 255 {
+                            let key = entry as u32 & 0x00ff_ffff;
+                            let slot = &mut consts[alpha as usize];
+                            let (nr, ng, nb, k, m) = match slot.iter().find(|(c, _)| *c == key) {
+                                Some((_, v)) => *v,
+                                None => {
+                                    let v = opaque_blend_constants(&color, alpha);
+                                    slot.push((key, v));
+                                    v
+                                }
+                            };
+                            p[0] = quotient(nr + p[0] as u32 * k, m);
+                            p[1] = quotient(ng + p[1] as u32 * k, m);
+                            p[2] = quotient(nb + p[2] as u32 * k, m);
+                        } else {
+                            blend_pix_plain(&mut p, color.r, color.g, color.b, alpha, &mut rc);
+                        }
+                    }
+                    px.copy_from_slice(&p);
+                }
+            }
+        });
     }
 }
 
@@ -2912,6 +3081,7 @@ impl RendererAgg {
     /// every pixel receives its spans' blends in order, simulated per
     /// interval of constant sequence (see the module note above).
     pub fn apply_column_spans(&mut self, spans: &[ColumnSpan], threads: usize) {
+        self.flush_clear();
         self.uniform = None;
         if spans.is_empty() {
             return;
@@ -2950,7 +3120,11 @@ impl RendererAgg {
             }
         }
         offsets[w] = running;
-        let mut arena = vec![ColumnSpan { col: 0, y0: 0, y1: 0, color: Rgba8::default(), alpha: 0 }; spans.len()];
+        // Every arena slot is written by the scatter below (the counts
+        // sum to spans.len()), so it need not be initialized first.
+        let mut arena: Vec<ColumnSpan> = Vec::with_capacity(spans.len());
+        // SAFETY: see above; ColumnSpan is plain data.
+        unsafe { arena.set_len(spans.len()) };
         {
             let arena_ptr = arena.as_mut_ptr() as usize;
             let cursor_ptr = cursor.as_mut_ptr() as usize;
@@ -3188,24 +3362,30 @@ unsafe fn sweep_column_intervals(
             .iter()
             .rposition(|&idx| spans[idx as usize].alpha == 255 && spans[idx as usize].color.a == 255);
         sc.cache.clear();
+        // A saturated interval's result is the same for every row.
+        let saturated_px = saturated.map(|pos| {
+            simulate_active(spans, &sc.active[pos + 1..], {
+                let c = spans[sc.active[pos] as usize].color;
+                [c.r, c.g, c.b, 255]
+            }, &mut sc.consts)
+        });
         for row in y0..y1 {
             let o = ((row - row0) as usize * width + col as usize) * 4;
             // SAFETY: (col, row) is inside the tile; see apply_column_spans.
             let px = unsafe { std::slice::from_raw_parts_mut(buf.add(o), 4) };
-            let init: [u8; 4] = px.try_into().unwrap();
-            let out = match saturated {
-                Some(pos) => simulate_active(spans, &sc.active[pos + 1..], {
-                    let c = spans[sc.active[pos] as usize].color;
-                    [c.r, c.g, c.b, 255]
-                }, &mut sc.consts),
-                None => match sc.cache.iter().find(|(k, _)| *k == init) {
-                    Some((_, v)) => *v,
-                    None => {
-                        let v = simulate_active(spans, &sc.active, init, &mut sc.consts);
-                        sc.cache.push((init, v));
-                        v
+            let out = match saturated_px {
+                Some(v) => v,
+                None => {
+                    let init: [u8; 4] = px.try_into().unwrap();
+                    match sc.cache.iter().find(|(k, _)| *k == init) {
+                        Some((_, v)) => *v,
+                        None => {
+                            let v = simulate_active(spans, &sc.active, init, &mut sc.consts);
+                            sc.cache.push((init, v));
+                            v
+                        }
                     }
-                },
+                }
             };
             px.copy_from_slice(&out);
         }
@@ -3290,6 +3470,7 @@ mod tests {
             let mut seq = RendererAgg::new(40, 30, 100.0);
             let mut batch = RendererAgg::new(40, 30, 100.0);
             for r in [&mut seq, &mut batch] {
+                r.flush_clear();
                 for px in r.pixf.buf.chunks_exact_mut(4) {
                     px.copy_from_slice(&[initial.r, initial.g, initial.b, initial.a]);
                 }
@@ -3349,6 +3530,7 @@ mod tests {
             let mut a = RendererAgg::new(w as u32, h as u32, 100.0);
             let mut b = RendererAgg::new(w as u32, h as u32, 100.0);
             for r in [&mut a, &mut b] {
+                r.flush_clear();
                 for (i, px) in r.pixf.buf.chunks_exact_mut(4).enumerate() {
                     px.copy_from_slice(&[(i * 37 % 256) as u8, (i * 91 % 256) as u8, 200, [255, 0, 77][i % 3]]);
                 }
@@ -3365,6 +3547,79 @@ mod tests {
                 }
             }
             b.apply_column_spans(&seq_spans, 4);
+            assert_eq!(a.pixf.buf, b.pixf.buf);
+        }
+    }
+    #[test]
+    fn label_band_matches_sequential_blends() {
+        let mut state = 0x9e3779b97f4a7c15u64;
+        let mut rnd = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        let colors = [
+            Rgba8::new(0, 0, 0, 255),
+            Rgba8::new(200, 30, 30, 128),
+            Rgba8::new(20, 20, 200, 90),
+        ];
+        for _ in 0..30 {
+            let (w, h) = (37usize, 23usize);
+            let rect = (3i32, 2i32, 35i32, 21i32);
+            let npix = ((rect.2 - rect.0) * (rect.3 - rect.1)) as usize;
+            let mut offsets = vec![0u32; npix + 1];
+            let mut seqs: Vec<Vec<(Rgba8, u8)>> = vec![Vec::new(); npix];
+            for seq in seqs.iter_mut() {
+                for _ in 0..(rnd() % 9) {
+                    seq.push((colors[(rnd() % 3) as usize], (rnd() % 256) as u8));
+                }
+            }
+            for i in 0..npix {
+                offsets[i + 1] = offsets[i] + seqs[i].len() as u32;
+            }
+            let init = |r: &mut RendererAgg| {
+                r.flush_clear();
+                for (i, px) in r.pixf.buf.chunks_exact_mut(4).enumerate() {
+                    px.copy_from_slice(&[(i * 37 % 256) as u8, (i * 91 % 256) as u8, 200, [255, 0, 77][i % 3]]);
+                }
+            };
+            // Multi-colour band.
+            let packed: Vec<u64> = seqs
+                .iter()
+                .flatten()
+                .map(|(c, a)| {
+                    c.r as u64 | (c.g as u64) << 8 | (c.b as u64) << 16 | (c.a as u64) << 24 | (*a as u64) << 32
+                })
+                .collect();
+            let mut a = RendererAgg::new(w as u32, h as u32, 100.0);
+            let mut b = RendererAgg::new(w as u32, h as u32, 100.0);
+            init(&mut a);
+            init(&mut b);
+            for (i, seq) in seqs.iter().enumerate() {
+                let x = rect.0 as usize + i % (rect.2 - rect.0) as usize;
+                let y = rect.1 as usize + i / (rect.2 - rect.0) as usize;
+                let o = (y * w + x) * 4;
+                let px: [u8; 4] = a.pixf.buf[o..o + 4].try_into().unwrap();
+                let out = simulate_blends(px, seq);
+                a.pixf.buf[o..o + 4].copy_from_slice(&out);
+            }
+            b.apply_label_band_multi(rect, &offsets, &packed);
+            assert_eq!(a.pixf.buf, b.pixf.buf);
+            // Single-colour band (first colour only).
+            let alphas: Vec<u8> = seqs.iter().flatten().map(|(_, a)| *a).collect();
+            let mut a = RendererAgg::new(w as u32, h as u32, 100.0);
+            let mut b = RendererAgg::new(w as u32, h as u32, 100.0);
+            init(&mut a);
+            init(&mut b);
+            for (i, seq) in seqs.iter().enumerate() {
+                let x = rect.0 as usize + i % (rect.2 - rect.0) as usize;
+                let y = rect.1 as usize + i / (rect.2 - rect.0) as usize;
+                let o = (y * w + x) * 4;
+                let px: [u8; 4] = a.pixf.buf[o..o + 4].try_into().unwrap();
+                let single: Vec<(Rgba8, u8)> = seq.iter().map(|(_, a)| (colors[0], *a)).collect();
+                let out = simulate_blends(px, &single);
+                a.pixf.buf[o..o + 4].copy_from_slice(&out);
+            }
+            b.apply_label_band(rect, &offsets, &alphas, colors[0]);
             assert_eq!(a.pixf.buf, b.pixf.buf);
         }
     }

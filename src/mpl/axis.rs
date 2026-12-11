@@ -442,11 +442,15 @@ impl Tick {
 
     /// `_copy_tick_props(src, self)`.
     pub fn copy_props_from(&mut self, src: &Tick) {
-        text_update_from(&mut self.label1.lk(), &src.label1.lk());
-        text_update_from(&mut self.label2.lk(), &src.label2.lk());
-        self.tick1line.lk().update_from(&src.tick1line.lk());
-        self.tick2line.lk().update_from(&src.tick2line.lk());
-        self.gridline.lk().update_from(&src.gridline.lk());
+        self.copy_props(&TickProps::of(src));
+    }
+
+    fn copy_props(&mut self, src: &TickProps) {
+        text_update_from(&mut self.label1.lk(), &src.label1);
+        text_update_from(&mut self.label2.lk(), &src.label2);
+        self.tick1line.lk().update_from(&src.tick1line);
+        self.tick2line.lk().update_from(&src.tick2line);
+        self.gridline.lk().update_from(&src.gridline);
         self.visible = src.visible;
         self.loc = src.loc;
         self.size = src.size;
@@ -457,6 +461,48 @@ impl Tick {
         self.tickdir = src.tickdir.clone();
     }
 
+}
+
+/// The properties `Tick::copy_props_from` copies, cloned once so many
+/// ticks can be created from them in parallel without locking the
+/// source tick's artists each time.
+struct TickProps {
+    label1: Text,
+    label2: Text,
+    tick1line: Line2D,
+    tick2line: Line2D,
+    gridline: Line2D,
+    visible: bool,
+    loc: f64,
+    size: f64,
+    width: f64,
+    base_pad: f64,
+    labelrotation: (String, f64),
+    zorder: f64,
+    tickdir: String,
+}
+
+impl TickProps {
+    fn of(src: &Tick) -> TickProps {
+        TickProps {
+            label1: src.label1.lk().clone(),
+            label2: src.label2.lk().clone(),
+            tick1line: src.tick1line.lk().clone(),
+            tick2line: src.tick2line.lk().clone(),
+            gridline: src.gridline.lk().clone(),
+            visible: src.visible,
+            loc: src.loc,
+            size: src.size,
+            width: src.width,
+            base_pad: src.base_pad,
+            labelrotation: src.labelrotation.clone(),
+            zorder: src.zorder,
+            tickdir: src.tickdir.clone(),
+        }
+    }
+}
+
+impl Tick {
     pub fn draw(&self, renderer: &mut Renderer, ctx: &TransCtx, clip: &ClipCtx, name: &str) {
         renderer.artist_start();
         if !self.visible {
@@ -743,20 +789,48 @@ impl Axis {
 
     /// `get_major_ticks(numticks)` growing the list.
     pub fn ensure_major_ticks(&mut self, n: usize) {
-        self.major_ticks_mut();
-        while self.major_ticks.as_ref().unwrap().len() < n {
-            let mut t = self.get_tick(true);
-            t.copy_props_from(&self.major_ticks.as_ref().unwrap()[0]);
-            self.major_ticks.as_mut().unwrap().push(t);
-        }
+        self.ensure_ticks(true, n);
     }
 
     pub fn ensure_minor_ticks(&mut self, n: usize) {
-        self.minor_ticks_mut();
-        while self.minor_ticks.as_ref().unwrap().len() < n {
-            let mut t = self.get_tick(false);
-            t.copy_props_from(&self.minor_ticks.as_ref().unwrap()[0]);
-            self.minor_ticks.as_mut().unwrap().push(t);
+        self.ensure_ticks(false, n);
+    }
+
+    fn ensure_ticks(&mut self, major: bool, n: usize) {
+        if major {
+            self.major_ticks_mut();
+        } else {
+            self.minor_ticks_mut();
+        }
+        let ticks = if major { self.major_ticks.as_ref().unwrap() } else { self.minor_ticks.as_ref().unwrap() };
+        if ticks.len() >= n {
+            return;
+        }
+        let missing = n - ticks.len();
+        let props = TickProps::of(&ticks[0]);
+        let kw = if major { self.major_tick_kw.clone() } else { self.minor_tick_kw.clone() };
+        let (is_x, clip_box) = (self.is_x, self.clip_box.clone());
+        // Creating thousands of ticks (each with five artists and many
+        // rc lookups) is the first draw of a mass-tick figure; do it in
+        // parallel chunks, appended in order.
+        let threads = crate::pool::threads();
+        let nchunks = if missing < 256 { 1 } else { (threads * 4).min(missing) };
+        let chunk_len = missing.div_ceil(nchunks);
+        let slots: Vec<Mutex<Vec<Tick>>> = (0..nchunks).map(|_| Mutex::new(Vec::new())).collect();
+        crate::pool::for_each(threads, (0..nchunks).collect(), |c| {
+            let count = chunk_len.min(missing - c * chunk_len);
+            let mut made = Vec::with_capacity(count);
+            for _ in 0..count {
+                let mut t = Tick::new(is_x, 0.0, major, &kw);
+                t.gridline.lk().base.clip_box = clip_box.clone();
+                t.copy_props(&props);
+                made.push(t);
+            }
+            *slots[c].lock().unwrap_or_else(|e| e.into_inner()) = made;
+        });
+        let ticks = if major { self.major_ticks.as_mut().unwrap() } else { self.minor_ticks.as_mut().unwrap() };
+        for slot in slots {
+            ticks.extend(slot.into_inner().unwrap_or_else(|e| e.into_inner()));
         }
     }
 
@@ -939,18 +1013,34 @@ impl Axis {
     }
 
     fn apply_labels(ticks: &mut [Tick], locs: &[f64], labels: &[String]) {
-        for (i, (&loc, label)) in locs.iter().zip(labels.iter()).enumerate() {
-            ticks[i].update_position(loc);
-            let mut l1 = ticks[i].label1.lk();
-            if l1.text != *label {
-                l1.text = label.clone();
-            }
-            drop(l1);
-            let mut l2 = ticks[i].label2.lk();
-            if l2.text != *label {
-                l2.text = label.clone();
+        fn apply(ticks: &mut [Tick], locs: &[f64], labels: &[String]) {
+            for (tick, (&loc, label)) in ticks.iter_mut().zip(locs.iter().zip(labels.iter())) {
+                tick.update_position(loc);
+                let mut l1 = tick.label1.lk();
+                if l1.text != *label {
+                    l1.text = label.clone();
+                }
+                drop(l1);
+                let mut l2 = tick.label2.lk();
+                if l2.text != *label {
+                    l2.text = label.clone();
+                }
             }
         }
+        let n = locs.len();
+        if n < 1024 {
+            apply(&mut ticks[..n], locs, labels);
+            return;
+        }
+        let threads = crate::pool::threads();
+        let chunk = n.div_ceil(threads * 4);
+        let pieces: Vec<(&mut [Tick], &[f64], &[String])> = ticks[..n]
+            .chunks_mut(chunk)
+            .zip(locs.chunks(chunk))
+            .zip(labels.chunks(chunk))
+            .map(|((t, l), s)| (t, l, s))
+            .collect();
+        crate::pool::for_each(threads, pieces, |(t, l, s)| apply(t, l, s));
     }
 
     /// Start an epoch in which repeated `update_ticks` calls with the
@@ -1385,6 +1475,9 @@ struct LabelPlan {
     anchors: Vec<(f64, f64)>,
     templates: Vec<Option<Arc<LabelTemplate>>>,
     bboxes: Vec<Option<Bbox>>,
+    /// missing-glyph warnings from templates built for this plan, to be
+    /// recorded on the calling thread (planning may run on workers)
+    notes: Vec<(Vec<u32>, String)>,
 }
 
 enum GridMode {
@@ -1516,6 +1609,107 @@ fn tick_point(is_x: bool, loc: f64, end: f64) -> (f64, f64) {
     }
 }
 
+
+/// Build one tick label template: the layout of `Text::get_layout` for a
+/// single unrotated line and the shaped glyphs, from one shaping (the
+/// layout metrics and the glyph items used to shape the text twice).
+/// Returns the template and the missing-glyph warning data (codepoints
+/// and font names) the metrics call would have recorded.
+fn make_label_template(
+    rep: &Text,
+    height_metrics: Option<(f64, f64, f64)>,
+    font: Option<&super::fonts::ResolvedFont>,
+    fts: Option<&[crate::font::FtFont]>,
+    text: &str,
+) -> (Arc<LabelTemplate>, Vec<u32>, String) {
+    let (clean, _ismath) = rep.preprocess_math(text);
+    let (glyphs, fonts, w, h, dd, missing, names) = match (font, fts) {
+        (Some(font), Some(fts)) => {
+            let refs: Vec<&crate::font::FtFont> = fts.iter().collect();
+            let warn: Vec<bool> = (0..fts.len()).map(|i| Some(i) == font.last_resort).collect();
+            let cps: Vec<u32> = clean.chars().map(|c| c as u32).collect();
+            let (items, adv, bbox, missing, seen) =
+                crate::font::face::layout_and_metrics_with_fallbacks(&refs, &cps, &warn);
+            let names = seen.iter().map(|&i| fts[i].sfnt().family_name.clone()).collect::<Vec<_>>().join(", ");
+            let glyphs = items
+                .into_iter()
+                .map(|(f, gid, dx, dy)| GlyphDraw { font: f, size: rep.fontproperties.size, gid, slant: 0.0, extend: 1.0, dx, dy })
+                .collect();
+            (
+                glyphs,
+                font.fonts.clone(),
+                adv as f64 / 64.0,
+                (bbox.y_max - bbox.y_min) as f64 / 64.0,
+                (-bbox.y_min) as f64 / 64.0,
+                missing,
+                names,
+            )
+        }
+        _ => (Vec::new(), Vec::new(), 0.0, 0.0, 0.0, Vec::new(), String::new()),
+    };
+    // Text::get_layout for one line at angle 0 (see text.rs): the line
+    // gap is 0, the multialignment offset is 0, and the rotated corners
+    // are the horizontal ones.
+    let (min_ascent, min_descent) = match height_metrics {
+        Some((a, d, _)) => (a, d),
+        None => (0.0, 0.0),
+    };
+    let mut d = dd;
+    let mut a = h - d;
+    match rep.linespacing {
+        None => {
+            a = super::text::pymax(a, min_ascent);
+            d = super::text::pymax(d, min_descent);
+        }
+        Some(ls) => {
+            let line_height = ls * (min_ascent + min_descent);
+            let leading = line_height - (a + d);
+            a += leading / 2.0;
+            d += leading / 2.0;
+        }
+    }
+    let baseline = a;
+    let descent = d;
+    let (xmin, xmax) = (super::text::pymin(0.0, w), super::text::pymax(0.0, w));
+    let (ymin, ymax) = (super::text::pymin(-a - d, 0.0), super::text::pymax(-a - d, 0.0));
+    let (width_rot, height_rot) = (xmax - xmin, ymax - ymin);
+    let (offsetx, offsety) = if rep.rotation_mode != "anchor" {
+        // ha_for_angle(0) and va_for_angle(0) are both "center".
+        let halign = if rep.rotation_mode == "xtick" { "center" } else { rep.ha.as_str() };
+        let valign = if rep.rotation_mode == "ytick" { "center" } else { rep.va.as_str() };
+        let offsetx = match halign {
+            "left" => xmin,
+            "right" => xmax,
+            _ => (xmin + xmax) / 2.0,
+        };
+        let offsety = match valign {
+            "bottom" => ymin,
+            "top" => ymax,
+            "center" => (ymin + ymax) / 2.0,
+            "baseline" => ymin + descent,
+            _ => ymin + height_rot - baseline / 2.0,
+        };
+        (offsetx, offsety)
+    } else {
+        let ox = match rep.ha.as_str() {
+            "left" => 0.0,
+            "right" => w,
+            _ => (0.0 + w) / 2.0,
+        };
+        let oy = match rep.va.as_str() {
+            "bottom" => -a - d,
+            "top" => 0.0,
+            "center" => (-a - d + 0.0) / 2.0,
+            "baseline" => 0.0 - baseline,
+            _ => 0.0 - baseline / 2.0,
+        };
+        (ox, oy)
+    };
+    let bbox = Bbox::from_bounds(xmin - offsetx, ymin - offsety, width_rot, height_rot);
+    let line_xy = (0.0 - offsetx, -a - offsety);
+    (Arc::new(LabelTemplate { bbox, line_xy, glyphs, fonts }), missing, names)
+}
+
 impl Axis {
     /// Plan the mass-tick fast path for the selected ticks, if it applies.
     /// Returns the plan and, when every visible label is fast/skipped,
@@ -1548,7 +1742,14 @@ impl Axis {
             }
             let visible: Vec<usize> = indices.clone();
             visible_total += visible.len();
-            let set = self.plan_tick_set(renderer, ctx, clip, major, visible)?;
+            let mut set = self.plan_tick_set(renderer, ctx, clip, major, visible)?;
+            for label in [&mut set.label1, &mut set.label2] {
+                if let LabelMode::Fast(l) = label {
+                    for (missing, names) in l.notes.drain(..) {
+                        super::renderer::note_missing_glyph_names(missing, names);
+                    }
+                }
+            }
             sets.push(set);
         }
         if visible_total < MIN_TICKS || sets.is_empty() {
@@ -1690,17 +1891,70 @@ impl Axis {
         if locs.iter().any(|v| !v.is_finite()) {
             return None;
         }
-        let grid = self.plan_grid(renderer, ctx, clip, ticks, &indices, &locs);
-        let mark1 = self.plan_mark(renderer, ctx, clip, ticks, &indices, &locs, 1);
-        let mark2 = self.plan_mark(renderer, ctx, clip, ticks, &indices, &locs, 2);
-        let label1 = self.plan_label(renderer, ctx, ticks, &indices, &locs, 1);
-        let label2 = self.plan_label(renderer, ctx, ticks, &indices, &locs, 2);
+        // Label anchors on this thread, in one batch: transforming a
+        // point can evaluate a scale through the Python scale hook,
+        // which needs the GIL the calling thread holds while it waits
+        // for the parallel plan below -- a worker doing it deadlocks.
+        let anchors = |side: u8| -> Vec<(f64, f64)> {
+            let rep_label = if side == 1 { &ticks[indices[0]].label1 } else { &ticks[indices[0]].label2 };
+            let transform = ctx.trans.resolve(&rep_label.lk().base.transform);
+            let end = if side == 1 { 0.0 } else { 1.0 };
+            let pts: Vec<[f64; 2]> = locs
+                .iter()
+                .map(|&loc| {
+                    let p = tick_point(self.is_x, loc, end);
+                    [p.0, p.1]
+                })
+                .collect();
+            transform.transform_points(&pts).into_iter().map(|p| (p[0], p[1])).collect()
+        };
+        let (anchors1, anchors2) = (anchors(1), anchors(2));
+        // The five components validate thousands of ticks each and are
+        // independent (planning reads the renderer and the ticks, and
+        // the label template cache is locked), so plan them in parallel.
+        let (grid, mark1, mark2, label1, label2) = if indices.len() < 1024 {
+            (
+                self.plan_grid(renderer, ctx, clip, ticks, &indices, &locs),
+                self.plan_mark(renderer, ctx, clip, ticks, &indices, &locs, 1),
+                self.plan_mark(renderer, ctx, clip, ticks, &indices, &locs, 2),
+                self.plan_label(renderer, ctx, ticks, &indices, &locs, 1, anchors1),
+                self.plan_label(renderer, ctx, ticks, &indices, &locs, 2, anchors2),
+            )
+        } else {
+            let slots: (
+                Mutex<Option<GridMode>>,
+                Mutex<Option<MarkMode>>,
+                Mutex<Option<MarkMode>>,
+                Mutex<Option<LabelMode>>,
+                Mutex<Option<LabelMode>>,
+            ) = Default::default();
+            let renderer_ref: &Renderer = renderer;
+            crate::pool::for_each(crate::pool::threads(), (0..5).collect(), |task| match task {
+                0 => *slots.0.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(self.plan_grid(renderer_ref, ctx, clip, ticks, &indices, &locs)),
+                1 => *slots.1.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(self.plan_mark(renderer_ref, ctx, clip, ticks, &indices, &locs, 1)),
+                2 => *slots.2.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(self.plan_mark(renderer_ref, ctx, clip, ticks, &indices, &locs, 2)),
+                3 => *slots.3.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(self.plan_label(renderer_ref, ctx, ticks, &indices, &locs, 1, anchors1.clone())),
+                _ => *slots.4.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(self.plan_label(renderer_ref, ctx, ticks, &indices, &locs, 2, anchors2.clone())),
+            });
+            (
+                slots.0.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap(),
+                slots.1.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap(),
+                slots.2.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap(),
+                slots.3.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap(),
+                slots.4.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap(),
+            )
+        };
         Some(TickSetPlan { major, indices, grid, mark1, mark2, label1, label2 })
     }
 
     fn plan_grid(
         &self,
-        renderer: &mut Renderer,
+        renderer: &Renderer,
         ctx: &AxisCtx,
         clip: &ClipCtx,
         ticks: &[Tick],
@@ -1854,7 +2108,7 @@ impl Axis {
 
     fn plan_mark(
         &self,
-        renderer: &mut Renderer,
+        renderer: &Renderer,
         ctx: &AxisCtx,
         clip: &ClipCtx,
         ticks: &[Tick],
@@ -1919,12 +2173,13 @@ impl Axis {
 
     fn plan_label(
         &self,
-        renderer: &mut Renderer,
+        renderer: &Renderer,
         ctx: &AxisCtx,
         ticks: &[Tick],
         indices: &[usize],
         locs: &[f64],
         side: u8,
+        anchors: Vec<(f64, f64)>,
     ) -> LabelMode {
         let rep_label = if side == 1 { &ticks[indices[0]].label1 } else { &ticks[indices[0]].label2 };
         let rep = rep_label.lk().clone();
@@ -1960,102 +2215,403 @@ impl Axis {
             super::rc::rc_version().hash(&mut h);
             h.finish()
         };
-        let transform = ctx.trans.resolve(&rep.base.transform);
         let end = if side == 1 { 0.0 } else { 1.0 };
-        let mut anchors = Vec::with_capacity(indices.len());
         let mut templates: Vec<Option<Arc<LabelTemplate>>> = Vec::with_capacity(indices.len());
-        let mut bboxes: Vec<Option<Bbox>> = Vec::with_capacity(indices.len());
+        let mut notes: Vec<(Vec<u32>, String)> = Vec::new();
+        // (position, text) of labels whose template is not cached yet
+        let mut misses: Vec<(usize, String)> = Vec::new();
+        // One lock of the template cache for the whole plan (it was taken
+        // per label).
+        let cache = self.label_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = cache.map.get(&fingerprint);
         for (k, &i) in indices.iter().enumerate() {
             let l = if side == 1 { &ticks[i].label1 } else { &ticks[i].label2 };
-            let p = tick_point(self.is_x, locs[k], end);
-            let anchor = transform.transform_point(p.0, p.1);
+            let anchor = anchors[k];
             if !anchor.0.is_finite() || !anchor.1.is_finite() {
                 return LabelMode::Original;
             }
-            anchors.push(anchor);
-            let template = {
-                let t = l.lk();
-                let loc = locs[k];
-                let data_ok = if self.is_x { t.x == loc && t.y == end } else { t.y == loc && t.x == end };
-                if !text_style_eq(&t, &rep) || !data_ok {
-                    return LabelMode::Original;
-                }
-                if t.text.is_empty() {
-                    None
-                } else if t.text.contains('\n') || t.text.contains('$') {
-                    return LabelMode::Original;
-                } else {
-                    Some(self.label_template(renderer, ctx, &rep, fingerprint, &t.text))
-                }
-            };
-            let Some(template) = template else {
+            let t = l.lk();
+            let loc = locs[k];
+            let data_ok = if self.is_x { t.x == loc && t.y == end } else { t.y == loc && t.x == end };
+            if !text_style_eq(&t, &rep) || !data_ok {
+                return LabelMode::Original;
+            }
+            if t.text.is_empty() {
                 templates.push(None);
-                bboxes.push(rep.base.in_layout.then(|| Bbox::from_bounds(anchor.0, anchor.1, 0.0, 0.0)));
-                continue;
-            };
-            bboxes.push(rep.base.in_layout.then(|| template.bbox.translated(anchor.0, anchor.1)));
-            templates.push(Some(template));
+            } else if t.text.contains('\n') || t.text.contains('$') {
+                return LabelMode::Original;
+            } else if let Some(template) = cached.and_then(|m| m.get(t.text.as_str())) {
+                templates.push(Some(template.clone()));
+            } else {
+                misses.push((k, t.text.clone()));
+                templates.push(None);
+            }
         }
+        drop(cache);
+        if !misses.is_empty() {
+            // Build each distinct missing template once, in parallel:
+            // the first draw of a mass-tick figure otherwise shapes ten
+            // thousand labels one after another (twice each, for the
+            // layout metrics and the glyphs).
+            let mut distinct: Vec<String> = Vec::new();
+            let mut distinct_of: Vec<usize> = Vec::with_capacity(misses.len());
+            {
+                let mut index: HashMap<&str, usize, super::FastBuildHasher> = HashMap::default();
+                for (_, text) in &misses {
+                    let d = *index.entry(text.as_str()).or_insert_with(|| {
+                        distinct.push(text.clone());
+                        distinct.len() - 1
+                    });
+                    distinct_of.push(d);
+                }
+            }
+            let font = super::fonts::resolve_font(&rep.fontproperties);
+            let height_metrics = rep.font_height_metrics(ctx.dpi);
+            let built: Vec<Mutex<Option<(Arc<LabelTemplate>, Vec<u32>, String)>>> =
+                (0..distinct.len()).map(|_| Mutex::new(None)).collect();
+            let threads = crate::pool::threads();
+            let nchunks = if distinct.len() < 64 { 1 } else { (threads * 4).min(distinct.len()) };
+            let chunk_len = distinct.len().div_ceil(nchunks);
+            let chunks: Vec<(usize, usize)> = (0..nchunks)
+                .map(|c| (c * chunk_len, ((c + 1) * chunk_len).min(distinct.len())))
+                .filter(|(lo, hi)| lo < hi)
+                .collect();
+            let (rep_ref, font_ref, built_ref, distinct_ref) = (&rep, &font, &built, &distinct);
+            let renderer_dpi = renderer.dpi;
+            crate::pool::for_each(threads, chunks, |(lo, hi)| {
+                let fts = font_ref.as_ref().map(|f| f.ft_fonts(rep_ref.fontproperties.size, renderer_dpi));
+                for d in lo..hi {
+                    let made = make_label_template(rep_ref, height_metrics, font_ref.as_deref(), fts.as_deref(), &distinct_ref[d]);
+                    *built_ref[d].lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
+                }
+            });
+            let mut made: Vec<Arc<LabelTemplate>> = Vec::with_capacity(distinct.len());
+            for slot in built {
+                let (template, missing, names) = slot.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap();
+                if !missing.is_empty() {
+                    notes.push((missing, names));
+                }
+                made.push(template);
+            }
+            {
+                let mut cache = self.label_cache.lock().unwrap_or_else(|e| e.into_inner());
+                let total: usize = cache.map.values().map(|m| m.len()).sum();
+                if total > 65536 {
+                    cache.map.clear();
+                }
+                let entry = cache.map.entry(fingerprint).or_default();
+                for (text, template) in distinct.iter().zip(&made) {
+                    entry.insert(text.clone(), template.clone());
+                }
+            }
+            for ((k, _), d) in misses.iter().zip(&distinct_of) {
+                templates[*k] = Some(made[*d].clone());
+            }
+        }
+        let bboxes: Vec<Option<Bbox>> = anchors
+            .iter()
+            .zip(&templates)
+            .map(|(anchor, template)| {
+                rep.base.in_layout.then(|| match template {
+                    Some(t) => t.bbox.translated(anchor.0, anchor.1),
+                    None => Bbox::from_bounds(anchor.0, anchor.1, 0.0, 0.0),
+                })
+            })
+            .collect();
         let mut gc = GcState::default();
         gc.set_foreground(rep.color);
         gc.set_alpha(rep.base.alpha);
         gc.antialiased = rep.antialiased;
         gc.snap = rep.base.snap;
         gc.url = rep.base.url.clone();
-        LabelMode::Fast(Box::new(LabelPlan { gc, anchors, templates, bboxes }))
+        LabelMode::Fast(Box::new(LabelPlan { gc, anchors, templates, bboxes, notes }))
     }
 
-    fn label_template(
-        &self,
-        renderer: &mut Renderer,
-        ctx: &AxisCtx,
-        rep: &Text,
-        fingerprint: u64,
-        text: &str,
-    ) -> Arc<LabelTemplate> {
-        {
-            let cache = self.label_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(t) = cache.map.get(&fingerprint).and_then(|m| m.get(text)) {
-                return t.clone();
+    /// The label-band draw of `draw_fast_ticks` (see there): true when it
+    /// drew everything (gridline boundaries, marks, labels), false when
+    /// it drew nothing and the caller draws per tick as before.  The
+    /// gridline interior, if any, has already been drawn by the caller.
+    fn try_draw_label_band(&self, plan: &FastPlan, renderer: &mut Renderer, ctx: &AxisCtx, clip: &ClipCtx) -> bool {
+        let _ = (ctx, clip);
+        // Every component fast or skipped, and enough label glyphs.
+        let mut glyph_count = 0usize;
+        for set in &plan.sets {
+            if matches!(set.grid, GridMode::Original)
+                || matches!(set.mark1, MarkMode::Original)
+                || matches!(set.mark2, MarkMode::Original)
+                || matches!(set.label1, LabelMode::Original)
+                || matches!(set.label2, LabelMode::Original)
+            {
+                return false;
             }
-        }
-        let mut tmp = rep.clone();
-        tmp.text = text.to_string();
-        let layout = tmp.get_layout(renderer, ctx.trans);
-        let (line_xy, glyphs, fonts) = if layout.lines.len() == 1 {
-            let (clean, _ismath) = tmp.preprocess_math(&layout.lines[0].text);
-            match super::fonts::resolve_font(&rep.fontproperties) {
-                Some(font) => {
-                    let fts = font.ft_fonts(rep.fontproperties.size, renderer.dpi);
-                    let refs: Vec<&crate::font::FtFont> = fts.iter().collect();
-                    let cps: Vec<u32> = clean.chars().map(|c| c as u32).collect();
-                    let glyphs = crate::font::face::layout_items_with_fallbacks(&refs, &cps)
-                        .into_iter()
-                        .map(|(f, gid, dx, dy)| GlyphDraw {
-                            font: f,
-                            size: rep.fontproperties.size,
-                            gid,
-                            slant: 0.0,
-                            extend: 1.0,
-                            dx,
-                            dy,
-                        })
-                        .collect();
-                    (layout.lines[0].xy, glyphs, font.fonts.clone())
+            for label in [&set.label1, &set.label2] {
+                if let LabelMode::Fast(l) = label {
+                    glyph_count += l.templates.iter().flatten().map(|t| t.glyphs.len()).sum::<usize>();
                 }
-                None => (layout.lines[0].xy, Vec::new(), Vec::new()),
             }
-        } else {
-            ((0.0, 0.0), Vec::new(), Vec::new())
-        };
-        let template = Arc::new(LabelTemplate { bbox: layout.bbox, line_xy, glyphs, fonts });
-        let mut cache = self.label_cache.lock().unwrap_or_else(|e| e.into_inner());
-        let total: usize = cache.map.values().map(|m| m.len()).sum();
-        if total > 65536 {
-            cache.map.clear();
         }
-        cache.map.entry(fingerprint).or_default().insert(text.to_string(), template.clone());
-        template
+        if glyph_count < 2048 {
+            return false;
+        }
+        let (canvas_w, canvas_h) = (renderer.agg.width as i32, renderer.agg.height as i32);
+        // Resolve every label glyph in draw order (set, tick, side), as
+        // the per-tick draw interleaves them.  Resolution, counting and
+        // filling run in parallel over chunks of labels; chunk results
+        // are merged in order, so each pixel's blend sequence is exact.
+        struct Emitted {
+            bm: Arc<super::renderer::CachedGlyph>,
+            left: i32,
+            top: i32,
+            color: crate::agg::pixfmt::Rgba8,
+        }
+        struct Entry<'a> {
+            t: &'a LabelTemplate,
+            x: f64,
+            y: f64,
+            color: crate::agg::pixfmt::Rgba8,
+            antialiased: bool,
+        }
+        let mut entries: Vec<Entry> = Vec::new();
+        for set in &plan.sets {
+            for k in 0..set.indices.len() {
+                for label in [&set.label1, &set.label2] {
+                    let LabelMode::Fast(l) = label else { continue };
+                    let Some(t) = &l.templates[k] else { continue };
+                    let color = l.gc.to_agg().color.to_rgba8();
+                    if color.is_transparent() {
+                        continue;
+                    }
+                    let (ax, ay) = l.anchors[k];
+                    entries.push(Entry {
+                        t,
+                        x: t.line_xy.0 + ax,
+                        y: renderer.height - (t.line_xy.1 + ay),
+                        color,
+                        antialiased: l.gc.antialiased,
+                    });
+                }
+            }
+        }
+        let threads = crate::backend::renderer_agg::collection_threads();
+        let nchunks = if glyph_count >= 8192 { threads } else { 1 };
+        let chunk_len = entries.len().div_ceil(nchunks).max(1);
+        let chunks: Vec<&[Entry]> = entries.chunks(chunk_len).collect();
+        let (height, dpi) = (renderer.height, renderer.dpi);
+        let resolved: std::sync::Mutex<Vec<Option<(Vec<Emitted>, Vec<crate::agg::pixfmt::Rgba8>, Option<(i32, i32, i32, i32)>)>>> =
+            std::sync::Mutex::new((0..chunks.len()).map(|_| None).collect());
+        crate::pool::for_each(threads, (0..chunks.len()).collect(), |ci| {
+            let mut emitted: Vec<Emitted> = Vec::new();
+            let mut colors: Vec<crate::agg::pixfmt::Rgba8> = Vec::new();
+            let mut rect: Option<(i32, i32, i32, i32)> = None;
+            for e in chunks[ci] {
+                if !colors.contains(&e.color) {
+                    colors.push(e.color);
+                }
+                for gl in &e.t.glyphs {
+                    let Some((bm, left, top)) =
+                        super::renderer::glyph_stamp_at(height, dpi, &e.t.fonts, gl, e.x, e.y, e.antialiased)
+                    else {
+                        continue;
+                    };
+                    let (x1, y1) = (left + bm.bm.width as i32, top + bm.bm.rows as i32);
+                    rect = Some(match rect {
+                        None => (left, top, x1, y1),
+                        Some(r) => (r.0.min(left), r.1.min(top), r.2.max(x1), r.3.max(y1)),
+                    });
+                    emitted.push(Emitted { bm, left, top, color: e.color });
+                }
+            }
+            resolved.lock().unwrap_or_else(|e| e.into_inner())[ci] = Some((emitted, colors, rect));
+        });
+        let mut emitted: Vec<Emitted> = Vec::with_capacity(glyph_count);
+        let mut colors: Vec<crate::agg::pixfmt::Rgba8> = Vec::new();
+        let mut rect: Option<(i32, i32, i32, i32)> = None;
+        for part in resolved.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            let (mut part_emitted, part_colors, part_rect) = part.unwrap();
+            emitted.append(&mut part_emitted);
+            for c in part_colors {
+                if !colors.contains(&c) {
+                    colors.push(c);
+                }
+            }
+            if let Some(r) = part_rect {
+                rect = Some(match rect {
+                    None => r,
+                    Some(a) => (a.0.min(r.0), a.1.min(r.1), a.2.max(r.2), a.3.max(r.3)),
+                });
+            }
+        }
+        let Some(rect) = rect else { return false };
+        let rect = (rect.0.max(0), rect.1.max(0), rect.2.min(canvas_w), rect.3.min(canvas_h));
+        if rect.2 <= rect.0 || rect.3 <= rect.1 {
+            return false;
+        }
+        // The labels may move after the gridlines and marks only when
+        // their rectangle meets neither's.
+        let disjoint = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+            a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1
+        };
+        for set in &plan.sets {
+            if let GridMode::Fast(g) = &set.grid {
+                if g.draw.iter().any(|&d| d) && !disjoint(rect, g.clip) {
+                    return false;
+                }
+            }
+            for mark in [&set.mark1, &set.mark2] {
+                if let MarkMode::Fast(m) = mark {
+                    let b = m.stamp.bounds();
+                    if b.0 > b.2 || b.1 > b.3 || m.points.is_empty() {
+                        continue;
+                    }
+                    let (mut dx0, mut dy0, mut dx1, mut dy1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+                    for &(dx, dy) in &m.points {
+                        dx0 = dx0.min(dx);
+                        dy0 = dy0.min(dy);
+                        dx1 = dx1.max(dx);
+                        dy1 = dy1.max(dy);
+                    }
+                    let clip = renderer.agg.marker_clip_rect(m.cliprect);
+                    let mr = (
+                        (b.0 + dx0).max(clip.0),
+                        (b.1 + dy0).max(clip.1),
+                        (b.2 + dx1 + 1).min(clip.2),
+                        (b.3 + dy1 + 1).min(clip.3),
+                    );
+                    if mr.2 > mr.0 && mr.3 > mr.1 && !disjoint(rect, mr) {
+                        return false;
+                    }
+                }
+            }
+        }
+        // Count, then fill, each pixel's blend sequence in draw order.
+        let (rw, rh) = ((rect.2 - rect.0) as usize, (rect.3 - rect.1) as usize);
+        let npix = rw * rh;
+        let each_cover = |e: &Emitted, f: &mut dyn FnMut(usize, u8)| {
+            let img_w = e.bm.bm.width as usize;
+            for &(row, x0, x1) in &e.bm.spans {
+                let y = e.top + row;
+                if y < rect.1 || y >= rect.3 {
+                    continue;
+                }
+                let start = row as usize * img_w + x0 as usize;
+                for (j, &cover) in e.bm.bm.buffer[start..start + (x1 - x0) as usize].iter().enumerate() {
+                    let x = e.left + x0 + j as i32;
+                    if x < rect.0 || x >= rect.2 {
+                        continue;
+                    }
+                    let alpha = crate::agg::pixfmt::mult_cover(e.color.a, cover);
+                    if alpha != 0 {
+                        f((y - rect.1) as usize * rw + (x - rect.0) as usize, alpha);
+                    }
+                }
+            }
+        };
+        let echunk_len = emitted.len().div_ceil(nchunks).max(1);
+        let echunks: Vec<&[Emitted]> = emitted.chunks(echunk_len).collect();
+        let counts: std::sync::Mutex<Vec<Option<Vec<u32>>>> =
+            std::sync::Mutex::new((0..echunks.len()).map(|_| None).collect());
+        crate::pool::for_each(threads, (0..echunks.len()).collect(), |ci| {
+            let mut c = vec![0u32; npix];
+            for e in echunks[ci] {
+                each_cover(e, &mut |i, _| c[i] += 1);
+            }
+            counts.lock().unwrap_or_else(|e| e.into_inner())[ci] = Some(c);
+        });
+        let counts: Vec<Vec<u32>> = counts
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .into_iter()
+            .map(|c| c.unwrap())
+            .collect();
+        let mut offsets = vec![0u32; npix + 1];
+        for c in &counts {
+            for i in 0..npix {
+                offsets[i + 1] += c[i];
+            }
+        }
+        for i in 0..npix {
+            offsets[i + 1] += offsets[i];
+        }
+        let total = offsets[npix] as usize;
+        // Each chunk's write cursor per pixel: the pixel's offset plus
+        // what earlier chunks contributed, preserving draw order.
+        let mut cursors: Vec<Vec<u32>> = Vec::with_capacity(counts.len());
+        let mut running: Vec<u32> = offsets[..npix].to_vec();
+        for c in &counts {
+            cursors.push(running.clone());
+            for i in 0..npix {
+                running[i] += c[i];
+            }
+        }
+        // Gridline boundaries and marks, in the original order.
+        for set in &plan.sets {
+            for k in 0..set.indices.len() {
+                if let GridMode::Fast(g) = &set.grid {
+                    if g.draw[k] {
+                        let (dx, dy) = if plan.vertical { (g.offsets[k], 0) } else { (0, g.offsets[k]) };
+                        let stamp = &g.stamps[g.stamp_idx[k]];
+                        match plan.interior {
+                            None => renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, None, None),
+                            Some(interior) => {
+                                if plan.vertical {
+                                    renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, Some((i32::MIN, interior.0)), None);
+                                    renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, Some((interior.1, i32::MAX)), None);
+                                } else {
+                                    renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, None, Some((i32::MIN, interior.0)));
+                                    renderer.agg.apply_cover_stamp(stamp, dx, dy, g.clip, None, Some((interior.1, i32::MAX)));
+                                }
+                            }
+                        }
+                    }
+                }
+                for mark in [&set.mark1, &set.mark2] {
+                    if let MarkMode::Fast(m) = mark {
+                        let (dx, dy) = m.points[k];
+                        renderer.agg.stamp_marker(&m.stamp, dx, dy, m.cliprect);
+                    }
+                }
+            }
+        }
+        if colors.len() == 1 {
+            // Every slot is written by the fill (cursors partition the
+            // sequence), so it need not be initialized first.
+            let mut alphas: Vec<u8> = Vec::with_capacity(total);
+            // SAFETY: see above.
+            unsafe { alphas.set_len(total) };
+            let ptr = alphas.as_mut_ptr() as usize;
+            crate::pool::for_each(threads, (0..echunks.len()).collect(), |ci| {
+                let mut cursor = cursors[ci].clone();
+                for e in echunks[ci] {
+                    each_cover(e, &mut |i, alpha| {
+                        // SAFETY: chunk cursors write disjoint slots.
+                        unsafe { *(ptr as *mut u8).add(cursor[i] as usize) = alpha };
+                        cursor[i] += 1;
+                    });
+                }
+            });
+            renderer.agg.apply_label_band(rect, &offsets, &alphas, colors[0]);
+        } else {
+            let mut packed: Vec<u64> = Vec::with_capacity(total);
+            // SAFETY: as above.
+            unsafe { packed.set_len(total) };
+            let ptr = packed.as_mut_ptr() as usize;
+            crate::pool::for_each(threads, (0..echunks.len()).collect(), |ci| {
+                let mut cursor = cursors[ci].clone();
+                for e in echunks[ci] {
+                    let base = e.color.r as u64
+                        | (e.color.g as u64) << 8
+                        | (e.color.b as u64) << 16
+                        | (e.color.a as u64) << 24;
+                    each_cover(e, &mut |i, alpha| {
+                        // SAFETY: chunk cursors write disjoint slots.
+                        unsafe { *(ptr as *mut u64).add(cursor[i] as usize) = base | (alpha as u64) << 32 };
+                        cursor[i] += 1;
+                    });
+                }
+            });
+            renderer.agg.apply_label_band_multi(rect, &offsets, &packed);
+        }
+        true
     }
 
     /// Draw the selected ticks with a plan from `plan_fast_ticks`.
@@ -2103,6 +2659,15 @@ impl Axis {
                     }
                 }
             }
+        }
+        // Mass tick labels overlap heavily in a thin band: when every
+        // component is fast/skipped and the labels' pixel rectangle is
+        // disjoint from the gridline and tick-mark rectangles (so moving
+        // the labels after them changes no pixel), collect each band
+        // pixel's blend sequence in draw order and fold it once
+        // (`apply_label_band`) instead of blending every glyph span.
+        if self.try_draw_label_band(plan, renderer, ctx, clip) {
+            return;
         }
         for set in &plan.sets {
             let ticks = if set.major { self.major_ticks.as_deref() } else { self.minor_ticks.as_deref() };
