@@ -22,7 +22,8 @@ import matplotlib.pyplot as plt   # your existing code, unchanged
 
 ## Highlights
 
-- **New in [0.0.9][rn-009].** [Draw grouped boxplots](#grouped-boxplots-from-summary-statistics) from precomputed statistics with a shared fill per group and a vertical label for every box.
+- **New in [0.1.0][rn-010].** [Faster imports and bounded caches](#startup-and-memory), fixes for retained figures, and [optional reuse of unchanged Agg frames](#reusing-static-agg-frames).
+- **[Grouped boxplots](#grouped-boxplots-from-summary-statistics).** Draw boxes from summary statistics with a shared fill per group and a vertical label for every box.
 - **Drop-in replacement.** It implements the Matplotlib 3.11 API, both `pyplot` and the object-oriented interface. A single call makes `import matplotlib` and `import mpl_toolkits` load matplotlib-rs. You can also run an unmodified script with `python -m matplotlib_rs script.py`.
 - **Identical output.** In every test case, PNG output is pixel-identical to Matplotlib 3.11.2, and SVG, PDF and EPS output matches the reference content.
 - **Fast.** A bar chart with 20,000 bars is built and drawn 77× faster than with Matplotlib. A typical 2 × 2 figure with legends saves 6–7× faster, and 50,000 boxplots draw over 300× faster. Rasterization, colormapping, resampling, histograms, contours and PNG compression all run on multiple threads.
@@ -55,7 +56,7 @@ If one of these packages is missing, the feature raises an `ImportError` that ex
 **Building from source** needs a stable Rust toolchain and a C compiler (gcc or clang on Linux, MSVC on Windows). pip uses maturin to compile the Rust extension and the bundled qhull:
 
 ```bash
-git clone --branch v0.0.9 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.1.0 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m pip install .
 ```
@@ -184,12 +185,12 @@ Matplotlib aliases and built-in file backend selection work without importing
 NumPy. Reading `rcParams` or using a plotting function loads the associated
 configuration and plotting modules on demand.
 
-In 50 fresh CPython 3.12 processes on Linux, the quick start through
-`import matplotlib.pyplot as plt` and `plt.get_backend()` took **1.72 ms**
-at the median and 4.96 ms at the slowest. Including the first three-point plot
+In a development benchmark with 50 fresh CPython 3.12 processes on Linux,
+importing the package, installing aliases, selecting Agg, importing pyplot
+and checking the backend took **1.72 ms** at the median and 4.96 ms at the slowest. Including the first three-point plot
 and draw took 243 ms at the median. Set `MPLBACKEND` and configuration paths
 before importing. For long-running jobs, close finished figures with
-`plt.close(fig)`. See the [startup and memory tests](docs/benchmarks/startup.md)
+`plt.close(fig)`. See the [startup and memory tests][bench-startup]
 for timings, cache limits and checks for retained figures.
 
 ### Reusing static Agg frames
@@ -211,7 +212,7 @@ Saving, active layout engines and draw-event listeners bypass reuse.
 Leave the cache off (the default) for artists with per-draw side effects.
 Use `fig.canvas.set_redraw_cache(False)` to disable it.
 
-See the [large-data benchmarks](docs/benchmarks/large-redraw.md) for separate
+See the [large-data benchmarks][bench-redraw] for separate
 first-render and unchanged-redraw timings. Line, polygon, mesh and segment
 optimizations apply automatically on eligible Agg draws.
 
@@ -381,6 +382,7 @@ See the [CI/CD documentation][ci-doc] for details.
 
 | Version | Highlights |
 | --- | --- |
+| [0.1.0][rn-010] | Faster startup, large-data rendering optimizations, opt-in static redraws and memory fixes |
 | [0.0.9][rn-009] | Grouped boxplots from summary statistics, faster tick layout and glyph rendering |
 | [0.0.8][rn-008] | Windows wheels, CPython 3.14 and 3.15, and improved FreeType compatibility |
 | [0.0.7][rn-007] | Reusable worker threads, shared vertex buffers, faster legend placement and text layout |
@@ -391,7 +393,7 @@ See the [CI/CD documentation][ci-doc] for details.
 | [0.0.2][rn-002] | Faster creation of many boxplots; GitHub Actions CI/CD |
 | [0.0.1][release-001] | First release, with a full validation report |
 
-matplotlib-rs is in early development, and version numbers follow `0.0.x`. The public API follows Matplotlib 3.11.2.
+The distribution version is `0.1.0`. The public API and `matplotlib_rs.__version__` follow Matplotlib 3.11.2.
 
 ## License
 
@@ -432,6 +434,9 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [rn-005]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.5.md
 [rn-006]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.6.md
 [rn-007]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.7.md
+[rn-010]: https://github.com/g21589/matplotlib-rs/blob/v0.1.0/docs/releases/0.1.0.md
+[bench-startup]: https://github.com/g21589/matplotlib-rs/blob/v0.1.0/docs/benchmarks/startup.md
+[bench-redraw]: https://github.com/g21589/matplotlib-rs/blob/v0.1.0/docs/benchmarks/large-redraw.md
 [rn-009]: https://github.com/g21589/matplotlib-rs/blob/v0.0.9/docs/releases/0.0.9.md
 [bench-grouped]: https://github.com/g21589/matplotlib-rs/blob/v0.0.9/tests/bench/README.md
 [rn-008]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.8.md
