@@ -397,6 +397,9 @@ class Text(Artist):
 
         fontproperties = str(self._fontproperties)
         if fontproperties not in Text._charsize_cache:
+            # TextBox hit testing can encounter a different font each frame.
+            if len(Text._charsize_cache) >= 128:
+                Text._charsize_cache.clear()
             Text._charsize_cache[fontproperties] = dict()
 
         charsize_cache = Text._charsize_cache[fontproperties]
@@ -409,6 +412,9 @@ class Text(Artist):
         self.set_text(text)
         bb = self.get_window_extent()
 
+        # Keep the local widths through this lookup, even for large alphabets.
+        if len(charsize_cache) > 512:
+            Text._charsize_cache.pop(fontproperties, None)
         size_accum = np.cumsum([0] + [charsize_cache[x] for x in text])
         std_x = x - bb.x0
         return (np.abs(size_accum - std_x)).argmin()

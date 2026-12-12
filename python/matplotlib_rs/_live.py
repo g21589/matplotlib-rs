@@ -6,6 +6,8 @@ they carry a ``_rs_spec`` that tells the Rust renderer which symbolic
 transform they stand for, so that artists using them are drawn with the
 exact same transform evaluation as matplotlib.
 """
+import weakref
+
 import numpy as np
 
 from .transforms import (
@@ -149,19 +151,32 @@ class PyTransformRef:
     """A transform handed to the Rust core by reference (compared by identity,
     so that replacing it by an equal transform is still pushed)."""
 
-    __slots__ = ("t",)
+    # A transform can point back to an axes or a figure. Its Python
+    # owner keeps it alive, so the Rust mirror must not root that cycle.
+    __slots__ = ("_ref", "_id")
 
     def __init__(self, t):
-        self.t = t
+        self._ref = weakref.ref(t)
+        self._id = id(t)
+
+    @property
+    def t(self):
+        transform = self._ref()
+        if transform is None:
+            raise ReferenceError("transform no longer has a Python owner")
+        return transform
 
     def get_matrix(self):
         return self.t.get_matrix()
 
     def __eq__(self, other):
-        return isinstance(other, PyTransformRef) and other.t is self.t
+        if self is other:
+            return True
+        t = self._ref()
+        return isinstance(other, PyTransformRef) and t is not None and t is other._ref()
 
     def __hash__(self):
-        return id(self.t)
+        return self._id
 
 
 def tspec(t):
@@ -174,6 +189,10 @@ def tspec(t):
     if isinstance(t, IdentityTransform):
         return "identity"
     if isinstance(t, TransformWrapper):
+        # The wrapper owns the current child and can replace it between
+        # draws. Follow that replacement for live affine transforms.
+        if t.is_affine:
+            return ("py", PyTransformRef(t))
         return tspec(t._child)
     if isinstance(t, (CompositeGenericTransform, CompositeAffine2D)):
         return ("then", tspec(t._a), tspec(t._b))

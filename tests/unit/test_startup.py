@@ -1,0 +1,250 @@
+"""Check the cold import path in separate Python interpreters."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+
+SOURCE = Path(__file__).resolve().parents[2] / "python"
+
+
+class StartupTests(unittest.TestCase):
+    def run_fresh(self, code, *, backend="Agg", config=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, PYTHONPATH=str(SOURCE), MPLCONFIGDIR=tmp)
+            env.pop("MATPLOTLIBRC", None)
+            if backend is None:
+                env.pop("MPLBACKEND", None)
+            else:
+                env["MPLBACKEND"] = backend
+            if config:
+                Path(tmp, "matplotlibrc").write_text(config)
+            result = subprocess.run([sys.executable, "-c", textwrap.dedent(code)],
+                                    cwd=tmp, env=env, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_alias_bootstrap_and_first_plot(self):
+        self.run_fresh("""
+            import sys
+            import matplotlib_rs as m
+            m.install()
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            import matplotlib_rs.pyplot as direct
+            assert plt is direct and m is matplotlib
+            assert plt.__spec__.name == "matplotlib_rs.pyplot"
+            assert m.get_backend(auto_select=False) == plt.get_backend() == "Agg"
+            assert m.__version_info__[:3] == tuple(map(int, m.__version__.split(".")))
+            assert m.__version_info__.releaselevel == "final"
+            assert m.get_data_path().endswith("mpl-data")
+            assert "rcParams" in dir(m)
+            numbers = plt.get_fignums
+            assert numbers() == []
+            assert "numpy" not in sys.modules
+            assert sys.modules["matplotlib_rs._mplrs"] is m._mplrs
+            renderer = m._mplrs.RendererAgg(640, 480, 100)
+            renderer.clear()
+            assert "numpy" not in sys.modules
+            assert "matplotlib_rs.axes" not in sys.modules
+            fig, ax = plt.subplots()
+            ax.plot([0, 1])
+            fig.canvas.draw()
+            assert len(fig.canvas.buffer_rgba().tobytes()) == 640 * 480 * 4
+            assert m.rcParams is plt.rcParams
+            assert not m.rcParams["backend_fallback"]
+            assert numbers() == [fig.number]
+            plt.close(fig)
+            assert numbers() == []
+        """, backend=None)
+
+    def test_config_and_backend_selection(self):
+        self.run_fresh("""
+            import os
+            import sys
+            import matplotlib_rs as m
+            import matplotlib_rs.pyplot as plt
+            os.environ["MPLBACKEND"] = "svg"
+            assert plt.get_backend() == "Agg"
+            assert "numpy" not in sys.modules
+            assert m.rcParams["backend"] == "Agg"
+            assert m.rcParams["lines.linewidth"] == 7.5
+            with m.rc_context({"lines.linewidth": 4}):
+                assert plt.rcParams["lines.linewidth"] == 4
+            assert plt.rcParams["lines.linewidth"] == 7.5
+            assert m.get_backend() == "Agg"
+        """, config="lines.linewidth: 7.5\nbackend: pdf\n")
+        self.run_fresh("""
+            import matplotlib_rs as m
+            assert m.get_backend(auto_select=False) == "svg"
+            m.use("Agg")
+            assert m.get_backend() == "Agg"
+        """, backend=None, config="backend: svg\n")
+
+    def test_initial_config_before_chdir(self):
+        self.run_fresh("""
+            import os
+            from pathlib import Path
+            import matplotlib_rs as m
+            Path("other").mkdir()
+            os.chdir("other")
+            Path("matplotlibrc").write_text("lines.linewidth: 9.5\\n")
+            assert m.rcParams["lines.linewidth"] == 7.5
+            assert m.rc_params()["lines.linewidth"] == 9.5
+        """, config="lines.linewidth: 7.5\n")
+
+    def test_switch_and_invalid_backend(self):
+        self.run_fresh("""
+            import matplotlib_rs as m
+            m.install()
+            import matplotlib.pyplot as plt
+            m.use("agg")
+            assert m.get_backend() == "agg"
+            m.use("svg")
+            assert plt.get_backend().lower() == "svg"
+            plt.switch_backend("agg")
+            assert m.get_backend().lower() == "agg"
+            try:
+                m.use("not_a_backend")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid backend accepted")
+        """)
+
+    def test_direct_submodule_imports(self):
+        for name in ("cm", "rcsetup", "colors", "figure", "axes"):
+            with self.subTest(name=name):
+                self.run_fresh(f"""
+                    import matplotlib_rs.{name}
+                    import matplotlib_rs as m
+                    assert m.rcsetup.defaultParams is m.defaultParams
+                    assert m.cm._colormaps is m.colormaps
+                    assert m.colors.to_rgba("red") == (1., 0., 0., 1.)
+                    assert m.cbook is not None and m._mplrs is not None
+                    from matplotlib_rs.pyplot import subplots, close
+                    fig, _ = subplots()
+                    close(fig)
+                """)
+
+    def test_star_import_pickling_and_live_globals(self):
+        self.run_fresh("""
+            import pickle
+            import matplotlib_rs as m
+            import matplotlib_rs.pyplot as plt
+            from matplotlib_rs import *
+            from matplotlib_rs.pyplot import *
+            assert RcParams is m.RcParams
+            assert pickle.loads(pickle.dumps(RcParams)) is RcParams
+            assert pickle.loads(pickle.dumps(m.__version_info__)) == m.__version_info__
+            assert subplots is plt.subplots and "figure" in dir(plt)
+            assert subplots.__module__ == "matplotlib_rs.pyplot"
+            calls = []
+            orig = plt.figure
+            def wrapper(*args, **kwargs):
+                calls.append(True)
+                return orig(*args, **kwargs)
+            plt.figure = wrapper
+            fig, ax = subplots()
+            assert calls and ax.figure is fig
+            close(fig)
+        """)
+
+    def test_retry_after_dependency_failure(self):
+        self.run_fresh("""
+            import sys
+            import matplotlib_rs as m
+            import matplotlib_rs.pyplot as plt
+            sys.modules["numpy"] = None
+            for obj, name in [(m, "rcParams"), (plt, "figure")]:
+                try:
+                    getattr(obj, name)
+                except ImportError:
+                    pass
+                else:
+                    raise AssertionError("expected import failure")
+            del sys.modules["numpy"]
+            assert m.rcParams is plt.rcParams
+            fig = plt.figure()
+            plt.close(fig)
+        """)
+
+    def test_concurrent_first_access(self):
+        self.run_fresh("""
+            from concurrent.futures import ThreadPoolExecutor
+            from threading import Barrier
+            import matplotlib_rs as m
+            import matplotlib_rs.pyplot as plt
+            barrier = Barrier(8)
+            def first(i):
+                barrier.wait()
+                return m.rcParams if i % 2 else plt.rcParams
+            with ThreadPoolExecutor(8) as pool:
+                results = list(pool.map(first, range(8)))
+            assert all(item is m.rcParams for item in results)
+            assert m.get_backend() == plt.get_backend() == "Agg"
+        """)
+
+    def test_concurrent_submodule_and_pyplot_import(self):
+        # artist reads rcParams while axes is imported. Holding a single
+        # lock across both imports can deadlock the two threads.
+        self.run_fresh("""
+            from concurrent.futures import ThreadPoolExecutor
+            from threading import Barrier
+            import matplotlib_rs.pyplot as plt
+            sync = Barrier(2)
+            def load(i):
+                sync.wait()
+                if i == 0:
+                    from matplotlib_rs.axes import Axes
+                    return Axes
+                return plt.Axes
+            with ThreadPoolExecutor(2) as pool:
+                a, b = pool.map(load, (0, 1))
+            assert a is b
+        """)
+
+    def test_concurrent_install(self):
+        self.run_fresh("""
+            import sys
+            from concurrent.futures import ThreadPoolExecutor
+            from threading import Barrier
+            import matplotlib_rs as m
+            initial = list(sys.meta_path)
+            barrier = Barrier(16)
+            def install(i):
+                barrier.wait()
+                m.install()
+            with ThreadPoolExecutor(16) as pool:
+                list(pool.map(install, range(16)))
+            import matplotlib.pyplot as plt
+            import matplotlib_rs.pyplot as direct
+            assert plt is direct
+            m.uninstall()
+            assert initial == sys.meta_path
+        """)
+
+    def test_install_uninstall_idempotent(self):
+        self.run_fresh("""
+            import sys
+            import matplotlib_rs as m
+            import matplotlib_rs.pyplot as direct
+            initial = list(sys.meta_path)
+            for _ in range(100):
+                m.install()
+                m.install()
+                import matplotlib.pyplot as plt
+                assert plt is direct
+                m.uninstall()
+                assert initial == sys.meta_path
+                assert "matplotlib" not in sys.modules
+                assert "matplotlib.pyplot" not in sys.modules
+            assert "numpy" not in sys.modules
+        """)
+
+
+if __name__ == "__main__":
+    unittest.main()

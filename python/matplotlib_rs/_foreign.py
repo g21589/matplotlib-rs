@@ -93,6 +93,8 @@ def _fontprops(t):
     fp = _FONTPROPS.get(key)
     if fp is None:
         fam, style, variant, weight, stretch, size, fname, mff = t
+        if len(_FONTPROPS) >= 512:
+            _FONTPROPS.clear()
         fp = _FONTPROPS[key] = FontProperties(
             family=fam, style=style, variant=variant, weight=weight,
             stretch=stretch, size=size, fname=fname, math_fontfamily=mff)

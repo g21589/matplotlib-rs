@@ -4,7 +4,7 @@
 use numpy::PyReadonlyArray1;
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyDictMethods, PyList, PyTuple};
+use pyo3::types::{PyDict, PyDictMethods, PyList, PyTuple, PyWeakrefReference};
 
 use crate::agg::pixfmt::Rgba;
 use crate::mpl::artist::{shared, ClipBoxSpec, Lock, Shared, TSpec};
@@ -177,10 +177,20 @@ pub fn base_set(base: &mut crate::mpl::artist::ArtistBase, name: &str, v: &Bound
                 None
             } else {
                 let t = v.cast::<PyTuple>()?;
+                // The Python artist owns its clip path. Holding the source
+                // strongly here would hide patch -> axes -> figure cycles
+                // from Python's GC. The copied path also works on its own.
+                let source = t.get_item(2)?;
+                let source = if source.is_none() {
+                    None
+                } else {
+                    let weak = PyWeakrefReference::new(&source)?.unbind();
+                    Some(crate::mpl::artist::ClipSource(std::sync::Arc::new(weak)))
+                };
                 Some(crate::mpl::artist::ClipPathSpec {
                     path: std::sync::Arc::new(super::pathmod::path_from_py(&t.get_item(0)?)?),
                     trans: tspec_from(&t.get_item(1)?)?,
-                    source: Some(crate::mpl::artist::ClipSource(std::sync::Arc::new(t.get_item(2)?.unbind()))),
+                    source,
                 })
             };
         }

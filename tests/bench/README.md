@@ -1,5 +1,91 @@
 # 繪圖效能量測
 
+## 套件啟動與記憶體
+
+先用 `sh scripts/dev_build.sh --locked` 編譯本機的 Rust extension。
+`startup.py` 每輪啟動新的 Python 行程，分開記錄匯入、完成 Agg 設定、第一次建立圖表與繪圖的時間。
+`--limit-ms 10` 會在任一次啟動超過 10 毫秒時以非零狀態結束。加上 `--native-canvas` 時，
+這個門檻也包含建立並清空原生 Agg 畫布。用 `--baseline /path/to/previous/python`
+可交替測試另一份已編譯的原始碼，並檢查兩版第一次繪圖的 RGBA 雜湊。
+
+```bash
+python tests/bench/startup.py --rounds 50 --limit-ms 10
+python tests/bench/startup.py --no-bytecode --rounds 30 --limit-ms 10
+python tests/bench/startup.py --native-canvas --rounds 50 --limit-ms 10
+```
+
+若要測量已安裝的 wheel，請在裝有該 wheel 的 Python 環境執行以下指令。
+
+```bash
+site=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+python tests/bench/startup.py --source "$site" --rounds 10 --limit-ms 10
+```
+
+`memory.py` 每批都做完整垃圾回收。每個案例請用獨立行程執行。
+`aliases` 檢查重複安裝與移除匯入別名後，模組及匯入掛鉤是否正確清理。
+`caches` 產生不同的顏色、文字、字型和座標參數，`cycles` 檢查裁切路徑和座標轉換的循環引用，
+`close` 關閉含 10 萬點的圖，`update` 更新同一張圖。測到追蹤的物件未釋放時，程式會以非零狀態結束。
+`charts` 在同一行程依序建立、繪製、重繪、儲存及關閉 24 種大量資料圖表，預設各執行一次。
+兩支程式都可使用 `--output 路徑.json` 保留數據。完整量測方式見[啟動與記憶體報告](../../docs/benchmarks/startup.md)。
+
+```bash
+export PYTHONPATH=python MPLBACKEND=Agg
+python tests/bench/memory.py aliases --tracemalloc
+python tests/bench/memory.py caches --batches 20
+python tests/bench/memory.py cycles
+for mode in 0 1; do
+    MPLRS_REDRAW_CACHE=$mode python tests/bench/memory.py charts
+    MPLRS_REDRAW_CACHE=$mode python tests/bench/memory.py close --batches 20
+    MPLRS_REDRAW_CACHE=$mode python tests/bench/memory.py update --batches 20
+done
+python tests/bench/memory.py close --tracemalloc
+python tests/bench/memory.py update --batch-size 20 --tracemalloc
+```
+
+在 Linux 上要額外檢查 Rust 原生配置，可在獨立測試環境安裝 `memray==1.21.0`。
+以下指令先以 20 張圖預熱，再追蹤 200 張圖。第一個數字為高峰時呼叫堆疊包含
+`_mplrs` 的配置位元組數，第二個為結束時仍未釋放的位元組數。
+辨識堆疊需要保留原生符號。比較舊版時將 `PYTHONPATH` 中的 `python` 換為舊版路徑。
+
+```bash
+PYTHONPATH=python:tests/bench MPLBACKEND=Agg python - <<'PY'
+import gc
+from pathlib import Path
+import tempfile
+import memray
+import memory
+
+def draw(batches):
+    for _ in memory.cycle_load(batches, 5):
+        pass
+    gc.collect()
+
+def native_bytes(records):
+    return sum(r.size for r in records
+               if any("_mplrs" in str(frame) for frame in r.native_stack_trace()))
+
+draw(2)
+with tempfile.TemporaryDirectory() as tmp:
+    target = Path(tmp) / "native.bin"
+    with memray.Tracker(target, native_traces=True,
+                        file_format=memray.FileFormat.AGGREGATED_ALLOCATIONS):
+        draw(20)
+        gc.collect()
+    reader = memray.FileReader(target)
+    print(native_bytes(reader.get_high_watermark_allocation_records()),
+          native_bytes(reader.get_leaked_allocation_records()))
+PY
+```
+
+## 大量資料首次繪製與靜態重繪
+
+`basic_charts.py` 會分開量測載入繪圖功能、建立圖表、首次繪製、重繪與存檔，並檢查各階段的 RGBA 畫布。
+`setup` 包含匯入 NumPy、取得 `subplots` 函式及讀取測試用的設定檔。
+`setup_build_draw` 將這些工作和建立、首次繪製合計，排除產生測試資料的時間。
+`--redraw-cache` 僅讓新版在第二次繪製時重用未變更的圖。比較新舊版本時可加上
+`--min-redraw-speedup 100`，任一案例的重繪中位數倍率低於門檻就會回報 `SLOW` 並以非零狀態結束。
+[量測結果與重現步驟](../../docs/benchmarks/large-redraw.md)
+
 ## 已知統計值，每箱一個旋轉 90° 的文字標籤
 
 [`grouped_bxp.py`](grouped_bxp.py) 使用相同的 5,400 筆合成統計資料、顏色和

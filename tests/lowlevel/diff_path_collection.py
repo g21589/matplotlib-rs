@@ -11,7 +11,7 @@ import numpy as np
 from matplotlib.backend_bases import GraphicsContextBase
 from matplotlib.backends._backend_agg import RendererAgg as MplRenderer
 from matplotlib.path import Path
-from matplotlib.transforms import Affine2D
+from matplotlib.transforms import Affine2D, Bbox
 
 from matplotlib_rs._mplrs import RendererAgg as RsRenderer
 
@@ -71,7 +71,42 @@ def run(n_iter=40, seed=0):
         if not compare(mr, rr.buffer_rgba(), f"it{it} n={n} paths={len(paths)} {d}"):
             failures += 1
     print(f"{n_iter} iterations, {failures} failures")
-    return failures + run_quad_mesh(max(4, n_iter // 4), seed)
+    return failures + run_quad_mesh(max(4, n_iter // 4), seed) + run_snapped_mesh(seed)
+
+
+def run_snapped_mesh(seed):
+    """Pixel-aligned fills, including collapsed, overlapping and reversed cells."""
+    rng = np.random.default_rng(seed + 2000)
+    failures = 0
+    for it in range(24):
+        mr = MplRenderer(W, H, DPI)
+        rr = RsRenderer(W, H, DPI)
+        gc = GraphicsContextBase()
+        gc.set_snap([True, None, False][it % 3])
+        if it % 4:
+            gc.set_clip_rectangle(Bbox.from_extents(8.5, 9.8, 190.7, 130.5))
+        w, h = 241, 37
+        xs = np.linspace(-5, W + 5, w + 1)
+        ys = np.linspace(-5, H + 5, h + 1)
+        if it % 2:
+            xs[5:12] = xs[5:12][::-1]
+            ys = ys[::-1]
+        coords = np.stack(np.meshgrid(xs, ys), axis=-1)
+        if it % 7 == 0:
+            coords[-1, -1, 0] += 3  # late failure must not double paint
+        fc = rng.random((w * h if it % 5 else 1, 4))
+        ec = np.empty((0, 4))
+        master = Affine2D().scale(0.9, 1.1).translate(0.5, -0.5)
+        offsets = np.array([[1.5, 2.]]) if it % 4 else np.empty((0, 2))
+        ot = Affine2D().translate(-1, 1)
+        aa = bool(it % 2)
+        mr.draw_quad_mesh(gc, master.frozen(), w, h, coords, offsets, ot.frozen(), fc, aa, ec)
+        rr.draw_quad_mesh(gc_to_dict(gc), master.get_matrix(), w, h, coords, offsets,
+                          ot.get_matrix(), fc, aa, ec)
+        if not compare(mr, rr.buffer_rgba(), f"snapped mesh {it}"):
+            failures += 1
+    print(f"24 snapped mesh cases, {failures} failures")
+    return failures
 
 
 def run_quad_mesh(n_iter, seed):

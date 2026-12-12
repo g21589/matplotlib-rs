@@ -19,10 +19,12 @@ in :file:`lib/matplotlib/typing.py`.
 import ast
 from dataclasses import dataclass
 from functools import lru_cache, reduce
+from importlib.machinery import PathFinder
 from numbers import Real
 import operator
 import os
 import re
+import sys
 from typing import Any
 from collections.abc import Callable
 
@@ -39,9 +41,12 @@ from ._enums import JoinStyle, CapStyle
 # Don't let the original cycler collide with our validating cycler.  An
 # installed cycler is used (so that its Cycler objects validate), else the
 # vendored copy: matplotlib_rs needs only NumPy.
-try:
+# When install() precedes rc initialization, the fallback finder can
+# already resolve "cycler". Avoid adding an external alias just for our
+# internal import when only the vendored module is present.
+if sys.modules.get("cycler") is not None or PathFinder.find_spec("cycler") is not None:
     from cycler import Cycler, concat as cconcat, cycler as ccycler
-except ImportError:
+else:
     from ._vendor.cycler import Cycler, concat as cconcat, cycler as ccycler
 
 
@@ -3433,3 +3438,10 @@ _DEFINITION = [
 
 def _params_list():
     return [elem for elem in _DEFINITION if isinstance(elem, _Param)]
+
+
+def __getattr__(name):
+    if name == "defaultParams":
+        # Populated by matplotlib_rs when it reads the configuration.
+        return mpl.defaultParams
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

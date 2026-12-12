@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::artist::GcState;
 use super::fonts::{resolve_font, FontProperties, ResolvedFont};
@@ -39,7 +39,8 @@ impl MetricsKey {
 struct Metrics {
     size: (f64, f64, f64),
     // The very same shaping pass supplies both the advance and the glyphs.
-    shaped: Option<(Arc<ResolvedFont>, Arc<[GlyphDraw]>)>,
+    // Metrics must not keep evicted font files alive.
+    shaped: Option<(Weak<ResolvedFont>, Arc<[GlyphDraw]>)>,
 }
 
 #[derive(Default)]
@@ -49,6 +50,9 @@ struct TextCache {
     sized_font: Option<(Arc<ResolvedFont>, f64, f64)>,
     bounds: face::GlyphBounds,
 }
+
+// Keep an entire 5,400-label grouped plot while bounding changing labels.
+const MAX_TEXT_METRICS: usize = 8192;
 
 impl TextCache {
     fn measure(&mut self, s: &str, prop: &FontProperties, dpi: f64) -> Metrics {
@@ -70,7 +74,7 @@ impl TextCache {
         // Bound the additional memory retained by a long-lived renderer.
         let shaped = (self.glyph_count + glyphs.len() <= 131072).then(|| {
             self.glyph_count += glyphs.len();
-            (font, draw_glyphs(&glyphs, prop.size).into())
+            (Arc::downgrade(&font), draw_glyphs(&glyphs, prop.size).into())
         });
         Metrics { size, shaped }
     }
@@ -448,6 +452,11 @@ impl Renderer {
         if let Some(v) = self.text.metrics.get(&key) {
             return v.size;
         }
+        // Reset the shaping budget before measuring the first new label.
+        if self.text.metrics.len() >= MAX_TEXT_METRICS {
+            self.text.metrics.clear();
+            self.text.glyph_count = 0;
+        }
         let metrics = match &self.foreign {
             Some(f) => Metrics { size: f.text_metrics(s, prop, ismath), shaped: None },
             None if ismath => Metrics { size: super::mathtext::mathtext_metrics(s, prop, self.dpi), shaped: None },
@@ -482,7 +491,7 @@ impl Renderer {
         let key = MetricsKey::new(s, prop, false, self.dpi);
         let cached = self.text.metrics.get(&key).and_then(|m| m.shaped.as_ref());
         let glyphs: Arc<[GlyphDraw]> = match cached {
-            Some((f, glyphs)) if Arc::ptr_eq(f, &font) => glyphs.clone(),
+            Some((f, glyphs)) if f.as_ptr() == Arc::as_ptr(&font) => glyphs.clone(),
             _ => {
                 let fts = font.ft_fonts(prop.size, self.dpi);
                 let refs: Vec<_> = fts.iter().collect();
@@ -620,4 +629,22 @@ fn note_missing_glyphs(missing: &[u32], seen: &[usize], fts: &[FtFont]) {
 /// The missing-glyph warnings recorded since the last call.
 pub fn take_missing_glyphs() -> Vec<(u32, String)> {
     MISSING_GLYPHS.with(|m| std::mem::take(&mut *m.borrow_mut()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_labels_on_one_canvas_use_bounded_storage() {
+        let mut renderer = Renderer::new(32.0, 32.0, 100.0);
+        let prop = FontProperties::from_rc();
+        let initial = renderer.get_text_width_height_descent("0", &prop, false);
+        for i in 1..2 * MAX_TEXT_METRICS + 1 {
+            renderer.get_text_width_height_descent(&i.to_string(), &prop, false);
+            assert!(renderer.text.metrics.len() <= MAX_TEXT_METRICS);
+        }
+        assert_eq!(renderer.text.metrics.len(), 1);
+        assert_eq!(initial, renderer.get_text_width_height_descent("0", &prop, false));
+    }
 }

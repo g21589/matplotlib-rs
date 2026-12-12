@@ -461,7 +461,14 @@ impl Line2D {
                 let start = i0.saturating_sub(1);
                 let end = (i1 + 1).min(cache.xy.len());
                 let xy = cache.xy.slice(start.min(end)..end);
-                sub_path_store = Some(new_path(step_verts(self.drawstyle, &xy), None, simplify_params()));
+                // Full views can share even the expanded step path. Recompute
+                // simplification settings as for a genuinely cropped view.
+                let vertices = if xy.len() == cache.xy.len() {
+                    cache.path.vertices.clone()
+                } else {
+                    step_verts(self.drawstyle, &xy)
+                };
+                sub_path_store = Some(new_path(vertices, None, simplify_params()));
                 sub_xy = Some(xy);
             }
         }

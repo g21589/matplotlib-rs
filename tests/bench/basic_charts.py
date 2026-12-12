@@ -7,8 +7,10 @@ Every case runs in fresh subprocesses, alternating which implementation
 starts.  Data generation is excluded from the timings.  For each case the
 worker measures
 
+- ``setup``: imports including NumPy and the subplots function, and test rc file,
 - ``build``: the plotting calls (figure creation included),
 - ``draw``: the first ``canvas.draw()``,
+- ``setup_build_draw``: all three phases, including deferred imports,
 - ``redraw``: a second ``canvas.draw()`` of the unchanged figure,
 - ``save``: ``savefig()`` to PNG (another draw, compression and writing).
 
@@ -17,6 +19,8 @@ script exits with status 1 when a case differs or fails.  With
 ``--impls mpl base rs --base-source DIR`` a previous matplotlib-rs (its
 ``python`` directory with a built extension) is measured too; the printed
 ratios are the times of each implementation divided by those of ``rs``.
+Use ``--redraw-cache`` to reuse unchanged Agg frames for ``rs`` only.
+Reading and comparing the first, redrawn and saved pixels is untimed.
 """
 
 import argparse
@@ -30,7 +34,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-PHASES = ("build", "draw", "build_and_draw", "redraw", "save")
+PHASES = ("setup", "build", "draw", "build_and_draw", "setup_build_draw", "redraw", "save")
 
 
 # --- cases: case(rng, n) generates the data and returns plot(ax) ----------
@@ -207,34 +211,48 @@ def violinplot(rng, n):
 
 def worker(args):
     global np
+    start = time.perf_counter()
     if args.impl in ("rs", "base"):
         sys.path.insert(0, str(args.python_source.resolve()))
         import matplotlib_rs
         matplotlib_rs.install()
     import matplotlib
     matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    # Request the actual plotting function to include deferred imports
+    # in setup and keep build comparable between eager and lazy packages.
+    from matplotlib.pyplot import subplots
     import numpy as np
     matplotlib.rc_file(ROOT / "tests/mplrc/matplotlibrc")
+    setup = time.perf_counter() - start
 
     n0, fn = CASES[args.case]
     n = max(1, int(n0 * args.scale))
     plot = fn(np.random.default_rng(args.seed), n)  # data, not timed
     t0 = time.perf_counter()
-    fig, ax = plt.subplots(figsize=(8, 6), dpi=100)
+    fig, ax = subplots(figsize=(8, 6), dpi=100)
     plot(ax)
+    if args.redraw_cache and args.impl == "rs":
+        fig.canvas.set_redraw_cache(True)
     t1 = time.perf_counter()
     fig.canvas.draw()
     t2 = time.perf_counter()
+    first = np.asarray(fig.canvas.buffer_rgba()).copy()
+    start_redraw = time.perf_counter()
     fig.canvas.draw()
     t3 = time.perf_counter()
+    if not np.array_equal(first, np.asarray(fig.canvas.buffer_rgba())):
+        raise RuntimeError("redraw differs from first frame")
+    start_save = time.perf_counter()
     out = Path(args.output) / f"{args.case}-{args.impl}.png"
     fig.savefig(out)
     t4 = time.perf_counter()
     buf = np.asarray(fig.canvas.buffer_rgba())
+    if not np.array_equal(first, buf):
+        raise RuntimeError("saved canvas differs from first frame")
     np.save(Path(args.output) / f"{args.case}-{args.impl}.npy", buf)
-    timings = {"build": t1 - t0, "draw": t2 - t1, "build_and_draw": t2 - t0,
-               "redraw": t3 - t2, "save": t4 - t3}
+    timings = {"setup": setup, "build": t1 - t0, "draw": t2 - t1, "build_and_draw": t2 - t0,
+               "setup_build_draw": setup + (t2 - t0),
+               "redraw": t3 - start_redraw, "save": t4 - start_save}
     print(json.dumps({"n": n, "timings": timings,
                       "canvas": hashlib.sha256(buf.tobytes()).hexdigest()}))
 
@@ -245,17 +263,19 @@ def run_worker(impl, case, args):
     cmd = [str(python), __file__, "--impl", impl, "--case", case, "--output", str(args.output),
            "--scale", str(args.scale), "--seed", str(args.seed),
            "--python-source", str(source)]
-    env = dict(os.environ, MPLBACKEND="Agg")
+    if args.redraw_cache:
+        cmd.append("--redraw-cache")
+    env = dict(os.environ, MPLBACKEND="Agg", MPLRS_REDRAW_CACHE="0")
     p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=args.timeout)
     if p.returncode:
         return None, (p.stderr.strip().splitlines() or ["failed"])[-1]
     return json.loads(p.stdout.strip().splitlines()[-1]), None
 
 
-def compare(case, out, impl):
-    """Pixel differences of *impl*'s canvas from Matplotlib's, or None."""
+def compare(case, out, impl, reference):
+    """Pixel differences of *impl*'s canvas from the reference, or None."""
     import numpy as np
-    a = np.load(out / f"{case}-mpl.npy")
+    a = np.load(out / f"{case}-{reference}.npy")
     b = np.load(out / f"{case}-{impl}.npy")
     if a.shape != b.shape:
         return f"shape {a.shape} != {b.shape}"
@@ -268,7 +288,8 @@ def compare(case, out, impl):
 def environment(args):
     import platform
     import numpy
-    info = {"python": platform.python_version(), "numpy": numpy.__version__,
+    info = {"redraw_cache": args.redraw_cache, "min_redraw_speedup": args.min_redraw_speedup,
+            "python": platform.python_version(), "numpy": numpy.__version__,
             "machine": platform.machine(), "cpus": os.cpu_count(),
             "scale": args.scale, "seed": args.seed, "rounds": args.rounds}
     try:
@@ -297,6 +318,8 @@ def main(args):
     impls = [i for i in ("mpl", "base", "rs") if i in args.impls]
     if "base" in impls and args.base_source is None:
         raise SystemExit("--impls base needs --base-source")
+    if args.min_redraw_speedup is not None and not {"base", "rs"} <= set(impls):
+        raise SystemExit("--min-redraw-speedup needs --impls base rs")
     for case in cases:
         runs = {impl: [] for impl in impls}
         error = None
@@ -317,23 +340,30 @@ def main(args):
             continue
         med = {impl: {ph: statistics.median(r["timings"][ph] for r in runs[impl]) for ph in PHASES}
                for impl in impls}
-        diffs = {impl: compare(case, args.output, impl) for impl in impls
-                 if impl != "mpl" and "mpl" in impls}
-        failed += any(d is not None for d in diffs.values())
+        reference = impls[0]
+        diffs = {impl: compare(case, args.output, impl, reference) for impl in impls[1:]}
+        for impl in impls[1:]:
+            if not diffs[impl] and any(a["canvas"] != b["canvas"]
+                                       for a, b in zip(runs[reference], runs[impl])):
+                diffs[impl] = "canvas differed in an earlier round"
+        slow = (args.min_redraw_speedup is not None and
+                med["base"]["redraw"] < args.min_redraw_speedup * med["rs"]["redraw"])
+        failed += slow or any(d is not None for d in diffs.values())
         results["cases"][case] = {
             "n": runs[impls[0]][0]["n"], "median": med, "diff": diffs,
             "canvas": {impl: sorted({r["canvas"] for r in runs[impl]}) for impl in impls},
             "runs": {impl: [r["timings"] for r in runs[impl]] for impl in impls}}
         cells = []
-        for ph in ("build", "draw", "build_and_draw", "save"):
+        for ph in PHASES:
             vals = [med[impl][ph] for impl in impls]
-            cell = "/".join(f"{v:7.3f}" for v in vals)
+            cell = "/".join(f"{v:.6f}" if ph == "redraw" else f"{v:7.3f}" for v in vals)
             if "rs" in impls and len(impls) > 1:
                 cell += " (" + " ".join(f"{med[i][ph] / med['rs'][ph]:6.1f}x"
                                         for i in impls if i != "rs") + ")"
             cells.append(f"{ph} {cell}")
         bad = {i: d for i, d in diffs.items() if d}
-        print(f"{case:18s} {'OK  ' if not bad else 'DIFF'} " + "  ".join(cells)
+        status = "DIFF" if bad else "SLOW" if slow else "OK  "
+        print(f"{case:18s} {status} " + "  ".join(cells)
               + (f"  {bad}" if bad else ""), flush=True)
     (args.output / "results.json").write_text(json.dumps(results, indent=1))
     return 1 if failed else 0
@@ -341,6 +371,10 @@ def main(args):
 
 def arguments(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--min-redraw-speedup", type=float,
+                   help="fail if any median base/rs redraw ratio is below this value")
+    p.add_argument("--redraw-cache", action="store_true",
+                   help="opt in to unchanged-frame reuse for rs only")
     p.add_argument("--cases", nargs="*", choices=list(CASES))
     p.add_argument("--impls", nargs="*", default=["mpl", "rs"], choices=["mpl", "base", "rs"],
                    help="mpl: Matplotlib; rs: matplotlib_rs from --python-source; "

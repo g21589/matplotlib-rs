@@ -209,6 +209,16 @@ sh tests/bench/best_of.sh rs 5
 import 包含 NumPy／pyplot，第一次存檔包含首次繪製成本，後續存檔仍包含 PNG 壓縮與磁碟寫入。
 效能會隨工作負載、字型、CPU、NumPy／BLAS 與快取狀態改變。
 
+### 套件啟動與記憶體
+
+匯入時會初始化 Rust 核心。呼叫 `install()` 後可直接匯入 `matplotlib.pyplot` 並指定 Agg。
+NumPy、繪圖設定及相關模組會在首次存取 `rcParams` 或使用繪圖功能時按需載入。
+建議在匯入前設定環境變數和設定檔路徑，批次繪圖時用 `plt.close(fig)` 關閉已完成的圖。
+
+在 Linux 的 50 個全新 CPython 3.12 行程中，從匯入到確認 Agg 後端的中位數為 **1.72 毫秒**，
+最慢 4.96 毫秒。若包含建立並繪製第一張三點折線圖，總時間中位數為 243 毫秒。
+冷啟動、快取上限及關閉圖表後的回收測試見[啟動與記憶體報告](docs/benchmarks/startup.md)。
+
 ### 大量資料的基本圖表
 
 [`tests/bench/basic_charts.py`](tests/bench/basic_charts.py) 對 24 種常見圖表各放入大量資料
@@ -245,6 +255,23 @@ python tests/bench/basic_charts.py --rounds 3 --output tests/output/basic-charts
 ```
 
 `MPLRS_THREADS` 可指定平行處理（path collection 與大量線段／patch 的點陣化、影像重採樣、色彩對應、直方圖、等高線、PNG 壓縮）的執行緒數，`1` 為單執行緒。
+
+### 靜態圖表重繪
+
+若程式會反覆繪製內容相同的圖，可在啟動 Python 前設定環境變數 `MPLRS_REDRAW_CACHE=1`，為所有 Agg 畫布開啟畫面重用，或如下面範例為單張圖開啟。這會沿用繪圖器已有的像素，無須另外複製整張圖。
+
+```python
+fig.canvas.set_redraw_cache(True)
+fig.canvas.draw()  # 首次完整繪製
+fig.canvas.draw()  # 內容未變，重用畫面
+```
+
+使用會將圖表標為過期的設定方法、調整尺寸或 DPI、直接寫入繪圖器，都會使舊畫面失效。
+若原地修改陣列、變更 rcParams 或自訂物件依賴的外部狀態，請在繪製前設定 `fig.stale = True`。
+存檔、啟用排版引擎或有 `draw_event` 監聽器時，仍會完整繪製。
+若自訂物件必須在每次繪製時執行程式，請維持預設關閉，或用 `fig.canvas.set_redraw_cache(False)` 關閉。
+
+折線、多邊形、規則網格與線段的優化會自動套用。首次繪製和靜態重繪的數據分列於[大量資料效能報告](docs/benchmarks/large-redraw.md)。
 
 ### 影像檔
 

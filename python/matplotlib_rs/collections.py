@@ -372,7 +372,17 @@ class Collection(mcolorizer.ColorizingArtist):
 
         self.update_scalarmappable()
 
-        transform, offset_trf, offsets, paths = self._prepare_points()
+        # Keep large two-point line collections packed through the Agg
+        # boundary. Other renderers and non-affine transforms need Paths.
+        if (type(self) is LineCollection and isinstance(self._paths, np.ndarray)
+                and getattr(renderer, "_rs_packed_segments", False)
+                and not self.get_path_effects() and self._gapcolor is None
+                and self.get_transform().is_affine and not self.have_units()
+                and self._offsets is None and self.get_offset_transform().is_affine):
+            transform, offset_trf = self.get_transform(), self.get_offset_transform()
+            offsets, paths = self.get_offsets(), self._paths
+        else:
+            transform, offset_trf, offsets, paths = self._prepare_points()
 
         gc = renderer.new_gc()
         self._set_gc_clip(gc)
@@ -1781,10 +1791,39 @@ class LineCollection(Collection):
         if segments is None:
             return
 
-        self._paths = [mpath.Path(seg) if isinstance(seg, np.ma.MaskedArray)
-                       else mpath.Path(np.asarray(seg, float))
-                       for seg in segments]
+        if (type(self) is LineCollection
+                and type(segments) in (np.ndarray, np.ma.MaskedArray)
+                and segments.ndim == 3 and segments.shape[1:] == (2, 2)
+                and len(segments) >= 256 and segments.dtype == float
+                and segments.flags.c_contiguous):
+            # vlines/hlines (also stem and errorbar) already supply this
+            # layout. Preserve construction-time Path settings for get_paths.
+            self._paths = cbook._to_unmasked_float_array(segments)
+            self._segment_template = mpath.Path(self._paths[0])
+        else:
+            self._paths = [mpath.Path(seg) if isinstance(seg, np.ma.MaskedArray)
+                           else mpath.Path(np.asarray(seg, float))
+                           for seg in segments]
+            self._segment_template = None
         self.stale = True
+
+    def get_paths(self):
+        if isinstance(self._paths, np.ndarray):
+            # Once exposed the list and its Paths can be edited freely.
+            make = mpath.Path._fast_from_codes_and_verts
+            self._paths = [make(seg, None, self._segment_template) for seg in self._paths]
+            self._segment_template = None
+        return self._paths
+
+    def get_datalim(self, transData):
+        if (isinstance(self._paths, np.ndarray) and self.get_transform() is transData
+                and transData.is_affine and self._offsets is None
+                and isinstance(self.get_offset_transform(), transforms.IdentityTransform)
+                and not len(self.get_transforms())):
+            bbox = transforms.Bbox.null()
+            bbox.update_from_data_xy(self._paths.reshape(-1, 2))
+            return bbox
+        return super().get_datalim(transData)
 
     set_verts = set_segments  # for compatibility with PolyCollection
     set_paths = set_segments
@@ -1799,7 +1838,7 @@ class LineCollection(Collection):
         """
         segments = []
 
-        for path in self._paths:
+        for path in self.get_paths():
             vertices = [
                 vertex
                 for vertex, _
@@ -1894,7 +1933,7 @@ class LineCollection(Collection):
             if ls == (0, None) else
             (path, mlines._get_inverse_dash_pattern(*ls))
             for (path, ls) in
-            zip(self._paths, itertools.cycle(self._linestyles))]
+            zip(self.get_paths(), itertools.cycle(self._linestyles))]
 
         return zip(*path_patterns)
 

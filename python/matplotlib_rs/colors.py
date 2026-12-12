@@ -351,6 +351,9 @@ def to_rgba(c, alpha=None):
     if rgba is None:  # Suppress exception chaining of cache lookup failure.
         rgba = _to_rgba_no_colorcycle(c, alpha)
         try:
+            # Color tuples can be unique for every point of every frame.
+            if len(_colors_full_map.cache) >= 4096:
+                _colors_full_map.cache.clear()
             _colors_full_map.cache[c, alpha] = rgba
         except TypeError:
             pass

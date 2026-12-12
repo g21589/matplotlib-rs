@@ -314,7 +314,7 @@ def vendor(rel):
         if n != (count[0] if count else 1):
             raise SystemExit(f"{rel}: patch matches {n} times:\n{old[:200]}")
         s = s.replace(old, new)
-    out = DST / rel
+    out = DST / ("_pyplot.py" if rel == "pyplot.py" else rel)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(s)
 

@@ -360,7 +360,9 @@ macro_rules! impl_rgba32_pixfmt {
         for (p, &cv) in row.chunks_exact_mut(4).zip(covers.iter()) {
             if opaque && cv == 255 {
                 set_pix(p, c);
-            } else {
+            } else if p != [c.r, c.g, c.b, 255] {
+                // Dense, uniform markers frequently cover pixels that are
+                // already opaque and exactly the source color.
                 blend_pix_cover(p, c, cv, &mut rc);
             }
         }

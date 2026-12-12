@@ -209,16 +209,19 @@ enum Target {
 #[pyclass(name = "RendererAgg", module = "matplotlib_rs._mplrs", unsendable)]
 pub struct PyRendererAgg {
     t: Target,
+    revision: u64,
 }
 
 impl PyRendererAgg {
     /// A proxy valid while `alive` is set (the caller clears it before the
     /// borrow of `r` ends).
     pub fn borrowed(r: &mut Renderer, alive: Rc<Cell<bool>>) -> Self {
-        PyRendererAgg { t: Target::Borrowed(r as *mut Renderer, alive) }
+        PyRendererAgg { revision: 0, t: Target::Borrowed(r as *mut Renderer, alive) }
     }
 
     pub fn r(&mut self) -> PyResult<&mut Renderer> {
+        // Any mutable access may overwrite the frame retained by FigureCanvasAgg.
+        self.revision = self.revision.wrapping_add(1);
         match &mut self.t {
             Target::Owned(b) => Ok(b),
             Target::Borrowed(p, alive) => {
@@ -256,12 +259,17 @@ impl PyRendererAgg {
 
 #[pymethods]
 impl PyRendererAgg {
+    #[getter]
+    fn _revision(&self) -> u64 {
+        self.revision
+    }
+
     #[new]
     fn new(width: u32, height: u32, dpi: f64) -> PyResult<Self> {
         if dpi <= 0.0 {
             return Err(PyValueError::new_err("dpi must be positive"));
         }
-        Ok(PyRendererAgg { t: Target::Owned(Box::new(Renderer::new(width as f64, height as f64, dpi))) })
+        Ok(PyRendererAgg { revision: 0, t: Target::Owned(Box::new(Renderer::new(width as f64, height as f64, dpi))) })
     }
 
     #[pyo3(signature = (gc, vertices, codes, should_simplify, simplify_threshold, trans, face=None))]
@@ -309,7 +317,7 @@ impl PyRendererAgg {
         Ok(())
     }
 
-    /// paths: list of (vertices, codes)
+    /// paths: list of (vertices, codes), or packed (n, 2, 2) line segments
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (gc, master_transform, paths, transforms, offsets, offset_trans, facecolors,
                         edgecolors, linewidths, dashes, antialiaseds, hatchcolors=None))]
@@ -317,7 +325,7 @@ impl PyRendererAgg {
         &mut self,
         gc: &Bound<'_, PyDict>,
         master_transform: PyReadonlyArray2<f64>,
-        paths: &Bound<'_, PyList>,
+        paths: &Bound<'_, PyAny>,
         transforms: PyReadonlyArray3<f64>,
         offsets: PyReadonlyArray2<f64>,
         offset_trans: PyReadonlyArray2<f64>,
@@ -329,16 +337,28 @@ impl PyRendererAgg {
         hatchcolors: Option<PyReadonlyArray2<f64>>,
     ) -> PyResult<()> {
         let gc = gc_from(gc)?;
-        // One path's arrays borrowed at a time: numpy's borrow tracking
-        // checks each new borrow against all live ones of the same base
-        // array (the segments of a LineCollection share one).
-        let paths: Vec<MplPath> = paths
-            .iter()
-            .map(|item| {
-                let (v, c): (PyReadonlyArray2<f64>, Option<PyReadonlyArray1<u8>>) = item.extract()?;
-                path_from(&v, c.as_ref(), false, 1.0 / 9.0)
-            })
-            .collect::<PyResult<_>>()?;
+        let paths: Vec<MplPath> = if let Ok(list) = paths.cast::<PyList>() {
+            // Borrow only one pair of arrays at a time. NumPy checks each
+            // borrow against all live ones sharing the same base array.
+            list.iter()
+                .map(|item| {
+                    let (v, c): (PyReadonlyArray2<f64>, Option<PyReadonlyArray1<u8>>) = item.extract()?;
+                    path_from(&v, c.as_ref(), false, 1.0 / 9.0)
+                })
+                .collect::<PyResult<_>>()?
+        } else {
+            // Share one vertex allocation across the collection. Keep the
+            // usual path pipeline (including NaN, snap and dash handling).
+            let segments: PyReadonlyArray3<f64> = paths.extract()?;
+            let a = segments.as_array();
+            if a.shape()[1..] != [2, 2] {
+                return Err(PyValueError::new_err("expected (n, 2, 2) line segments"));
+            }
+            let verts = crate::backend::renderer_agg::Verts::from(
+                segments.as_slice()?.chunks_exact(2).map(|p| [p[0], p[1]]).collect::<Vec<_>>(),
+            );
+            (0..a.shape()[0]).map(|i| MplPath::new(verts.slice(2 * i..2 * i + 2), None)).collect()
+        };
         let t = transforms.as_array();
         let transforms: Vec<TransAffine> = if t.shape()[0] == 0 || t.len() == 0 {
             Vec::new()
@@ -398,7 +418,7 @@ impl PyRendererAgg {
 
     /// `copy_from_bbox((x1, y1, x2, y2))`.
     fn copy_from_bbox(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> PyResult<PyBufferRegion> {
-        let r = &self.r()?.agg;
+        let r = &self.rr()?.agg;
         let (w, h) = (r.width as i32, r.height as i32);
         let rect = [x1 as i32, h - y2 as i32, x2 as i32, h - y1 as i32];
         let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
@@ -506,17 +526,33 @@ impl PyRendererAgg {
             }
             (0..a.shape()[0]).map(|i| Rgba::new(a[[i, 0]], a[[i, 1]], a[[i, 2]], a[[i, 3]])).collect()
         };
+        let master = trans_from(&master_transform)?;
+        let offset_transform = trans_from(&offset_trans)?;
+        let Some(r) = self.agg()? else { return Ok(()) };
+        let faces = facecolors.as_array();
+        if offsets.len() <= 1 && edgecolors.as_array().is_empty() && !faces.is_empty() && c.shape()[2] == 2 {
+            let mut transform = master;
+            if let Some(&[mut x, mut y]) = offsets.first() {
+                offset_transform.transform(&mut x, &mut y);
+                transform.multiply(&TransAffine::translation(x, y));
+            }
+            if faces.ncols() == 4 && r.draw_rectilinear_mesh(&gc, transform, &paths, |i| {
+                let row = faces.row(i % faces.nrows());
+                Rgba::new(row[0], row[1], row[2], row[3])
+            }) {
+                return Ok(());
+            }
+        }
         let fc = colors(&facecolors);
         let ec = colors(&edgecolors);
         let lw = [gc.linewidth];
-        let Some(r) = self.agg()? else { return Ok(()) };
         r.draw_path_list(
             &gc,
-            &trans_from(&master_transform)?,
+            &master,
             &paths,
             &[],
             &offsets,
-            &trans_from(&offset_trans)?,
+            &offset_transform,
             &fc,
             &ec,
             &lw,
@@ -552,7 +588,14 @@ impl PyRendererAgg {
     }
 
     fn clear(&mut self) -> PyResult<()> {
-        self.r()?.clear();
+        // RendererAgg::new already filled the whole buffer. A borrowed
+        // renderer can contain pixels even on its first access via this
+        // proxy. Still go through r() to check liveness and bump revision.
+        let pristine = self.revision == 0 && matches!(self.t, Target::Owned(_));
+        let renderer = self.r()?;
+        if !pristine {
+            renderer.clear();
+        }
         Ok(())
     }
 

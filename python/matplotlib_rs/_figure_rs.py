@@ -171,6 +171,9 @@ def _patch_figure(FigureBase, Figure, SubFigure):
         from ._foreign import is_foreign, metrics
         foreign = is_foreign(renderer)
         with self._render_lock, metrics(renderer):
+            # A draw to another renderer also clears stale. Retained Agg
+            # frames must not survive that draw, even if it fails.
+            self._rs_draw_count = getattr(self, "_rs_draw_count", 0) + 1
             # applies the aspect of all axes (as matplotlib does)
             self._get_draw_artists(renderer)
             try:

@@ -374,7 +374,9 @@ pub fn ttf_font_properties(fname: &str, index: u32, data: &FontData) -> Vec<Font
 pub struct FontManager {
     pub ttflist: Vec<FontEntry>,
     pub default_family: String,
-    cache: HashMap<(FontProperties, Vec<Vec<String>>), Option<(String, u32)>>,
+    // Key by the rc generation instead of cloning the font-family lists
+    // for every distinct size and style.
+    cache: HashMap<(FontProperties, u64), Option<(String, u32)>>,
 }
 
 pub static FONT_MANAGER: LazyLock<RwLock<FontManager>> = LazyLock::new(|| {
@@ -457,20 +459,12 @@ fn score_size(size1: f64, size2: &str) -> f64 {
 }
 
 impl FontManager {
-    fn rc_key() -> Vec<Vec<String>> {
-        let r = rc();
-        ["font.serif", "font.sans-serif", "font.cursive", "font.fantasy", "font.monospace", "font.family"]
-            .iter()
-            .map(|k| r.str_list(k))
-            .collect()
-    }
-
     /// `findfont` (with or without fallback to the default family).
     pub fn findfont(&mut self, prop: &FontProperties, fallback_to_default: bool) -> Option<(String, u32)> {
         if let Some(f) = &prop.file {
             return Some((f.clone(), 0));
         }
-        let key = (prop.clone(), Self::rc_key());
+        let key = (prop.clone(), super::rc::rc_version());
         let cached = if let Some(c) = self.cache.get(&key) {
             c.clone()
         } else {
@@ -495,6 +489,10 @@ impl FontManager {
                 Some(b) if best_score < 10.0 => Some((b.fname.clone(), b.index)),
                 _ => None,
             };
+            // Same bound as FontManager._findfont_cached on the Python side.
+            if self.cache.len() >= 1024 {
+                self.cache.clear();
+            }
             self.cache.insert(key, r.clone());
             r
         };
@@ -544,7 +542,14 @@ pub fn load_font_data(path: &str, index: u32) -> Option<Arc<FontData>> {
     }
     let bytes = std::fs::read(path).ok()?;
     let data = Arc::new(FontData::from_bytes(bytes, index).ok()?);
-    FONT_FILES.lock().unwrap().insert(key, data.clone());
+    // Active FT2Fonts have their own Arcs. Release both cache references
+    // when scanning many different files, including user-supplied fonts.
+    let mut files = FONT_FILES.lock().unwrap();
+    if files.len() >= 64 {
+        files.clear();
+        RESOLVED.lock().unwrap().clear();
+    }
+    files.insert(key, data.clone());
     Some(data)
 }
 
@@ -620,7 +625,7 @@ pub fn resolve_font(prop: &FontProperties) -> Option<Arc<ResolvedFont>> {
     }
     let r = Arc::new(ResolvedFont { fonts, paths: ok_paths, last_resort });
     let mut cache = RESOLVED.lock().unwrap();
-    if cache.len() > 4096 {
+    if cache.len() >= 4096 {
         cache.clear();
     }
     cache.insert(key, r.clone());
@@ -629,7 +634,7 @@ pub fn resolve_font(prop: &FontProperties) -> Option<Arc<ResolvedFont>> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_mpl_data_last_resort;
+    use super::*;
 
     #[test]
     fn last_resort_font_found_with_either_path_separator() {
@@ -637,5 +642,21 @@ mod tests {
         assert!(is_mpl_data_last_resort(r"C:\Python314\Lib\site-packages\matplotlib_rs\mpl-data\fonts\ttf\LastResortHE-Regular.ttf"));
         assert!(!is_mpl_data_last_resort("/usr/share/fonts/LastResortHE-Regular.ttf"));
         assert!(!is_mpl_data_last_resort("/mpl-data/fonts/ttf/NotLastResortHE-Regular.ttf"));
+    }
+
+    #[test]
+    fn many_distinct_sizes_do_not_accumulate_in_findfont() {
+        let mut manager = FontManager {
+            ttflist: Vec::new(),
+            default_family: "DejaVu Sans".into(),
+            cache: HashMap::new(),
+        };
+        let prop = FontProperties::from_rc();
+        for i in 0..2500 {
+            let fp = prop.clone().with_size(10.0 + i as f64 * 0.01);
+            assert!(manager.findfont(&fp, false).is_none());
+            assert!(manager.cache.len() <= 1024);
+        }
+        assert!(!manager.cache.is_empty());
     }
 }

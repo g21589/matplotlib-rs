@@ -12,6 +12,7 @@ Parts of this file are from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB).
 from contextlib import contextmanager, nullcontext
 import io
 import math
+import os
 
 import numpy as np
 
@@ -190,6 +191,8 @@ class RendererAgg(RendererBase):
             _gc_dict(gc), _vertices(marker_path), _codes(marker_path), _matrix(marker_trans),
             _vertices(path), _codes(path), _matrix(trans), _face(rgbFace))
 
+    _rs_packed_segments = True
+
     def draw_path_collection(self, gc, master_transform, paths, all_transforms,
                              offsets, offset_trans, facecolors, edgecolors,
                              linewidths, linestyles, antialiaseds, urls,
@@ -223,6 +226,7 @@ class RendererAgg(RendererBase):
             if hatchcolors is not None and len(hatchcolors) else np.zeros((0, 4))
         self._renderer.draw_path_collection(
             _gc_dict(gc), _matrix(master_transform),
+            paths if isinstance(paths, np.ndarray) and paths.ndim == 3 else
             [(_vertices(p), _codes(p)) for p in paths],
             transforms, offsets, _matrix(offset_trans), fc, ec, lw, dashes, aa, hc)
 
@@ -435,13 +439,48 @@ class FigureCanvasAgg(FigureCanvasBase):
         renderer = self.get_renderer()
         return renderer.restore_region(region, bbox, xy)
 
+    _redraw_cache = os.environ.get("MPLRS_REDRAW_CACHE") == "1"
+    _frame_revision = None
+
+    def _current_frame(self):
+        target = self.renderer._renderer
+        return (target, target._revision, getattr(self.figure, "_rs_draw_count", 0))
+
+    def set_redraw_cache(self, enabled=True):
+        """Reuse the last Agg frame on unchanged draws of static figures.
+
+        Opt in only when artist changes propagate to Figure.stale. After
+        modifying arrays in place, changing rcParams, or changing external
+        state used by an artist, set figure.stale = True before drawing.
+        Saving, active layout engines and draw_event listeners always
+        trigger normal drawing.
+        Disable this for artists that need to run code on every draw.
+        """
+        self._redraw_cache = bool(enabled)
+        self._frame_revision = None
+
     def draw(self):
         # docstring inherited
+        cacheable = (self._redraw_cache and not self.is_saving()
+                     and self.figure.canvas is self
+                     and self.figure.get_layout_engine() is None
+                     and not self.callbacks.callbacks.get("draw_event"))
+        # Size and DPI setters mark the figure stale. Check before computing
+        # pixel dimensions, which itself requires a transform on each draw.
+        if (cacheable and self._frame_revision is not None
+                and not self.figure.stale and not self.renderer._rs_disabled
+                and self._frame_revision == self._current_frame()):
+            return super().draw()
+
+        # Invalidate before clearing, including when a draw raises.
+        self._frame_revision = None
         self.renderer = self.get_renderer()
         self.renderer.clear()
         with (self.toolbar._wait_cursor_for_draw_cm() if self.toolbar
               else nullcontext()):
             self.figure.draw(self.renderer)
+            if cacheable and not self.figure.stale and not self.renderer._rs_disabled:
+                self._frame_revision = self._current_frame()
             # A GUI class may be need to update a window using this draw, so
             # don't forget to call the superclass.
             super().draw()
@@ -451,6 +490,7 @@ class FigureCanvasAgg(FigureCanvasBase):
         key = w, h, self.figure.dpi
         reuse_renderer = (self._lastKey == key)
         if not reuse_renderer:
+            self._frame_revision = None
             self.renderer = RendererAgg(w, h, self.figure.dpi)
             self._lastKey = key
         return self.renderer

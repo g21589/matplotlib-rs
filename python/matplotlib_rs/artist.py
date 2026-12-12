@@ -173,7 +173,7 @@ def _rs_clip_path(a):
     return (path, tspec(cp._transform), cp)
 
 
-def _rs_base_props(a, d):
+def _rs_base_props(a, d, *, patch=False):
     """Common Artist properties for a Rust `set_many` call."""
     from ._live import tspec
     d["visible"] = bool(a._visible)
@@ -193,7 +193,16 @@ def _rs_base_props(a, d):
         d["clip_path"] = None  # (such artists are drawn by Python)
     if a._transformSet or a._transform is not None:
         try:
-            d["transform"] = tspec(a.get_transform())
+            # A patch's own transform is already in its geometry.
+            t = a.get_data_transform() if patch else a.get_transform()
+            d["transform"] = tspec(t)
+            # The Rust mirror borrows Python transforms. A custom getter
+            # may construct a temporary transform instead of returning the
+            # artist's existing one. Keep that root on the Python side.
+            if t is not a._transform:
+                a._rs_transform_owner = t
+            else:
+                a.__dict__.pop("_rs_transform_owner", None)
         except NotImplementedError:
             pass
     cb = a.clipbox

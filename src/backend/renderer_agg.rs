@@ -136,6 +136,11 @@ pub trait CollectionPath {
         Self: 'a;
     fn iter(&self) -> Self::Iter<'_>;
     fn total_vertices(&self) -> usize;
+
+    /// Can this path bypass curve flattening and NaN removal?
+    fn finite_polygon(&self, _trans: &TransAffine) -> bool {
+        false
+    }
 }
 
 impl PathList for [MplPath] {
@@ -162,6 +167,19 @@ impl CollectionPath for &MplPath {
     #[inline]
     fn total_vertices(&self) -> usize {
         MplPath::total_vertices(self)
+    }
+
+    fn finite_polygon(&self, trans: &TransAffine) -> bool {
+        if let Some(codes) = &self.codes {
+            if !codes.iter().all(|&code| matches!(code as u32, PATH_CMD_MOVE_TO | PATH_CMD_LINE_TO | CLOSEPOLY))
+            {
+                return false;
+            }
+        }
+        self.vertices.iter().all(|&[mut x, mut y]| {
+            trans.transform(&mut x, &mut y);
+            x.is_finite() && y.is_finite()
+        })
     }
 }
 
@@ -646,6 +664,23 @@ impl RendererAgg {
         let trans = Self::path_trans(trans, self.height);
         let has_hatch = gc.hatch.as_ref().map(|h| h.path.total_vertices() != 0).unwrap_or(false);
         let clip = matches!(face, Face::None) && !has_hatch;
+        // On an entirely visible polyline the NaN remover, clipper,
+        // auto-snapper (>1024 vertices) and curve converter are identities.
+        // Keep the same simplifier and stroke rasterizer, including dashes.
+        if clip && path.should_simplify && !path.has_codes() && path.total_vertices() > 1024
+            && gc.snap_mode != SnapMode::True && gc.sketch.is_none()
+        {
+            let bounds = RectD::new(-1.0, -1.0, self.width as f64 + 1.0, self.height as f64 + 1.0);
+            if path.vertices.iter().all(|&[mut x, mut y]| {
+                trans.transform(&mut x, &mut y);
+                bounds.hit_test(x, y)
+            }) {
+                let points = ConvTransform::new(path.iter(), trans);
+                let mut line = PathSimplifier::new(points, true, path.simplify_threshold);
+                self.draw_path_inner(&mut line, has_clippath, face, gc);
+                return;
+            }
+        }
         let curve = path_pipeline(
             path.iter(),
             path.total_vertices(),
@@ -933,6 +968,73 @@ impl RendererAgg {
         )
     }
 
+    /// Snapped, axis-aligned cells have integer boundaries and full coverage
+    /// inside each rectangle. Validate the whole grid before painting anything
+    /// so that curvilinear meshes can still use the general path rasterizer.
+    pub fn draw_rectilinear_mesh(
+        &mut self,
+        gc: &Gc,
+        mut trans: TransAffine,
+        mesh: &QuadMesh<'_>,
+        color: impl Fn(usize) -> Rgba,
+    ) -> bool {
+        if gc.snap_mode == SnapMode::False || gc.clippath.is_some() || gc.hatch.is_some()
+            || gc.sketch.is_some() || trans.shx != 0.0 || trans.shy != 0.0
+            || mesh.width == 0 || mesh.height == 0
+        {
+            return false;
+        }
+        let (w, h) = (self.width as f64, self.height as f64);
+        let snap = |v: f64| (v + 0.5).floor();
+        let (mut left, mut top, mut right, mut bottom) = (0.0, 0.0, w, h);
+        if let Some([x0, y0, x1, y1]) = gc.cliprect.filter(|r| *r != [0.0; 4]) {
+            left = snap(x0).max(0.0);
+            right = snap(x1).min(w);
+            top = snap(h - y1).max(0.0);
+            bottom = snap(h - y0).min(h);
+            if left >= right || top >= bottom {
+                return false;
+            }
+        }
+        trans.multiply(&TransAffine::scaling(1.0, -1.0));
+        trans.multiply(&TransAffine::translation(0.0, h));
+        let first = &mesh.coords[..2 * (mesh.width + 1)];
+        let mut xs = Vec::with_capacity(mesh.width + 1);
+        let mut ys = Vec::with_capacity(mesh.height + 1);
+        for p in first.chunks_exact(2) {
+            let x = p[0] * trans.sx + trans.tx;
+            if !x.is_finite() {
+                return false;
+            }
+            xs.push(snap(x).clamp(left, right) as i32);
+        }
+        for row in mesh.coords.chunks_exact(2 * mesh.cols).take(mesh.height + 1) {
+            let y = row[1] * trans.sy + trans.ty;
+            if !y.is_finite() || row.chunks_exact(2).zip(first.chunks_exact(2))
+                .any(|(p, q)| p[0] != q[0] || p[1] != row[1])
+            {
+                return false;
+            }
+            ys.push(snap(y).clamp(top, bottom) as i32);
+        }
+        // Preserve painter order, including overlapping and reversed cells.
+        for (j, yy) in ys.windows(2).enumerate() {
+            if yy[0] == yy[1] {
+                continue;
+            }
+            for (i, xx) in xs.windows(2).enumerate() {
+                if xx[0] == xx[1] {
+                    continue;
+                }
+                let c = color(j * mesh.width + i).to_rgba8();
+                for y in yy[0].min(yy[1])..yy[0].max(yy[1]) {
+                    self.pixf.blend_hline(xx[0].min(xx[1]), y, xx[0].abs_diff(xx[1]), &c, 255);
+                }
+            }
+        }
+        true
+    }
+
     /// `draw_path_collection` of the paths of a `PathList`.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_path_list<L: PathList + ?Sized>(
@@ -1043,6 +1145,19 @@ impl RendererAgg {
 
             gc.isaa = antialiaseds[i % naa];
 
+            // Long fill_between and stackplot polygons are neither clipped
+            // as lines nor auto-snapped. Feed straight, finite vertices to
+            // the same rasterizer without a per-vertex conversion queue.
+            if let Face::Some(fc) = face {
+                if path.total_vertices() > 1024 && gc.linewidth == 0.0 && !has_hatch
+                    && gc.sketch.is_none() && (!check_snap || gc.snap_mode != SnapMode::True)
+                    && path.finite_polygon(&trans)
+                {
+                    self.ras.add_path(&mut ConvTransform::new(path.iter(), trans));
+                    self.render_current(gc.isaa, has_clippath, &fc, false);
+                    continue;
+                }
+            }
             let tpath = ConvTransform::new(path.iter(), trans);
             let nan_removed = PathNanRemover::new(tpath, true, has_codes);
             let clipped = PathClipper::new(nan_removed, do_clip, self.width as f64, self.height as f64);
@@ -1316,6 +1431,23 @@ pub struct PathOp<'a> {
     pub face: Option<Rgba>,
 }
 
+impl PathOp<'_> {
+    /// A borderless bar narrower than a pixel often snaps to a single
+    /// column (or row). Only skip it if both boundaries round identically.
+    fn collapsed_bar(&self, height: u32) -> bool {
+        if self.gc.linewidth != 0.0 || self.gc.snap_mode == SnapMode::False
+            || self.trans.shx != 0.0 || self.trans.shy != 0.0
+            || self.verts != [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]]
+            || self.codes != Some(&[1, 2, 2, 2, 79])
+        {
+            return false;
+        }
+        let t = RendererAgg::path_trans(self.trans, height);
+        let same = |origin: f64, span: f64| (origin + 0.5).floor() == (span + origin + 0.5).floor();
+        same(t.tx, t.sx) || same(t.ty, t.sy)
+    }
+}
+
 /// A `draw_markers` call of `draw_artists`: the marker *stamp* (of
 /// `prepare_markers`, for a graphics context with the clip rectangle
 /// *cliprect*) at each of *points*.
@@ -1488,7 +1620,7 @@ impl RecordedArtist {
         let mut rows = (i32::MAX, i32::MIN);
         self.path.face = None;
         self.path.stroke = None;
-        if let Some(p) = &op.path {
+        if let Some(p) = op.path.as_ref().filter(|p| !p.collapsed_bar(h)) {
             // (what `draw_path` does before it renders)
             let face = match p.face {
                 Some(f) if f.a != 0.0 => Face::Some(f.to_rgba8()),

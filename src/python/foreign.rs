@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyTuple};
+use pyo3::types::{PyList, PyTuple, PyWeakrefMethods, PyWeakrefReference};
 
 use super::api::fontprops_to;
 use super::ext::record_error;
@@ -93,10 +93,12 @@ fn gc<'py>(py: Python<'py>, g: &GcState) -> PyResult<Bound<'py, PyTuple>> {
         Some(b) => (g.clip_owner, (b.x0, b.y0, b.x1, b.y1)).into_pyobject(py)?.into_any(),
         None => none(),
     };
-    let source = g.clip_source.as_ref().and_then(|s| s.0.downcast_ref::<Py<PyAny>>());
+    let source = g.clip_source.as_ref()
+        .and_then(|s| s.0.downcast_ref::<Py<PyWeakrefReference>>())
+        .and_then(|weak| weak.bind(py).upgrade());
     let clippath = match (&g.clippath, source) {
         // the artist's own clip path object, as matplotlib's gc gets it
-        (Some(_), Some(obj)) => obj.bind(py).clone(),
+        (Some(_), Some(obj)) => obj,
         (Some(cp), None) => {
             let t = &cp.trans;
             let m: Mat = [[t.sx, t.shx, t.tx], [t.shy, t.sy, t.ty], [0.0, 0.0, 1.0]];

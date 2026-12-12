@@ -177,6 +177,44 @@ python tests/bench/boxplot_lazy.py --boxes 5400 50000 --rounds 5 --mpl
 python tests/bench/png_save.py
 ```
 
+### Startup and memory
+
+The package initializes the Rust extension on import. After `install()`, the
+Matplotlib aliases and built-in file backend selection work without importing
+NumPy. Reading `rcParams` or using a plotting function loads the associated
+configuration and plotting modules on demand.
+
+In 50 fresh CPython 3.12 processes on Linux, the quick start through
+`import matplotlib.pyplot as plt` and `plt.get_backend()` took **1.72 ms**
+at the median and 4.96 ms at the slowest. Including the first three-point plot
+and draw took 243 ms at the median. Set `MPLBACKEND` and configuration paths
+before importing. For long-running jobs, close finished figures with
+`plt.close(fig)`. See the [startup and memory tests](docs/benchmarks/startup.md)
+for timings, cache limits and checks for retained figures.
+
+### Reusing static Agg frames
+
+For repeated draws of unchanged figures, set `MPLRS_REDRAW_CACHE=1` before
+starting Python to enable reuse for all Agg canvases, or opt in per figure.
+The renderer keeps its existing pixels without making an extra image copy.
+
+```python
+fig.canvas.set_redraw_cache(True)
+fig.canvas.draw()  # First render
+fig.canvas.draw()  # Reuse the frame
+```
+
+Artist setters that mark the figure stale, resizing, DPI changes and writes
+to the renderer invalidate the frame. After in-place array edits or changes
+to rcParams or external state, set `fig.stale = True` before drawing.
+Saving, active layout engines and draw-event listeners bypass reuse.
+Leave the cache off (the default) for artists with per-draw side effects.
+Use `fig.canvas.set_redraw_cache(False)` to disable it.
+
+See the [large-data benchmarks](docs/benchmarks/large-redraw.md) for separate
+first-render and unchanged-redraw timings. Line, polygon, mesh and segment
+optimizations apply automatically on eligible Agg draws.
+
 ## Compatibility
 
 ### What's covered
@@ -251,6 +289,7 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 | Environment variable | Default | Effect |
 | --- | --- | --- |
 | `MPLRS_THREADS` | Number of available cores, up to 8 | Sets the number of threads for parallel work: path collections, large batches of lines and patches, image resampling, colormapping, histograms, contours and PNG compression. `1` turns threading off. Output is the same for any thread count. |
+| `MPLRS_REDRAW_CACHE` | unset | `1` enables [frame reuse for static Agg figures](#reusing-static-agg-frames). |
 | `MPLRS_LAZY` | `1` | `0` creates all boxplot artists immediately in `boxplot` and `bxp`. |
 | `MPLRS_KIWI` | unset | `kiwisolver` uses the installed kiwisolver instead of the built-in solver. |
 | `MPLRS_CONTOUR` | unset | `contourpy` uses the installed ContourPy for the `mpl2014` algorithm. |

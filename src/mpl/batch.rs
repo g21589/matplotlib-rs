@@ -554,6 +554,9 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn new(locked: &'a Locked<'a>, planned: &'a [Planned]) -> Run<'a> {
+        if locked.batches.is_empty() {
+            return Run { locked, planned, starts: Vec::new() };
+        }
         let mut starts = Vec::with_capacity(planned.len() + 1);
         let mut total = 0;
         for p in planned {
@@ -586,11 +589,13 @@ impl<'a> Run<'a> {
 
 impl ArtistOps for Run<'_> {
     fn len(&self) -> usize {
-        *self.starts.last().unwrap()
+        self.starts.last().copied().unwrap_or(self.planned.len())
     }
 
     fn get(&self, i: usize) -> ArtistOp<'_> {
-        let k = self.starts.partition_point(|&s| s <= i) - 1;
+        // Ordinary bars and lines each occupy one slot. Only a batch
+        // layer can span multiple artists and require a binary search.
+        let k = if self.starts.is_empty() { i } else { self.starts.partition_point(|&s| s <= i) - 1 };
         match &self.planned[k] {
             Planned::Line { guard, path, markers } => {
                 let line = &self.locked.lines[*guard];
