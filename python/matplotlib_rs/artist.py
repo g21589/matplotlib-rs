@@ -110,35 +110,56 @@ def _stale_axes_callback(self, val):
 _XYPair = namedtuple("_XYPair", "x y")
 
 
-import weakref as _weakref
+class _DirtyArtists:
+    """Route state changes to the Rust model that owns each artist.
 
-#: Rust-backed artists whose Python state changed since the last sync.
-_DIRTY = _weakref.WeakSet()
+    Draining one global queue can make a worker lock another worker's
+    figure with the GIL held while the latter is waiting to call Python.
+    Keep the queue on the root figure so subfigures share it and pending
+    changes follow the figure when it is handed to another thread.
+    """
+
+    def add(self, artist):
+        fig = artist.get_figure(root=True)
+        # Unattached artists are synced when attached to the model.
+        if fig is not None:
+            fig._rs_dirty.add(artist)
+
+    def discard(self, artist):
+        fig = artist.get_figure(root=True)
+        if fig is not None:
+            fig._rs_dirty.discard(artist)
+
+    def __contains__(self, artist):
+        fig = artist.get_figure(root=True)
+        return fig is not None and artist in fig._rs_dirty
 
 
-# >0 while the Rust core draws a figure: its state (synced before the draw)
-# cannot change then, so changes made by Python code running inside the
-# draw are pushed afterwards.
-_DRAWING = [0]
+_DIRTY = _DirtyArtists()
 
 
 @contextlib.contextmanager
-def _rs_drawing():
-    _DRAWING[0] += 1
+def _rs_drawing(fig):
+    # Python callbacks during a native draw may dirty this figure, but we
+    # must defer those changes until its Rust model is unlocked.
+    fig._rs_drawing_depth += 1
     try:
         yield
     finally:
-        _DRAWING[0] -= 1
+        fig._rs_drawing_depth -= 1
 
 
-def _sync_dirty():
-    """Push the state of every changed artist into the Rust model."""
-    if _DRAWING[0]:
+def _sync_dirty(fig):
+    """Push only this root figure's changed artists into its Rust model."""
+    if fig is None or fig._rs_drawing_depth:
         return
-    while _DIRTY:
-        items = list(_DIRTY)
-        _DIRTY.clear()
+    dirty = fig._rs_dirty
+    while dirty:
+        items = list(dirty)
+        dirty.clear()
         for a in items:
+            if a.get_figure(root=True) is not fig:
+                continue  # removed or moved since the last sync
             # move the artist between native and Python drawing first; the
             # state of artists drawn by Python is not mirrored
             switch = a.__dict__.get("_rs_switch")

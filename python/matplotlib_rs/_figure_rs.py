@@ -7,6 +7,7 @@ and draws the figure: the patch, the axes and the figure-level artists.
 """
 
 import functools
+import weakref
 
 from . import _mplrs
 from . import artist as martist
@@ -20,7 +21,6 @@ class _FlushAffine2D(mtransforms.Affine2D):
     """An Affine2D whose changes are mirrored to the Rust model."""
 
     def __init__(self, owner, matrix=None, **kwargs):
-        import weakref
         super().__init__(matrix, **kwargs)
         self._rs_owner_ref = weakref.ref(owner)
 
@@ -35,7 +35,6 @@ class _FlushBboxTransformTo(mtransforms.BboxTransformTo):
     """``transFigure``: its ``_boxout`` is replaced by ``bbox_inches='tight'``."""
 
     def __init__(self, boxout, owner, **kwargs):
-        import weakref
         super().__init__(boxout, **kwargs)
         self._rs_owner_ref = weakref.ref(owner)
         self._rs_spec = "figure"
@@ -76,7 +75,6 @@ def _rs_fig_switch(rootref, category, sfid, a):
 
 def _rs_fig_attach(fig, a, category):
     """Add figure-level artist *a* of (sub)figure *fig* to the Rust figure."""
-    import weakref
     root = fig.get_figure(root=True)
     sfid = fig.__dict__.get("_rs_sfid")
     native = _rs_fig_native(a, category)
@@ -114,6 +112,8 @@ def _patch_figure(FigureBase, Figure, SubFigure):
     @functools.wraps(orig_init)
     def __init__(self, *args, **kwargs):
         self._rs = _mplrs.Figure()
+        self._rs_dirty = weakref.WeakSet()
+        self._rs_drawing_depth = 0
         orig_init(self, *args, **kwargs)
         dpi = self._dpi
         self.bbox_inches = _FlushBbox(self.bbox_inches.get_points(), self)
@@ -149,7 +149,7 @@ def _patch_figure(FigureBase, Figure, SubFigure):
                 if t._wrap and t.get_figure(root=True) is self:
                     t._renderer = renderer
                     martist._DIRTY.add(t)
-        martist._sync_dirty()
+        martist._sync_dirty(self)
 
     Figure._rs_sync_all = _rs_sync_all
 
@@ -189,7 +189,7 @@ def _patch_figure(FigureBase, Figure, SubFigure):
                     ax._rs_prepare_draw(renderer)
                 _rs_sync_subfigs(self)
                 self._rs_sync_all(renderer)
-                with martist._rs_drawing():
+                with martist._rs_drawing(self):
                     if foreign:
                         self._rs.draw_foreign(renderer)
                     elif not getattr(renderer, "_rs_disabled", False):

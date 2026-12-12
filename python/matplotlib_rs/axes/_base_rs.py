@@ -688,8 +688,9 @@ def _patch_axes_base(cls):
         from .._foreign import is_foreign, metrics
         with metrics(renderer):
             self._rs_prepare_draw(renderer)
-            self.get_figure(root=True)._rs_sync_all(renderer)
-            with martist._rs_drawing():
+            fig = self.get_figure(root=True)
+            fig._rs_sync_all(renderer)
+            with martist._rs_drawing(fig):
                 if is_foreign(renderer):
                     self._rs.draw_foreign(renderer)
                 elif not renderer._rs_disabled:

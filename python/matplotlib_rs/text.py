@@ -2407,8 +2407,8 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
     def get_window_extent(self, renderer=None, dpi=None):
         if not self.get_visible():
             return Bbox.unit()
-        artist._sync_dirty()
         fig = self.get_figure(root=True)
+        artist._sync_dirty(fig)
         owner = self._rs_owner
         from ._foreign import metrics
         with metrics(renderer):

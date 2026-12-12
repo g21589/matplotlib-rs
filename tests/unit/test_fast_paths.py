@@ -600,13 +600,39 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(canvas(fig).tobytes(), expected)
         rplt.close(fig)
 
+    def test_pending_changes_belong_to_the_root_figure(self):
+        from unittest.mock import patch
+        from matplotlib_rs import artist
+        from matplotlib_rs.figure import Figure
+
+        first, second = Figure(), Figure()
+        ax = first.subfigures().subplots()
+        other = second.subplots()
+        line, = ax.plot([0, 1])
+        sibling, = other.plot([2, 3])
+        with (patch.object(line, "_rs_sync", wraps=line._rs_sync) as sync,
+              patch.object(sibling, "_rs_sync", wraps=sibling._rs_sync) as sync_other):
+            line.set_color("red")
+            # Setting ticks on an unrelated figure used to drain every
+            # worker's pending changes, even during another worker's draw.
+            other.tick_params(length=8)
+            sync.assert_not_called()
+            with artist._rs_drawing(first):
+                sibling.set_color("green")
+                second._rs_sync_all()
+                first._rs_sync_all()
+            sync_other.assert_called_once_with()
+            sync.assert_not_called()
+            first._rs_sync_all()
+            sync.assert_called_once_with()
+
     def test_threads_drawing_at_the_same_time(self):
         # (a renderer belongs to the thread that created it, and must be
         # freed by it: every thread draws figures of its own and collects
         # them itself; PNG compression releases the GIL, so the threads'
         # parallel loops overlap)
         rs.rc_file(RC)
-        Figure = rs.figure.Figure
+        from matplotlib_rs.figure import Figure
         freeing = threading.Lock()
         gc.disable()
         self.addCleanup(gc.enable)

@@ -469,7 +469,7 @@ class Axis(martist.Artist):
         """Bring the Rust axis up to date before reading its ticks."""
         self.axes._unstale_viewLim()
         self._rs_sync_tickers()
-        martist._sync_dirty()
+        martist._sync_dirty(self.axes.get_figure(root=True))
 
     # -- properties ------------------------------------------------------
     @property
@@ -705,7 +705,7 @@ class Axis(martist.Artist):
                 self._major_tick_kw.update(kwtrans)
             if which in ['minor', 'both']:
                 self._minor_tick_kw.update(kwtrans)
-        martist._sync_dirty()
+        martist._sync_dirty(self.axes.get_figure(root=True))
         self.axes._rs.tick_params(self.axis_name, which, bool(reset), _rs_tick_kw(kwtrans))
         for t in list(self._text_cache.values()):
             t._rs_refresh()
