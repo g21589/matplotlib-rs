@@ -1708,12 +1708,22 @@ impl PyArtistBatch {
                     let flat: Vec<f64> = v.iter().copied().collect();
                     let xy = flat.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
                     let simplify = crate::mpl::lines::simplify_params();
-                    Slot::new(SlotKind::Patches { style, m: codes.len(), codes, simplify }, xy, false)
+                    Slot::new(SlotKind::Patches { style, m: codes.len(), codes, simplify, facecolors: Vec::new() }, xy, false)
                 }
                 _ => return err(format!("unknown slot kind {kind}")),
             });
         }
         Ok(PyArtistBatch { inner: shared(ArtistBatch { n, base, slots: out, exploded: false }) })
+    }
+
+    /// Resolved RGBA fills, in the same order as the paths in a patch slot.
+    fn set_facecolors(&self, slot: usize, colors: Vec<(f64, f64, f64, f64)>) -> PyResult<bool> {
+        let mut batch = self.inner.lk();
+        if colors.len() != batch.n || slot >= batch.slots.len() {
+            return err("ArtistBatch: mismatched facecolors");
+        }
+        let faces = colors.into_iter().map(|(r, g, b, a)| crate::agg::pixfmt::Rgba::new(r, g, b, a)).collect();
+        Ok(batch.slots[slot].set_facecolors(faces))
     }
 
     /// The handles of the artists of slot *slot* (independent artists, as

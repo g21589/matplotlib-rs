@@ -22,6 +22,7 @@ import matplotlib.pyplot as plt   # your existing code, unchanged
 
 ## Highlights
 
+- **New in [0.0.9][rn-009].** [Draw grouped boxplots](#grouped-boxplots-from-summary-statistics) from precomputed statistics with a shared fill per group and a vertical label for every box.
 - **Drop-in replacement.** It implements the Matplotlib 3.11 API, both `pyplot` and the object-oriented interface. A single call makes `import matplotlib` and `import mpl_toolkits` load matplotlib-rs. You can also run an unmodified script with `python -m matplotlib_rs script.py`.
 - **Identical output.** In every test case, PNG output is pixel-identical to Matplotlib 3.11.2, and SVG, PDF and EPS output matches the reference content.
 - **Fast.** A bar chart with 20,000 bars is built and drawn 77× faster than with Matplotlib. A typical 2 × 2 figure with legends saves 6–7× faster, and 50,000 boxplots draw over 300× faster. Rasterization, colormapping, resampling, histograms, contours and PNG compression all run on multiple threads.
@@ -31,7 +32,7 @@ import matplotlib.pyplot as plt   # your existing code, unchanged
 ## Installation
 
 ```bash
-pip install matplotlib-rs
+python -m pip install --upgrade matplotlib-rs
 ```
 
 | Platform | Support |
@@ -54,7 +55,7 @@ If one of these packages is missing, the feature raises an `ImportError` that ex
 **Building from source** needs a stable Rust toolchain and a C compiler (gcc or clang on Linux, MSVC on Windows). pip uses maturin to compile the Rust extension and the bundled qhull:
 
 ```bash
-git clone --branch v0.0.8 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.0.9 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m pip install .
 ```
@@ -92,6 +93,40 @@ There are three ways to use matplotlib-rs:
 - Use only one implementation in each Python process. `install()` raises `RuntimeError` if `matplotlib` has already been imported.
 - After `install()`, `from cycler import cycler` and `import dateutil` load the bundled copies if those packages aren't installed.
 - `importlib.metadata.version("matplotlib-rs")` returns the package version. `matplotlib_rs.__version__` returns `3.11.2`, the Matplotlib API version that matplotlib-rs implements, so version checks in existing code keep working.
+
+### Grouped boxplots from summary statistics
+
+Use `Axes.grouped_bxp` in matplotlib-rs 0.0.9 or later when you already have
+one row of statistics per box. Pass all groups in a single call. Groups follow
+their first appearance, and rows within a group keep their input order.
+
+```python
+import matplotlib_rs.pyplot as plt
+
+rows = [
+    dict(group="A", label="A-01", min=1, q1=3, q2=4, q3=6, max=8, mean=4.3, std=2),
+    dict(group="A", label="A-02", min=2, q1=4, q2=6, q3=7, max=9, mean=5.8, std=2),
+    dict(group="B", label="B-01", min=3, q1=5, q2=7, q3=8, max=9, mean=6.5, std=1.5),
+    dict(group="B", label="B-02", min=4, q1=6, q2=8, q3=9, max=11, mean=7.6, std=2),
+]
+fig, ax = plt.subplots(figsize=(6, 3.5), layout="constrained")
+artists = ax.grouped_bxp(rows, colors={"A": "#58B5AE", "B": "#F6AF60"}, gap=1)
+fig.savefig("grouped.png", dpi=150)
+plt.close(fig)
+```
+
+![Two teal boxes in group A and two orange boxes in group B with vertical labels](https://raw.githubusercontent.com/g21589/matplotlib-rs/v0.0.9/docs/grouped-bxp.png)
+
+- The box spans `q1` to `q3`. The dark line marks `q2` (median), the white dot marks `mean`, and whiskers reach `min` and `max`. Pass `showmeans=False` to omit the dot and the `mean` field. Extra fields such as `std` are ignored.
+- Omit `colors` to use the Axes color cycle, or supply a color for each group key. `gap` adds space between groups (default 0.5) and `widths` sets the box width (default 0.65). Adjacent centers within a group are one unit apart.
+- Each `label` becomes an x tick rotated 90°. To read dense plots, increase the figure width or call `ax.set_xlim(0.5, 50.5)` before saving. Use `ax.tick_params(axis="x", labelsize=8)` to style all labels together.
+- The result has the same artist lists as `bxp`, in plotting order. Set group colors in the call for the fastest draw. Individual boxes remain editable through `artists["boxes"]`.
+
+In a [5,400-box benchmark][bench-grouped] with 900 groups and one label per
+box, building and drawing the figure took 182 ms. The earlier per-group
+`bxp` loop took 1,911 ms with `tick_params` or 3,315 ms with `set_xticks`.
+With 30 groups the corresponding speedups were 2.45× and 10.31×.
+These are local medians of five runs against commit `8605cec` with identical RGBA pixels.
 
 ## Performance
 
@@ -135,6 +170,7 @@ The reports below give the methodology, per-round data, raw JSON and limitations
 To reproduce the benchmarks, install the reference Matplotlib from `requirements-ci.txt` and build the extension (see [Development](#development)), then run:
 
 ```bash
+python tests/bench/grouped_bxp.py --groups 900 --boxes 6
 python tests/bench/basic_charts.py --rounds 3
 python tests/bench/legends.py --rounds 5
 python tests/bench/boxplot_lazy.py --boxes 5400 50000 --rounds 5 --mpl
@@ -306,6 +342,7 @@ See the [CI/CD documentation][ci-doc] for details.
 
 | Version | Highlights |
 | --- | --- |
+| [0.0.9][rn-009] | Grouped boxplots from summary statistics, faster tick layout and glyph rendering |
 | [0.0.8][rn-008] | Windows wheels, CPython 3.14 and 3.15, and improved FreeType compatibility |
 | [0.0.7][rn-007] | Reusable worker threads, shared vertex buffers, faster legend placement and text layout |
 | [0.0.6][rn-006] | Boxplot artists created only when read; parallel drawing of large artist batches |
@@ -356,6 +393,8 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [rn-005]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.5.md
 [rn-006]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.6.md
 [rn-007]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.7.md
+[rn-009]: https://github.com/g21589/matplotlib-rs/blob/v0.0.9/docs/releases/0.0.9.md
+[bench-grouped]: https://github.com/g21589/matplotlib-rs/blob/v0.0.9/tests/bench/README.md
 [rn-008]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.8.md
 [lic-cycler]: https://github.com/g21589/matplotlib-rs/blob/HEAD/licenses/LICENSE_CYCLER
 [lic-pyparsing]: https://github.com/g21589/matplotlib-rs/blob/HEAD/licenses/LICENSE_PYPARSING

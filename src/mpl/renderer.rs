@@ -6,14 +6,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::artist::GcState;
-use super::fonts::{resolve_font, FontProperties};
+use super::fonts::{resolve_font, FontProperties, ResolvedFont};
 use super::path::Path;
 use super::transforms::{Mat, PyRadians};
 use crate::agg::pixfmt::Rgba;
 use crate::agg::TransAffine;
 use crate::backend::renderer_agg::{Dashes, RendererAgg};
 use crate::font::outline::FtMatrix;
-use crate::font::FtFont;
+use crate::font::{face, FontData, FtFont, GlyphBitmap};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct MetricsKey {
@@ -22,6 +22,64 @@ struct MetricsKey {
     ismath: bool,
     dpi: u64,
     hinting: String,
+}
+
+impl MetricsKey {
+    fn new(s: &str, prop: &FontProperties, ismath: bool, dpi: f64) -> Self {
+        Self {
+            text: s.to_string(),
+            prop: prop.clone(),
+            ismath,
+            dpi: dpi.to_bits(),
+            hinting: super::rc::rc().string("text.hinting"),
+        }
+    }
+}
+
+struct Metrics {
+    size: (f64, f64, f64),
+    // The very same shaping pass supplies both the advance and the glyphs.
+    shaped: Option<(Arc<ResolvedFont>, Arc<[GlyphDraw]>)>,
+}
+
+#[derive(Default)]
+struct TextCache {
+    metrics: HashMap<MetricsKey, Metrics>,
+    glyph_count: usize,
+    sized_font: Option<(Arc<ResolvedFont>, f64, f64)>,
+    bounds: face::GlyphBounds,
+}
+
+impl TextCache {
+    fn measure(&mut self, s: &str, prop: &FontProperties, dpi: f64) -> Metrics {
+        let Some(font) = resolve_font(prop) else {
+            return Metrics { size: (0.0, 0.0, 0.0), shaped: None };
+        };
+        if !matches!(&self.sized_font, Some((f, size, d)) if Arc::ptr_eq(f, &font) && *size == prop.size && *d == dpi) {
+            self.bounds.clear();
+            self.sized_font = Some((font.clone(), prop.size, dpi));
+        }
+        let fts = font.ft_fonts(prop.size, dpi);
+        let refs: Vec<_> = fts.iter().collect();
+        let warn: Vec<_> = (0..fts.len()).map(|i| Some(i) == font.last_resort).collect();
+        let cps: Vec<_> = s.chars().map(|c| c as u32).collect();
+        let (glyphs, used) = face::layout_with_fallbacks_used(&refs, &cps);
+        let (adv, bbox, missing, seen) = face::measure_layout(&refs, &cps, &warn, &glyphs, used, &mut self.bounds);
+        note_missing_glyphs(&missing, &seen, &fts);
+        let size = (adv as f64 / 64.0, (bbox.y_max - bbox.y_min) as f64 / 64.0, (-bbox.y_min) as f64 / 64.0);
+        // Bound the additional memory retained by a long-lived renderer.
+        let shaped = (self.glyph_count + glyphs.len() <= 131072).then(|| {
+            self.glyph_count += glyphs.len();
+            (font, draw_glyphs(&glyphs, prop.size).into())
+        });
+        Metrics { size, shaped }
+    }
+}
+
+fn draw_glyphs(glyphs: &[(usize, face::ShapedGlyph)], size: f64) -> Vec<GlyphDraw> {
+    face::positioned_glyphs(glyphs)
+        .map(|(font, gid, dx, dy)| GlyphDraw { font, size, gid, slant: 0.0, extend: 1.0, dx, dy })
+        .collect()
 }
 
 /// A renderer implemented outside the Rust core (matplotlib's vector
@@ -104,6 +162,56 @@ fn current_foreign() -> Option<Arc<dyn ForeignRenderer>> {
     FOREIGN.with(|s| s.borrow().last().cloned())
 }
 
+/// Consecutive tick labels often share glyphs even when every string
+/// differs. Integer pixel translations only move the bitmap. Keep the
+/// exact 26.6 subpixel offsets, including for negative and rotated text.
+#[derive(Default)]
+struct GlyphCache {
+    font: Option<Arc<FontData>>,
+    style: Option<(crate::font::face::SizeMetrics, FtMatrix, bool)>,
+    images: HashMap<(u32, u8, u8), GlyphBitmap>,
+    bytes: usize,
+}
+
+impl GlyphCache {
+    fn rasterize(font: &FtFont, gid: u32, aa: bool) -> Option<GlyphBitmap> {
+        let mut bm = font.render_glyph(gid).ok()?;
+        if !aa {
+            for v in &mut bm.buffer {
+                *v = if *v >= 128 { 255 } else { 0 };
+            }
+        }
+        Some(bm)
+    }
+
+    fn bitmap(&mut self, font: &FtFont, gid: u32, aa: bool) -> Option<(&GlyphBitmap, i32, i32)> {
+        let style = (font.size, font.matrix, aa);
+        let (x, y) = font.delta;
+        let key = (gid, (x & 63) as u8, (y & 63) as u8);
+        if self.style != Some(style) || !self.font.as_ref().is_some_and(|f| Arc::ptr_eq(f, &font.data))
+            || self.bytes >= 4 * 1024 * 1024 || self.images.len() >= 8192
+        {
+            self.images.clear();
+            self.bytes = 0;
+            self.font = Some(font.data.clone());
+            self.style = Some(style);
+        }
+        let dx = (x >> 6) as i32;
+        let dy = (y >> 6) as i32;
+        let bm = match self.images.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let mut bm = Self::rasterize(font, gid, aa)?;
+                bm.left -= dx;
+                bm.top -= dy;
+                self.bytes += bm.buffer.len();
+                e.insert(bm)
+            }
+        };
+        Some((bm, bm.left + dx, bm.top + dy))
+    }
+}
+
 pub struct Renderer {
     pub agg: RendererAgg,
     /// drawing and text metrics go to this renderer instead of `agg`
@@ -112,7 +220,8 @@ pub struct Renderer {
     pub width: f64,
     pub height: f64,
     pub dpi: f64,
-    metrics: HashMap<MetricsKey, (f64, f64, f64)>,
+    text: TextCache,
+    glyphs: GlyphCache,
     /// drawing calls are ignored (`_draw_disabled`)
     pub disabled: bool,
 }
@@ -131,7 +240,8 @@ impl Renderer {
             width,
             height,
             dpi,
-            metrics: HashMap::new(),
+            text: TextCache::default(),
+            glyphs: GlyphCache::default(),
             disabled: false,
         }
     }
@@ -145,14 +255,24 @@ impl Renderer {
             width,
             height,
             dpi,
-            metrics: HashMap::new(),
+            text: TextCache::default(),
+            glyphs: GlyphCache::default(),
             disabled: true,
         }
     }
 
     /// A renderer forwarding everything to *f*.
     pub fn foreign(f: Arc<dyn ForeignRenderer>, width: f64, height: f64, dpi: f64) -> Renderer {
-        Renderer { agg: RendererAgg::new(1, 1, dpi), foreign: Some(f), width, height, dpi, metrics: HashMap::new(), disabled: false }
+        Renderer {
+            agg: RendererAgg::new(1, 1, dpi),
+            foreign: Some(f),
+            width,
+            height,
+            dpi,
+            text: TextCache::default(),
+            glyphs: GlyphCache::default(),
+            disabled: false,
+        }
     }
 
     /// `open_group` (a no-op for Agg).
@@ -324,22 +444,18 @@ impl Renderer {
 
     /// `get_text_width_height_descent` (cached like `_get_text_metrics_with_cache`).
     pub fn get_text_width_height_descent(&mut self, s: &str, prop: &FontProperties, ismath: bool) -> (f64, f64, f64) {
-        let key = MetricsKey {
-            text: s.to_string(),
-            prop: prop.clone(),
-            ismath,
-            dpi: self.dpi.to_bits(),
-            hinting: super::rc::rc().string("text.hinting"),
-        };
-        if let Some(v) = self.metrics.get(&key) {
-            return *v;
+        let key = MetricsKey::new(s, prop, ismath, self.dpi);
+        if let Some(v) = self.text.metrics.get(&key) {
+            return v.size;
         }
-        let v = match &self.foreign {
-            Some(f) => f.text_metrics(s, prop, ismath),
-            None => text_metrics(s, prop, ismath, self.dpi),
+        let metrics = match &self.foreign {
+            Some(f) => Metrics { size: f.text_metrics(s, prop, ismath), shaped: None },
+            None if ismath => Metrics { size: super::mathtext::mathtext_metrics(s, prop, self.dpi), shaped: None },
+            None => self.text.measure(s, prop, self.dpi),
         };
-        self.metrics.insert(key, v);
-        v
+        let size = metrics.size;
+        self.text.metrics.insert(key, metrics);
+        size
     }
 
     /// `draw_text` for plain (non-math) text.
@@ -363,13 +479,17 @@ impl Renderer {
             return;
         }
         let Some(font) = resolve_font(prop) else { return };
-        let fts = font.ft_fonts(prop.size, self.dpi);
-        let refs: Vec<&FtFont> = fts.iter().collect();
-        let cps: Vec<u32> = s.chars().map(|c| c as u32).collect();
-        let glyphs: Vec<GlyphDraw> = crate::font::face::layout_items_with_fallbacks(&refs, &cps)
-            .into_iter()
-            .map(|(f, gid, dx, dy)| GlyphDraw { font: f, size: prop.size, gid, slant: 0.0, extend: 1.0, dx, dy })
-            .collect();
+        let key = MetricsKey::new(s, prop, false, self.dpi);
+        let cached = self.text.metrics.get(&key).and_then(|m| m.shaped.as_ref());
+        let glyphs: Arc<[GlyphDraw]> = match cached {
+            Some((f, glyphs)) if Arc::ptr_eq(f, &font) => glyphs.clone(),
+            _ => {
+                let fts = font.ft_fonts(prop.size, self.dpi);
+                let refs: Vec<_> = fts.iter().collect();
+                let cps: Vec<_> = s.chars().map(|c| c as u32).collect();
+                draw_glyphs(&face::layout_with_fallbacks(&refs, &cps), prop.size).into()
+            }
+        };
         self.draw_text_glyphs_and_boxes(gc, x, y, angle, &font.fonts, &glyphs, &[]);
     }
 
@@ -410,16 +530,19 @@ impl Renderer {
                 py_round(64.0 * (self.height - y + gl.dx * sin + gl.dy * cos)),
             );
             font.set_transform(matrix, delta);
-            let Ok(bm) = font.render_glyph(gl.gid) else { continue };
-            let mut buffer = bm.buffer;
-            if !gc.antialiased {
-                // RenderMode.MONO is approximated by thresholding.
-                for v in buffer.iter_mut() {
-                    *v = if *v >= 128 { 255 } else { 0 };
-                }
-            }
-            let yy = height_i - bm.top as i64 + bm.rows as i64;
-            self.agg.draw_text_image(&g, &buffer, bm.width as usize, bm.rows as usize, bm.left, yy as i32);
+            // Outside the normal canvas range retain render_outline's
+            // overflow checks at the actual position.
+            let uncached;
+            let (bm, left, top) = if delta.0.unsigned_abs().max(delta.1.unsigned_abs()) < 1 << 29 {
+                let Some(hit) = self.glyphs.bitmap(font, gl.gid, gc.antialiased) else { continue };
+                hit
+            } else {
+                let Some(bm) = GlyphCache::rasterize(font, gl.gid, gc.antialiased) else { continue };
+                uncached = bm;
+                (&uncached, uncached.left, uncached.top)
+            };
+            let yy = height_i - top as i64 + bm.rows as i64;
+            self.agg.draw_text_image(&g, &bm.buffer, bm.width as usize, bm.rows as usize, left, yy as i32);
         }
         if boxes.is_empty() {
             return;

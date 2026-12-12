@@ -424,6 +424,107 @@ class LazyBoxplotTests(unittest.TestCase):
             self.assertEqual(a, b, fmt)
 
 
+class GroupedBxpTests(unittest.TestCase):
+    def test_precomputed(self):
+        rows = [
+            dict(group="B", label="first", min=-2, q1=0, q2=1, q3=4, max=7, mean=2, std=2),
+            dict(group="A", label="last", min=-1, q1=1, q2=1, q3=1, max=3, mean=1),
+            dict(group="B", label="first", min=0, q1=1, q2=2, q3=3, max=4, mean=2.1),
+        ]
+        fig, ax = figure(rs, rplt)
+        self.addCleanup(rplt.close, fig)
+        result = ax.grouped_bxp(iter(rows), gap=1)
+        self.assertEqual(len(ax._rs.children()), 1)
+        self.assertEqual(len(result["fliers"]), 0)
+        self.assertEqual(created(ax), 0)
+        np.testing.assert_array_equal(ax.get_xticks(), [1, 2, 4])
+        labels = ax.get_xticklabels()
+        self.assertEqual([t.get_text() for t in labels], ["first", "first", "last"])
+        self.assertEqual([t.get_rotation() for t in labels], [90] * 3)
+        labels[1].set_rotation(45)
+        self.assertEqual(labels[0].get_rotation(), 90)
+        a, b, c = result["boxes"]
+        self.assertEqual(a.get_facecolor(), b.get_facecolor())
+        self.assertNotEqual(a.get_facecolor(), c.get_facecolor())
+        np.testing.assert_array_equal(a.get_path().vertices[:, 1], [0, 0, 4, 4, 0, 0])
+        np.testing.assert_array_equal(result["medians"][0].get_ydata(), [1, 1])
+        np.testing.assert_array_equal(result["whiskers"][0].get_ydata(), [0, -2])
+        np.testing.assert_array_equal(result["whiskers"][1].get_ydata(), [4, 7])
+        np.testing.assert_array_equal(result["means"][0].get_ydata(), [2])
+        ax.clear()
+        row = dict(rows[0])
+        del row["mean"]
+        self.assertFalse(ax.grouped_bxp([row], showmeans=False)["means"])
+        with self.assertRaises(ValueError):
+            ax.grouped_bxp([])
+        with self.assertRaises(ValueError):
+            ax.grouped_bxp(rows, gap=-1)
+
+    def test_reference_pixels(self):
+        # More than MIN_RUN artists. Include subpixel positions, spaces,
+        # fallback to non-batched drawing, clipped labels and repeated glyphs.
+        colors = ["#4293ce", (0.8, 0.2, 0.3, 0.6), "none"]
+        rows = [dict(group=i // 40, label=f"box {i:03d}", q1=x-1, q2=x, q3=x+1,
+                     min=x-2, max=x+2, mean=x+.2)
+                for i, x in enumerate(np.sin(np.arange(120)))]
+        images = []
+        for module, pyplot in ((mpl, mplt), (rs, rplt)):
+            fig, ax = figure(module, pyplot)
+            self.addCleanup(pyplot.close, fig)
+            if module is rs:
+                result = ax.grouped_bxp(rows, colors=dict(enumerate(colors)))
+                boxes = result["boxes"]
+            else:
+                boxes = []
+                for g, color in enumerate(colors):
+                    group = rows[40*g:40*(g+1)]
+                    stats = [dict(q1=r["q1"], q3=r["q3"], med=r["q2"], whislo=r["min"],
+                                  whishi=r["max"], label=r["label"], mean=r["mean"])
+                             for r in group]
+                    result = ax.bxp(stats, positions=40.5*g + np.arange(1, 41), widths=.65,
+                                    showfliers=False, patch_artist=True, showmeans=True,
+                                    boxprops=dict(facecolor=color),
+                                    medianprops=dict(color="#202020"),
+                                    meanprops=dict(marker="o", markersize=4,
+                                                   markerfacecolor="white", markeredgecolor="#202020"))
+                    boxes.extend(result["boxes"])
+                ax.tick_params(axis="x", labelrotation=90)
+            fig.subplots_adjust(bottom=.25)
+            initial = canvas(fig)
+            if module is rs:
+                self.assertEqual(created(ax), 0)
+            ax.set_xlim(34.5, 48)
+            detail = canvas(fig)
+            boxes[41].set_facecolor("gold")
+            boxes[0].set_alpha(.4)
+            ax.set_xlim(.5, 121.5)
+            ax.tick_params(axis="x", labelsize=8, labelrotation=60)
+            images.append([initial, detail, canvas(fig)])
+        for expected, actual in zip(*images):
+            np.testing.assert_array_equal(actual, expected)
+
+    def test_vector_and_eager(self):
+        rows = [dict(group=i % 2, label=f"Label {i}", min=1, q1=2, q2=3, q3=4, max=5)
+                for i in range(6)]
+
+        def render():
+            fig, ax = figure(rs, rplt)
+            self.addCleanup(rplt.close, fig)
+            ax.grouped_bxp(rows, colors={0: "teal", 1: "coral"}, showmeans=False)
+            buf = io.BytesIO()
+            with rs.rc_context({"svg.hashsalt": "grouped", "svg.fonttype": "none"}):
+                fig.savefig(buf, format="svg", metadata={"Date": None})
+            return canvas(fig), buf.getvalue()
+
+        image, svg = render()
+        self.assertIn(b"Label 0", svg)
+        self.assertIn(b"#ff7f50", svg)
+        with eager():
+            eager_image, eager_svg = render()
+        self.assertEqual(svg, eager_svg)
+        np.testing.assert_array_equal(image, eager_image)
+
+
 class ManyArtistsTests(unittest.TestCase):
     """Lines and patches that follow each other are drawn together."""
 

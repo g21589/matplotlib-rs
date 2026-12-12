@@ -414,9 +414,15 @@ impl Text {
     }
 
     pub fn draw(&mut self, renderer: &mut Renderer, ctx: &TransCtx, clip: &ClipCtx) {
+        self.draw_with_extent(renderer, ctx, clip);
+    }
+
+    /// Return the same display-space bounds as get_window_extent, when
+    /// drawing already required a layout.
+    pub(super) fn draw_with_extent(&mut self, renderer: &mut Renderer, ctx: &TransCtx, clip: &ClipCtx) -> Option<Bbox> {
         renderer.artist_start();
         if !self.base.visible || self.text.is_empty() {
-            return;
+            return None;
         }
         renderer.open_group("text", self.base.gid.as_deref());
         let layout = self.get_layout(renderer, ctx);
@@ -424,7 +430,7 @@ impl Text {
         let (posx, posy) = trans.transform_point(self.x, self.y);
         if !posx.is_finite() || !posy.is_finite() {
             // (matplotlib returns without closing the group)
-            return;
+            return None;
         }
         let flip = renderer.text_flip();
         if self.bbox_patch.is_some() {
@@ -460,5 +466,6 @@ impl Text {
             renderer.draw_text_for(&gc, x, y, &clean, &self.fontproperties, angle, ismath, mtext);
         }
         renderer.close_group("text");
+        Some(layout.bbox.translated(posx, posy))
     }
 }

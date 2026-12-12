@@ -33,7 +33,7 @@ pub enum SlotKind {
     Ragged { style: Line2D, offsets: Vec<usize> },
     /// Path patches with the path codes `codes`, created when `simplify`
     /// were the simplification settings.
-    Patches { style: Patch, m: usize, codes: Vec<u8>, simplify: SimplifyParams },
+    Patches { style: Patch, m: usize, codes: Vec<u8>, simplify: SimplifyParams, facecolors: Vec<Rgba> },
 }
 
 /// One artist per box of a batch: e.g. the lower whiskers.
@@ -50,6 +50,17 @@ pub struct Slot {
 impl Slot {
     pub fn new(kind: SlotKind, xy: Vec<[f64; 2]>, auto_label: bool) -> Slot {
         Slot { kind, xy, auto_label, handles: None }
+    }
+
+    /// Per-box fill for a grouped plot. Install it before any handle is read.
+    pub fn set_facecolors(&mut self, colors: Vec<Rgba>) -> bool {
+        if let SlotKind::Patches { facecolors, .. } = &mut self.kind {
+            if self.handles.is_none() {
+                *facecolors = colors;
+                return true;
+            }
+        }
+        false
     }
 
     fn zorder(&self) -> f64 {
@@ -126,8 +137,11 @@ impl ArtistBatch {
                             }
                             Child::Line(shared(line))
                         }
-                        SlotKind::Patches { style, codes, simplify, .. } => {
+                        SlotKind::Patches { style, codes, simplify, facecolors, .. } => {
                             let mut patch = style.clone();
+                            if let Some(&face) = facecolors.get(i) {
+                                patch.facecolor = face;
+                            }
                             patch.kind = PatchKind::Generic {
                                 path: Arc::new(new_path(pts.to_vec(), Some(codes.clone()), *simplify)),
                                 patch_transform: None,
@@ -217,7 +231,10 @@ impl ArtistBatch {
                         line.draw(renderer, tc, clip, xbound, ok);
                     }
                     Scratch::Patch(patch, slot) => {
-                        let SlotKind::Patches { codes, simplify, .. } = &slot.kind else { unreachable!() };
+                        let SlotKind::Patches { codes, simplify, facecolors, .. } = &slot.kind else { unreachable!() };
+                        if let Some(&face) = facecolors.get(i) {
+                            patch.facecolor = face;
+                        }
                         patch.kind = PatchKind::Generic {
                             path: Arc::new(new_path(slot.points(i).to_vec(), Some(codes.clone()), *simplify)),
                             patch_transform: None,
@@ -601,10 +618,11 @@ impl ArtistOps for Run<'_> {
                 let j = i - self.starts[k];
                 let plan = &slots[j % slots.len()];
                 let slot = &batch.slots[plan.slot];
-                let pts = slot.points(j / slots.len());
-                let codes = match &slot.kind {
-                    SlotKind::Patches { codes, .. } => Some(&codes[..]),
-                    _ => None,
+                let row = j / slots.len();
+                let pts = slot.points(row);
+                let (codes, fill) = match &slot.kind {
+                    SlotKind::Patches { codes, facecolors, .. } => (Some(&codes[..]), facecolors.get(row)),
+                    _ => (None, None),
                 };
                 // (`new_path`)
                 let sp = plan.simplify;
@@ -614,7 +632,13 @@ impl ArtistOps for Run<'_> {
                         .path
                         .as_ref()
                         .filter(|_| codes.is_some() || !pts.is_empty())
-                        .map(|p| Self::path_op(p, pts, codes, should_simplify, sp.threshold)),
+                        .map(|p| {
+                            let mut op = Self::path_op(p, pts, codes, should_simplify, sp.threshold);
+                            if let Some(&face) = fill {
+                                op.face = (face.a != 0.0).then_some(face);
+                            }
+                            op
+                        }),
                     markers: plan.markers.as_ref().filter(|_| !pts.is_empty()).map(|m| self.markers_op(m, pts)),
                 }
             }

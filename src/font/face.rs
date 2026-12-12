@@ -423,6 +423,9 @@ pub fn layout_with_fallbacks_used(fonts: &[&FtFont], text: &[u32]) -> (Vec<(usiz
     let mut face_of = vec![0usize; text.len()];
     let mut glyphs = shape_with(fonts, text, &face_of);
     for fb in 1..fonts.len() {
+        if glyphs.iter().all(|(_, g)| g.index != 0) {
+            break;
+        }
         let mut clusters: std::collections::BTreeMap<u32, bool> = std::collections::BTreeMap::new();
         for (_, g) in &glyphs {
             *clusters.entry(g.cluster).or_insert(false) |= g.index == 0;
@@ -461,12 +464,27 @@ fn bitmap_cbox(m: &super::sbit::SbitMetrics) -> BBox {
 /// `glyph_seen_fonts`: the used fallbacks, then the primary font).
 pub fn set_text_with_fallbacks(fonts: &[&FtFont], text: &[u32], warn: &[bool]) -> (i64, BBox, Vec<u32>, Vec<usize>) {
     let (glyphs, used) = layout_with_fallbacks_used(fonts, text);
+    measure_layout(fonts, text, warn, &glyphs, used, &mut Default::default())
+}
+
+/// Control boxes for one set of sized fonts. Empty outlines have a
+/// position-independent zero box, including when the pen has advanced.
+pub(crate) type GlyphBounds = std::collections::HashMap<(usize, u32), Option<BBox>>;
+
+pub(crate) fn measure_layout(
+    fonts: &[&FtFont],
+    text: &[u32],
+    warn: &[bool],
+    glyphs: &[(usize, ShapedGlyph)],
+    used: Vec<usize>,
+    bounds: &mut GlyphBounds,
+) -> (i64, BBox, Vec<u32>, Vec<usize>) {
     let mut seen: Vec<usize> = used.into_iter().filter(|&f| !warn.get(f).copied().unwrap_or(false)).collect();
     seen.push(0);
     let mut bbox = BBox { x_min: 32000, y_min: 32000, x_max: -32000, y_max: -32000 };
     let mut pen = (0i64, 0i64);
     let mut missing = Vec::new();
-    for (f, g) in &glyphs {
+    for (f, g) in glyphs {
         if g.index == 0 {
             missing.push(text[g.cluster as usize]);
             continue;
@@ -481,13 +499,20 @@ pub fn set_text_with_fallbacks(fonts: &[&FtFont], text: &[u32], warn: &[bool]) -
                 bitmap_cbox(&m)
             }
             None => {
-                let Ok(mut o) = fonts[*f].sfnt().load_glyph(g.index, fonts[*f].size.x_scale, fonts[*f].size.y_scale) else {
-                    continue;
+                let gb = match bounds.entry((*f, g.index)) {
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let size = fonts[*f].size;
+                        let Ok(o) = fonts[*f].sfnt().load_glyph(g.index, size.x_scale, size.y_scale) else { continue };
+                        *e.insert((!o.points.is_empty()).then(|| o.cbox()))
+                    }
                 };
                 pen.0 += g.x_offset as i64;
                 pen.1 += g.y_offset as i64;
-                o.translate(pen.0, pen.1);
-                o.cbox()
+                gb.map_or_else(BBox::default, |b| BBox {
+                    x_min: b.x_min + pen.0, x_max: b.x_max + pen.0,
+                    y_min: b.y_min + pen.1, y_max: b.y_max + pen.1,
+                })
             }
         };
         bbox.x_min = bbox.x_min.min(gb.x_min);
@@ -505,15 +530,17 @@ pub fn set_text_with_fallbacks(fonts: &[&FtFont], text: &[u32], warn: &[bool]) -
 
 /// `FT2Font._layout` with fallbacks: (font, glyph index, x, y) in pixels.
 pub fn layout_items_with_fallbacks(fonts: &[&FtFont], text: &[u32]) -> Vec<(usize, u32, f64, f64)> {
-    let glyphs = layout_with_fallbacks(fonts, text);
-    let mut items = Vec::with_capacity(glyphs.len());
+    positioned_glyphs(&layout_with_fallbacks(fonts, text)).collect()
+}
+
+pub(crate) fn positioned_glyphs(glyphs: &[(usize, ShapedGlyph)]) -> impl Iterator<Item = (usize, u32, f64, f64)> + '_ {
     let (mut x, mut y) = (0i64, 0i64);
-    for (f, g) in &glyphs {
-        items.push((*f, g.index, (x + g.x_offset as i64) as f64 / 64.0, (y + g.y_offset as i64) as f64 / 64.0));
+    glyphs.iter().map(move |(f, g)| {
+        let item = (*f, g.index, (x + g.x_offset as i64) as f64 / 64.0, (y + g.y_offset as i64) as f64 / 64.0);
         x += g.x_advance as i64;
         y += g.y_advance as i64;
-    }
-    items
+        item
+    })
 }
 
 /// `ft_glyphslot_preset_bitmap` + `ft_smooth_render` for NORMAL mode.

@@ -3,7 +3,7 @@
 [English](README.md) · 繁體中文
 
 以 Rust 實作繪圖與字型核心，提供與 Matplotlib 相容的 Python／`pyplot` 介面。
-目前發行版本為 `0.0.8`，新增 Windows 預編譯套件與 CPython 3.14、3.15 支援，並改善字型相容性。
+[0.0.9](docs/releases/0.0.9.md) 新增 `Axes.grouped_bxp`，直接用統計值繪製分組箱形圖，並加速大量刻度與文字繪製。
 支援 **Python 3.10** 以上，執行期**只依賴 NumPy**。
 Python 層包含依 Matplotlib 3.11 調整的模組，原生核心經 PyO3 與 NumPy 連接，
 處理 Agg 點陣化、字型、圖形物件、座標軸與影像重採樣。
@@ -14,11 +14,11 @@ Python 層包含依 Matplotlib 3.11 調整的模組，原生核心經 PyO3 與 N
 Linux x86_64（glibc 2.28 以上）與 Windows x86_64 的 CPython 3.10～3.15 可直接安裝預編譯 wheel：
 
 ```bash
-python -m pip install matplotlib-rs==0.0.8
+python -m pip install --upgrade matplotlib-rs==0.0.9
 python -m pip list   # 只會多出 matplotlib-rs 與 numpy
 ```
 
-PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v0.0.8) 使用完全相同的已測試套件；
+PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v0.0.9) 使用完全相同的已測試套件；
 Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 發布流程在只有 NumPy 的乾淨環境測試每個 wheel；CI 實測 Linux x86_64 與 Windows x86_64（3.11、3.14、3.15），macOS 等其他平台尚未驗證。
 許多 Windows 字型（如 Calibri、Courier New）與中日韓字型在部分像素大小內嵌點陣字；在這些大小 FreeType 會載入點陣字形，而 Matplotlib 3.11.2 以只作用於外框的變換移動每個字形，Agg 輸出因此遺失這些文字。本專案在這些大小繪製外框；`FT2Font` API（`set_size`、`load_glyph`、`set_text`、`_layout`）則與 FreeType 一樣使用點陣字。
@@ -26,7 +26,7 @@ Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 從 release 原始碼安裝：
 
 ```bash
-git clone --branch v0.0.8 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.0.9 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m venv .venv
 source .venv/bin/activate   # Windows（Git Bash）：source .venv/Scripts/activate
@@ -40,7 +40,7 @@ pip 會透過 maturin 編譯 Rust extension 與內建的 qhull。
 
 Matplotlib 原本依賴的套件改由本專案提供，不需另外安裝：
 
-| Matplotlib 依賴 | matplotlib-rs 0.0.8 的作法 |
+| Matplotlib 依賴 | matplotlib-rs 0.0.9 的作法 |
 | --- | --- |
 | cycler、pyparsing、python-dateutil（含 six） | 純 Python，原樣內建於 `matplotlib_rs._vendor`（`tools/vendor_deps.py` 可重現）；已安裝的 cycler 會優先使用 |
 | kiwisolver（constrained layout） | Rust 移植 kiwi 1.5 求解器，運算順序與 kiwi 相同 |
@@ -82,6 +82,38 @@ plt.close(fig)
 `import dateutil` 也會取得內建版本。請在獨立的 Python 行程內選擇實作。
 套件發行版本可透過 `importlib.metadata.version("matplotlib-rs")` 查詢；
 `matplotlib_rs.__version__` 保留 `3.11.2`，供沿用的 Matplotlib 相容程式判斷 API 版本。
+
+### 用已計算的統計值畫分組箱形圖
+
+matplotlib-rs 0.0.9 起可用 `Axes.grouped_bxp`。每一筆資料代表一個箱子，
+一次傳入所有組別即可。圖上依 `group` 首次出現的順序分組，組內保留輸入順序。
+
+```python
+import matplotlib_rs.pyplot as plt
+
+rows = [
+    dict(group="A", label="A-01", min=1, q1=3, q2=4, q3=6, max=8, mean=4.3, std=2),
+    dict(group="A", label="A-02", min=2, q1=4, q2=6, q3=7, max=9, mean=5.8, std=2),
+    dict(group="B", label="B-01", min=3, q1=5, q2=7, q3=8, max=9, mean=6.5, std=1.5),
+    dict(group="B", label="B-02", min=4, q1=6, q2=8, q3=9, max=11, mean=7.6, std=2),
+]
+fig, ax = plt.subplots(figsize=(6, 3.5), layout="constrained")
+artists = ax.grouped_bxp(rows, colors={"A": "#58B5AE", "B": "#F6AF60"}, gap=1)
+fig.savefig("grouped.png", dpi=150)
+plt.close(fig)
+```
+
+![A、B 兩組各有兩個同色箱體，每箱下方的文字標籤旋轉 90°](docs/grouped-bxp.png)
+
+- 箱體涵蓋 `q1` 到 `q3`，黑線表示中位數 `q2`，白點表示平均值 `mean`，上下鬚端為 `max` 和 `min`。設定 `showmeans=False` 可隱藏白點並省略 `mean`。額外欄位如 `std` 不參與繪製。
+- 省略 `colors` 時依座標軸的色彩循環配色，也可指定各組的填色。組內相鄰箱體的中心距離為 1，`gap` 設定組間額外距離（預設 0.5），`widths` 設定箱寬（預設 0.65）。
+- 每個 `label` 都會顯示在 X 軸並旋轉 90°。標籤密集時可加寬畫布，或在存檔前用 `ax.set_xlim(0.5, 50.5)` 放大局部。用 `ax.tick_params(axis="x", labelsize=8)` 可一次調整字級。使用中文標籤時，請選擇已安裝且支援中文的字型。
+- 回傳值與 `bxp` 一樣，包含按繪圖順序排列的物件清單。大量繪圖時建議直接傳入 `colors`，需要單獨修改時仍可透過 `artists["boxes"]` 取得箱體。
+
+[5,400 箱效能測試](tests/bench/README.md) 保留每箱的標籤。900 組時建圖加首次繪製耗時 182 毫秒，
+舊版逐組呼叫 `bxp` 搭配 `tick_params` 耗時 1,911 毫秒，搭配 `set_xticks` 耗時 3,315 毫秒。
+改為 30 組時，對應的加速幅度分別為 2.45 倍與 10.31 倍。數字來自本機五輪中位數，
+基準版本為 `8605cec`，三種寫法的畫布逐像素一致。
 
 ## 功能與相容性
 

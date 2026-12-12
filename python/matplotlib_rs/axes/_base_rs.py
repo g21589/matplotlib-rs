@@ -174,6 +174,10 @@ class _Pending:
         if made is None:
             made = self.made[s] = self.slots[s]["make"](
                 self.batch.handles(s), self._switch, self.dead)
+            facecolors = self.slots[s].pop("facecolors", None)
+            if facecolors is not None:
+                for patch, rgba in zip(made, facecolors):
+                    patch._original_facecolor = patch._facecolor = rgba
             sticky = self.sticky
             if sticky is not None and sticky[3] == s:
                 name, lower, upper, _ = sticky
@@ -289,6 +293,17 @@ class _PendingList(list):
                 list.extend(self, parts[0])
             else:
                 list.extend(self, [a for group in zip(*parts) for a in group])
+
+    def _set_facecolors(self, colors):
+        """Install resolved patch fills without creating individual boxes."""
+        pending = self._pending
+        if pending is None or len(self._pending_slots) != 1:
+            return False
+        slot, = self._pending_slots
+        if not pending.batch.set_facecolors(slot, colors):
+            return False
+        pending.slots[slot]["facecolors"] = colors
+        return True
 
     def _set_labels(self, labels):
         """`_Pending.set_labels` for the artists of this (one-slot) list;

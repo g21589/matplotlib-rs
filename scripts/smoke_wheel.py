@@ -48,10 +48,21 @@ def main():
         other = plt.imread(args.output / f"smoke.{extension}")
         assert other.shape[:2] == (300, 1000) and other.dtype == np.uint8, other.shape
     plt.close(fig)
+    fig, ax = plt.subplots()
+    rows = [dict(group=key, label=label, min=1, q1=2, q2=3, q3=4, max=5,
+                 mean=3.2, std=1) for key, label in (("A", "A1"), ("B", "B1"), ("A", "A2"))]
+    grouped = ax.grouped_bxp(rows, colors={"A": "teal", "B": "orange"})
+    fig.canvas.draw()
+    ticks = ax.get_xticklabels()
+    assert [tick.get_text() for tick in ticks] == ["A1", "A2", "B1"]
+    assert all(tick.get_rotation() == 90 for tick in ticks)
+    fills = [box.get_facecolor() for box in grouped["boxes"]]
+    assert fills[0] == fills[1] != fills[2]
+    plt.close(fig)
     third = {m.split(".")[0] for m in sys.modules} - set(sys.stdlib_module_names)
     third -= {"numpy", "matplotlib_rs", "matplotlib", "__main__", "cython_runtime"}
     assert not {m for m in third if not m.startswith("_")}, third
-    print(f"Installed wheel {args.version} with NumPy only: mutable boxplots, constrained "
+    print(f"Installed wheel {args.version} with NumPy only: mutable and grouped boxplots, constrained "
           f"layout, contours and PNG/SVG/PDF/EPS/JPEG/TIFF/WebP/GIF/AVIF passed")
 
 

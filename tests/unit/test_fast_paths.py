@@ -317,6 +317,28 @@ class FontMetricsTests(unittest.TestCase):
         finally:
             fonts.pop()
 
+    def test_repeated_rotated_glyphs(self):
+        # Same glyphs at equal and different 1/64 px offsets, including
+        # negative origins. The bitmap is independent of color and clipping.
+        images = []
+        for module, pyplot in SIDES:
+            module.rc_file(RC)
+            fig, ax = pyplot.subplots(figsize=(6, 4), dpi=100)
+            self.addCleanup(pyplot.close, fig)
+            ax.set_axis_off()
+            ax.set_position([0, 0, 1, 1])
+            ax.set(xlim=(0, 600), ylim=(0, 400))
+            for row, (family, size, angle) in enumerate([
+                    ("sans-serif", 11, 90), ("serif", 11, 90),
+                    ("serif", 14, 90), ("serif", 14, 73)]):
+                for i in range(24):
+                    ax.text(25*i + (i % 3)/8, 96*row - 3.25, "AW 080",
+                            family=family, fontsize=size, rotation=angle,
+                            color=f"C{i % 5}", alpha=.65, clip_on=i % 2 == 0)
+            images.append([canvas(fig), canvas(fig)])
+        for a, b in zip(*images):
+            np.testing.assert_array_equal(a, b)
+
     def test_text_extents_same_as_matplotlib(self):
         def texts(ax):
             ax.set_axis_off()

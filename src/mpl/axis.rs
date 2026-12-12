@@ -439,17 +439,30 @@ impl Tick {
     }
 
     pub fn draw(&self, renderer: &mut Renderer, ctx: &TransCtx, clip: &ClipCtx, name: &str) {
+        self.draw_labels(renderer, ctx, clip, name, None);
+    }
+
+    fn draw_labels(&self, renderer: &mut Renderer, ctx: &TransCtx, clip: &ClipCtx, name: &str,
+                   mut extents: Option<&mut [Vec<Bbox>; 2]>) {
         renderer.artist_start();
-        if !self.visible {
-            return;
+        if self.visible {
+            renderer.open_group(name, None);
+            self.gridline.lk().draw(renderer, ctx, clip, None, false);
+            self.tick1line.lk().draw(renderer, ctx, clip, None, false);
+            self.tick2line.lk().draw(renderer, ctx, clip, None, false);
         }
-        renderer.open_group(name, None);
-        self.gridline.lk().draw(renderer, ctx, clip, None, false);
-        self.tick1line.lk().draw(renderer, ctx, clip, None, false);
-        self.tick2line.lk().draw(renderer, ctx, clip, None, false);
-        self.label1.lk().draw(renderer, ctx, clip);
-        self.label2.lk().draw(renderer, ctx, clip);
-        renderer.close_group(name);
+        for (i, label) in [&self.label1, &self.label2].into_iter().enumerate() {
+            let mut label = label.lk();
+            let bb = if self.visible { label.draw_with_extent(renderer, ctx, clip) } else { None };
+            if let Some(boxes) = &mut extents {
+                if label.base.visible && label.base.in_layout {
+                    boxes[i].push(bb.unwrap_or_else(|| label.get_window_extent(renderer, ctx)));
+                }
+            }
+        }
+        if self.visible {
+            renderer.close_group(name);
+        }
     }
 }
 
@@ -681,23 +694,37 @@ impl Axis {
         self.minor_ticks.as_mut().unwrap()
     }
 
-    /// `get_major_ticks(numticks)` growing the list.
-    pub fn ensure_major_ticks(&mut self, n: usize) {
-        self.major_ticks_mut();
-        while self.major_ticks.as_ref().unwrap().len() < n {
-            let mut t = self.get_tick(true);
-            t.copy_props_from(&self.major_ticks.as_ref().unwrap()[0]);
-            self.major_ticks.as_mut().unwrap().push(t);
+    fn ensure_ticks(&mut self, major: bool, n: usize) {
+        let ticks = if major { self.major_ticks_mut() } else { self.minor_ticks_mut() };
+        if ticks.len() >= n {
+            return;
         }
+        // Only the properties copied by _copy_tick_props are inherited from
+        // tick zero. Resolve the remaining rc defaults once for this growth.
+        let mut template = self.get_tick(major);
+        let ticks = if major { self.major_ticks_mut() } else { self.minor_ticks_mut() };
+        template.copy_props_from(&ticks[0]);
+        ticks.reserve(n - ticks.len());
+        while ticks.len() + 1 < n {
+            // A normal Tick::clone shares the five mutable artists.
+            ticks.push(Tick {
+                tick1line: shared(template.tick1line.lk().clone()),
+                tick2line: shared(template.tick2line.lk().clone()),
+                gridline: shared(template.gridline.lk().clone()),
+                label1: shared(template.label1.lk().clone()),
+                label2: shared(template.label2.lk().clone()),
+                ..template.clone()
+            });
+        }
+        ticks.push(template);
+    }
+
+    pub fn ensure_major_ticks(&mut self, n: usize) {
+        self.ensure_ticks(true, n);
     }
 
     pub fn ensure_minor_ticks(&mut self, n: usize) {
-        self.minor_ticks_mut();
-        while self.minor_ticks.as_ref().unwrap().len() < n {
-            let mut t = self.get_tick(false);
-            t.copy_props_from(&self.minor_ticks.as_ref().unwrap()[0]);
-            self.minor_ticks.as_mut().unwrap().push(t);
-        }
+        self.ensure_ticks(false, n);
     }
 
     /// `set_tick_params(which, reset, **kw)`.
@@ -1035,6 +1062,15 @@ impl Axis {
         }
     }
 
+    // No formatter or renderer callbacks to change the labels during a draw.
+    fn fixed_labels(&self, renderer: &Renderer) -> bool {
+        matches!(self.major_locator, Locator::Fixed { .. })
+            && matches!(self.major_formatter, Formatter::Fixed { .. })
+            && matches!(self.minor_locator, Locator::Null)
+            && matches!(self.scale, Scale::Linear)
+            && renderer.foreign.is_none()
+    }
+
     /// `Axis.draw` given the spine extent on the label side.
     pub fn draw(&mut self, renderer: &mut Renderer, ctx: &AxisCtx, clip: &ClipCtx, spine_bb: impl FnOnce(&mut Axis) -> Bbox) {
         renderer.artist_start();
@@ -1043,17 +1079,29 @@ impl Axis {
         }
         renderer.open_group("matplotlib.axis", None);
         let sel = self.update_ticks(ctx);
-        let (tlb1, tlb2) = self.ticklabel_bboxes(&sel, renderer, ctx.trans);
         let name = if self.is_x { "xtick" } else { "ytick" };
-        for t in self.ticks_iter(&sel) {
-            t.draw(renderer, ctx.trans, clip, name);
-        }
-        // _update_label_position: tick boxes of the (unaligned) siblings,
-        // i.e. this axis again
-        let sel2 = self.update_ticks(ctx);
-        let (b1, b2) = self.ticklabel_bboxes(&sel2, renderer, ctx.trans);
-        let sbb = spine_bb(self);
-        self.update_label_position(&b1, &b2, sbb, ctx.dpi);
+        let (tlb1, tlb2) = if self.fixed_labels(renderer) {
+            // Collect the extents for both the axis label and the offset
+            // during the draw, laying each tick label out just once.
+            let mut boxes = [Vec::new(), Vec::new()];
+            for t in self.ticks_iter(&sel) {
+                t.draw_labels(renderer, ctx.trans, clip, name, Some(&mut boxes));
+            }
+            let [b1, b2] = boxes;
+            let sbb = spine_bb(self);
+            self.update_label_position(&b1, &b2, sbb, ctx.dpi);
+            (b1, b2)
+        } else {
+            let boxes = self.ticklabel_bboxes(&sel, renderer, ctx.trans);
+            for t in self.ticks_iter(&sel) {
+                t.draw(renderer, ctx.trans, clip, name);
+            }
+            let sel2 = self.update_ticks(ctx);
+            let (b1, b2) = self.ticklabel_bboxes(&sel2, renderer, ctx.trans);
+            let sbb = spine_bb(self);
+            self.update_label_position(&b1, &b2, sbb, ctx.dpi);
+            boxes
+        };
         self.label.lk().draw(renderer, ctx.trans, clip);
         self.update_offset_text_position(&tlb1, &tlb2, ctx.axes_bbox, ctx.dpi);
         let off = self.major_formatter.get_offset();
@@ -1068,11 +1116,12 @@ impl Axis {
             return None;
         }
         let sel = self.update_ticks(ctx);
-        let sel2 = self.update_ticks(ctx);
-        let (b1, b2) = self.ticklabel_bboxes(&sel2, renderer, ctx.trans);
+        let fixed = self.fixed_labels(renderer);
+        let sel2 = (!fixed).then(|| self.update_ticks(ctx));
+        let (b1, b2) = self.ticklabel_bboxes(sel2.as_ref().unwrap_or(&sel), renderer, ctx.trans);
         let sbb = spine_bb(self);
         self.update_label_position(&b1, &b2, sbb, ctx.dpi);
-        let (tlb1, tlb2) = self.ticklabel_bboxes(&sel, renderer, ctx.trans);
+        let (tlb1, tlb2) = if fixed { (b1, b2) } else { self.ticklabel_bboxes(&sel, renderer, ctx.trans) };
         self.update_offset_text_position(&tlb1, &tlb2, ctx.axes_bbox, ctx.dpi);
         let off = self.major_formatter.get_offset();
         self.offset_text.lk().text = off;

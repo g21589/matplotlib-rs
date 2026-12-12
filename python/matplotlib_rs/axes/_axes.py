@@ -5098,6 +5098,71 @@ or pandas.DataFrame
         return dict(whiskers=whiskers, caps=caps, boxes=boxes,
                     medians=medians, fliers=fliers, means=means)
 
+    def grouped_bxp(self, rows, *, colors=None, gap=0.5, widths=0.65,
+                    showmeans=True):
+        """
+        Draw vertical boxplots from precomputed statistics, grouped by color.
+
+        Parameters
+        ----------
+        rows : iterable of mappings
+            One per box, with keys ``group``, ``label``, ``min``, ``q1``, ``q2``,
+            ``q3``, ``max`` and (if *showmeans*) ``mean``. The whiskers span
+            min to max. Other fields, including ``std``, are ignored.
+            Groups appear in first-seen order, with input order preserved
+            inside each group. Each box gets a 90-degree x tick label.
+        colors : mapping, optional
+            A fill color per group key. Defaults to the Axes patch color cycle.
+        gap : float, default: 0.5
+            Extra space between groups in units of the within-group spacing.
+        widths : float, default: 0.65
+            Width of each box.
+        showmeans : bool, default: True
+            Draw the mean of each box as a point.
+
+        Returns
+        -------
+        dict
+            The artists returned by `bxp`, in plotting order.
+        """
+        if not np.isfinite(gap) or gap < 0:
+            raise ValueError("gap must be finite and non-negative")
+        if not np.isfinite(widths) or widths <= 0:
+            raise ValueError("widths must be finite and positive")
+        groups = {}
+        for row in rows:
+            stat = dict(label=str(row["label"]), q1=float(row["q1"]),
+                        med=float(row["q2"]), q3=float(row["q3"]),
+                        whislo=float(row["min"]), whishi=float(row["max"]))
+            if showmeans:
+                stat["mean"] = float(row["mean"])
+            groups.setdefault(row["group"], []).append(stat)
+        if not groups:
+            raise ValueError("rows must contain at least one box")
+
+        stats, fills = [], []
+        for group, boxes in groups.items():
+            color = (self._get_patches_for_fill.get_next_color()
+                     if colors is None else colors[group])
+            fills.extend([mcolors.to_rgba(color)] * len(boxes))
+            stats.extend(boxes)
+        positions = np.arange(1, len(stats) + 1, dtype=float)
+        positions += gap * np.repeat(np.arange(len(groups)), list(map(len, groups.values())))
+        result = self.bxp(
+            stats, positions=positions, widths=widths, patch_artist=True,
+            showfliers=False, showmeans=showmeans, medianprops={"color": "#202020"},
+            meanprops={"marker": "o", "markersize": 4, "markerfacecolor": "white",
+                       "markeredgecolor": "#202020"})
+        boxes = result["boxes"]
+        set_fills = getattr(boxes, "_set_facecolors", None)
+        if set_fills is None or not set_fills(fills):
+            for box, color in zip(boxes, fills):
+                box.set_facecolor(color)
+        # bxp sets a FixedLocator and FixedFormatter together. Avoid
+        # constructing Python views for every tick just to rotate the labels.
+        self.tick_params(axis="x", labelrotation=90)
+        return result
+
     @staticmethod
     def _parse_scatter_color_args(c, edgecolors, kwargs, xsize,
                                   get_next_color_func):
