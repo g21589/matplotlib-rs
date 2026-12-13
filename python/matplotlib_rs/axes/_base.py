@@ -7,6 +7,7 @@ import logging
 from numbers import Real
 from operator import attrgetter
 import re
+import sys
 import textwrap
 import types
 
@@ -27,11 +28,13 @@ import matplotlib_rs.patches as mpatches
 import matplotlib_rs.path as mpath
 from matplotlib_rs.rcsetup import cycler, validate_axisbelow
 import matplotlib_rs.spines as mspines
-import matplotlib_rs.table as mtable
 import matplotlib_rs.text as mtext
 import matplotlib_rs.ticker as mticker
 import matplotlib_rs.transforms as mtransforms
 from matplotlib_rs.axes import _base_rs
+
+# Imported lazily on first use; basic plotting does not need tables.
+mtable = _api.lazy_module("matplotlib_rs.table")
 
 _log = logging.getLogger(__name__)
 
@@ -1603,9 +1606,13 @@ class _AxesBase(martist.Artist):
 
     @property
     def artists(self):
+        # Only reference Table if the table submodule is already loaded;
+        # otherwise no Table instances can exist yet.
+        table_types = ((mtable.Table,)
+                       if "matplotlib_rs.table" in sys.modules else ())
         return self.ArtistList(self, 'artists', invalid_types=(
             mcoll.Collection, mimage.AxesImage, mlines.Line2D, mpatches.Patch,
-            mtable.Table, mtext.Text))
+            *table_types, mtext.Text))
 
     @property
     def collections(self):

@@ -41,13 +41,22 @@ datetime objects::
     units.registry[datetime.date] = DateConverter()
 """
 
+import datetime
 from decimal import Decimal
+import importlib
 from numbers import Number
+import sys
 
 import numpy as np
-from numpy import ma
 
 from matplotlib_rs import cbook
+
+
+def _masked_array_module():
+    # numpy.ma is only consulted if already loaded: masked arrays (and the
+    # ma.masked singleton) cannot exist before user code imports numpy.ma,
+    # so this avoids importing it for plain numeric data.
+    return sys.modules.get("numpy.ma")
 
 
 class ConversionError(TypeError):
@@ -62,8 +71,9 @@ def _is_natively_supported(x):
     # Matplotlib natively supports all number types except Decimal.
     if np.iterable(x):
         # Assume lists are homogeneous as other functions in unit system.
+        ma = _masked_array_module()
         for thisx in x:
-            if thisx is ma.masked:
+            if ma is not None and thisx is ma.masked:
                 continue
             return isinstance(thisx, Number) and not isinstance(thisx, Decimal)
     else:
@@ -151,7 +161,8 @@ class DecimalConverter(ConversionInterface):
         if isinstance(value, Decimal):
             return float(value)
         # value is Iterable[Decimal]
-        elif isinstance(value, ma.MaskedArray):
+        elif (ma := _masked_array_module()) is not None and isinstance(
+                value, ma.MaskedArray):
             return ma.asarray(value, dtype=float)
         else:
             return np.asarray(value, dtype=float)
@@ -164,6 +175,17 @@ class Registry(dict):
 
     def get_converter(self, x):
         """Get the converter interface instance for *x*, or None."""
+        # The date and category converters register themselves when their
+        # submodules are imported; import them on demand (instead of at
+        # axes import time) when data of a matching type is seen.  Lists and
+        # arrays recurse through their first element below, so checking the
+        # scalar type here covers those cases too.
+        if isinstance(x, (str, bytes, np.str_, np.bytes_)):
+            if str not in self:
+                importlib.import_module("matplotlib_rs.category")
+        elif isinstance(x, (datetime.date, np.datetime64)):
+            if datetime.date not in self:
+                importlib.import_module("matplotlib_rs.dates")
         # Unpack in case of e.g. Pandas or xarray object
         x = cbook._unpack_to_numpy(x)
 
@@ -171,7 +193,8 @@ class Registry(dict):
             # In case x in a masked array, access the underlying data (only its
             # type matters).  If x is a regular ndarray, getdata() just returns
             # the array itself.
-            x = np.ma.getdata(x).ravel()
+            ma = _masked_array_module()
+            x = (ma.getdata(x) if ma is not None else x).ravel()
             # If there are no elements in x, infer the units from its dtype
             if not x.size:
                 return self.get_converter(np.array([0], dtype=x.dtype))

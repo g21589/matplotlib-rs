@@ -45,7 +45,6 @@ from matplotlib_rs.backend_bases import (
     DrawEvent, FigureCanvasBase, NonGuiException, MouseButton, _get_renderer)
 import matplotlib_rs._api as _api
 import matplotlib_rs.cbook as cbook
-import matplotlib_rs.colorbar as cbar
 import matplotlib_rs.image as mimage
 
 from matplotlib_rs.axes import Axes
@@ -59,6 +58,9 @@ from matplotlib_rs.patches import Rectangle
 from matplotlib_rs.text import Text
 from matplotlib_rs.transforms import (Affine2D, Bbox, BboxTransformTo,
                                    TransformedBbox)
+
+# Imported lazily on first use (Figure.colorbar).
+cbar = _api.lazy_module("matplotlib_rs.colorbar")
 
 _log = logging.getLogger(__name__)
 

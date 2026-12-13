@@ -291,6 +291,11 @@ _SUBMODULES = {
     "_colormap", "_docstring", "_enums", "_fontconfig_pattern",
     "_path", "_rcpush", "backends", "bezier", "cbook", "cm", "colors", "path",
     "rcsetup", "scale", "ticker", "transforms",
+    # PR #9: subsystems no longer imported as a side effect of loading
+    # pyplot/axes; attribute access imports them on demand (without
+    # starting the deferred runtime), as with a direct submodule import.
+    "category", "colorbar", "contour", "dates", "inset", "mlab", "quiver",
+    "stackplot", "streamplot", "table", "tri", "widgets",
 }
 
 

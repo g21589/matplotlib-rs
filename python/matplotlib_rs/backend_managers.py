@@ -1,5 +1,6 @@
 # Vendored from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB), adapted for matplotlib_rs.
-from matplotlib_rs import _api, backend_tools, cbook, widgets
+from matplotlib_rs import _api, backend_tools, cbook
+from matplotlib_rs.backend_bases import LockDraw
 
 
 class ToolEvent:
@@ -54,8 +55,8 @@ class ToolManager:
         self._callbacks = cbook.CallbackRegistry()
 
         # to process keypress event
-        self.keypresslock = widgets.LockDraw()
-        self.messagelock = widgets.LockDraw()
+        self.keypresslock = LockDraw()
+        self.messagelock = LockDraw()
 
         self._figure = None
         self.set_figure(figure)

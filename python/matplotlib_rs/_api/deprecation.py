@@ -15,8 +15,19 @@ import contextlib
 import functools
 import inspect
 import math
+import sys
 import warnings
 
+
+
+def _propagate_pending_doc(func, wrapper):
+    # If func's docstring has placeholders from a lazily imported submodule
+    # (see _docstring.interpd), refresh wrapper's copied docstring when
+    # they are filled in.  Avoid importing _docstring here (circular).
+    docstring = sys.modules.get("matplotlib_rs._docstring")
+    if docstring is not None:
+        docstring.interpd.add_doc_target(
+            func, lambda filled: setattr(wrapper, "__doc__", func.__doc__))
 
 class MatplotlibDeprecationWarning(DeprecationWarning):
     """A class for issuing deprecation warnings for Matplotlib users."""
@@ -304,6 +315,7 @@ def rename_parameter(since, old, new, func=None):
     # pyplot would explicitly pass both arguments to the Axes method.
 
     DECORATORS[wrapper] = decorator
+    _propagate_pending_doc(func, wrapper)
     return wrapper
 
 
@@ -414,6 +426,7 @@ def delete_parameter(since, name, func=None, **kwargs):
         return func(*inner_args, **inner_kwargs)
 
     DECORATORS[wrapper] = decorator
+    _propagate_pending_doc(func, wrapper)
     return wrapper
 
 
@@ -482,6 +495,7 @@ def make_keyword_only(since, name, func=None):
         param.replace(kind=KWO) if param.name in kwonly else param
         for param in signature.parameters.values()])
     DECORATORS[wrapper] = decorator
+    _propagate_pending_doc(func, wrapper)
     return wrapper
 
 

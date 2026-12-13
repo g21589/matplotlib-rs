@@ -1317,6 +1317,13 @@ def _preprocess_data(func=None, *, replace_names=None, label_namer=None):
 
     inner.__doc__ = _add_data_doc(inner.__doc__, replace_names)
     inner.__signature__ = new_sig
+    # If the docstring still has placeholders from a lazily imported
+    # submodule, re-apply the data-doc augmentation once they are filled.
+    from matplotlib_rs import _docstring
+    _docstring.interpd.add_doc_target(
+        func,
+        lambda filled: setattr(
+            inner, "__doc__", _add_data_doc(filled, replace_names)))
     return inner
 
 
