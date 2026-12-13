@@ -321,6 +321,49 @@ impl PixfmtRgba32 {
         PixfmtRgba32 { width, height, buf: vec![0; width as usize * height as usize * 4], luts: BlendLuts::default() }
     }
 
+    /// An image whose buffer is not initialized: the caller (the Agg
+    /// renderer's deferred clear) fills every pixel before any read.
+    pub fn new_uninit(width: u32, height: u32) -> Self {
+        let n = width as usize * height as usize * 4;
+        let mut buf = Vec::with_capacity(n);
+        // SAFETY: capacity is n; the caller fills all n bytes before
+        // reading any of them (see RendererAgg::flush_clear).
+        unsafe { buf.set_len(n) };
+        PixfmtRgba32 { width, height, buf, luts: BlendLuts::default() }
+    }
+
+    /// Fill the rectangle (x0, y0)..(x1, y1) with one colour, in parallel
+    /// row bands when it is large (a full-canvas figure patch).
+    pub fn fill_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: &Rgba8) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(w), y1.min(h));
+        if x1 <= x0 || y1 <= y0 || w == 0 {
+            return;
+        }
+        let pixels = (x1 - x0) as usize * (y1 - y0) as usize;
+        let threads = crate::pool::threads();
+        if pixels < (1 << 20) || threads <= 1 {
+            for y in y0..y1 {
+                let o = (y as usize * w as usize + x0 as usize) * 4;
+                fill_pattern(&mut self.buf[o..o + (x1 - x0) as usize * 4], c);
+            }
+            return;
+        }
+        let stride = w as usize * 4;
+        let rows = (y1 - y0) as usize;
+        let band = rows.div_ceil(threads * 2).max(1);
+        let pat = *c;
+        let (fx0, fx1) = (x0 as usize, x1 as usize);
+        let chunks: Vec<&mut [u8]> = self.buf[y0 as usize * stride..y1 as usize * stride]
+            .chunks_mut(band * stride)
+            .collect();
+        crate::pool::for_each(threads, chunks, |chunk| {
+            for row in chunk.chunks_mut(stride) {
+                fill_pattern(&mut row[fx0 * 4..fx1 * 4], &pat);
+            }
+        });
+    }
+
     #[inline(always)]
     fn offset(&self, x: i32, y: i32) -> usize {
         (y as usize * self.width as usize + x as usize) * 4

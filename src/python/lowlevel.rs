@@ -251,6 +251,19 @@ impl PyRendererAgg {
     }
 
     /// The Agg renderer to draw on, or None if drawing is disabled.
+    /// Read access to the Agg buffer, flushing a deferred clear only
+    /// when one is pending; otherwise `rr()`, so the redraw-cache
+    /// revision is not bumped by reads (0.1.0 retained frame).
+    fn agg_read(&mut self) -> PyResult<&crate::backend::renderer_agg::RendererAgg> {
+        if self.rr()?.agg.has_pending_clear() {
+            let r = &mut self.r()?.agg;
+            r.flush_clear();
+            Ok(&*r)
+        } else {
+            Ok(&self.rr()?.agg)
+        }
+    }
+
     fn agg(&mut self) -> PyResult<Option<&mut RendererAgg>> {
         let r = self.r()?;
         Ok(if r.disabled { None } else { Some(&mut r.agg) })
@@ -418,7 +431,7 @@ impl PyRendererAgg {
 
     /// `copy_from_bbox((x1, y1, x2, y2))`.
     fn copy_from_bbox(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> PyResult<PyBufferRegion> {
-        let r = &self.rr()?.agg;
+        let r = self.agg_read()?;
         let (w, h) = (r.width as i32, r.height as i32);
         let rect = [x1 as i32, h - y2 as i32, x2 as i32, h - y1 as i32];
         let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
@@ -600,26 +613,26 @@ impl PyRendererAgg {
         Ok(())
     }
 
-    fn buffer_rgba<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
-        let r = self.rr()?;
-        let (w, h) = (r.agg.width as usize, r.agg.height as usize);
-        let arr = numpy::PyArray1::from_slice(py, r.agg.buffer());
+    fn buffer_rgba<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
+        let r = self.agg_read()?;
+        let (w, h) = (r.width as usize, r.height as usize);
+        let arr = numpy::PyArray1::from_slice(py, &r.pixf.buf);
         Ok(arr.reshape([h, w, 4])?)
     }
 
     /// The PNG file of the buffer (as `_mplrs.encode_png`), encoded in place.
     #[pyo3(signature = (dpi=None, text=Vec::new(), level=crate::backend::png_encode::DEFAULT_LEVEL, strategy=0))]
     fn encode_png<'py>(
-        &self,
+        &mut self,
         py: Python<'py>,
         dpi: Option<(f64, f64)>,
         text: Vec<(String, String)>,
         level: u8,
         strategy: u8,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let r = self.rr()?;
-        let (w, h) = (r.agg.width as usize, r.agg.height as usize);
-        let pixels = r.agg.buffer();
+        let r = self.agg_read()?;
+        let (w, h) = (r.width as usize, r.height as usize);
+        let pixels = &r.pixf.buf;
         let opts = super::api::png_options(dpi, &text, level, strategy);
         let out = py
             .detach(|| crate::backend::png_encode::encode(pixels, w, h, 4, &opts))

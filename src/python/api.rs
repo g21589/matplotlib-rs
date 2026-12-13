@@ -1203,7 +1203,7 @@ impl PyFigure {
 
     /// Render and return the RGBA buffer (h, w, 4).
     fn render<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
-        let r = self.locked_maybe_detached(py, |f| f.render())?;
+        let mut r = self.locked_maybe_detached(py, |f| f.render())?;
         let (w, h) = (r.agg.width as usize, r.agg.height as usize);
         let arr = numpy::PyArray1::from_slice(py, r.agg.buffer());
         Ok(arr.reshape([h, w, 4])?)
@@ -1501,7 +1501,7 @@ fn render_for_save(f: &mut Figure, dpi: Option<f64>, fc: Option<ColorSpec>, ec: 
     if let Some(c) = ec {
         f.patch.set_edgecolor(Some(c));
     }
-    let r = f.render_for_save(bbox.map(|b| Bbox::new(b.0, b.1, b.2, b.3)), tight);
+    let mut r = f.render_for_save(bbox.map(|b| Bbox::new(b.0, b.1, b.2, b.3)), tight);
     let d = f.dpi;
     f.dpi = old_dpi;
     f.patch = old_patch;
