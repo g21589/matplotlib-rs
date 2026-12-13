@@ -6,10 +6,28 @@ import numpy as np
 
 import matplotlib_rs as mpl
 from matplotlib_rs import _api, _docstring
+from matplotlib_rs import artist as _martist
 from matplotlib_rs.artist import allow_rasterization
 import matplotlib_rs.transforms as mtransforms
 import matplotlib_rs.patches as mpatches
 import matplotlib_rs.path as mpath
+
+
+def _tick_line_visible(tick, i):
+    """Visibility of a tick's tick1line (*i* = 0) or tick2line (*i* = 1).
+
+    For ticks of a Rust-owned axis this reads the Rust handle directly
+    instead of wrapping it in a Python `Line2D` view (and refreshing that
+    view) just to ask whether it is visible; a view with unsynced
+    Python-side changes is consulted through the view itself, whose
+    refresh pushes those changes first, as before.
+    """
+    handles = getattr(tick, "_rs_line_handles", None)
+    if handles is not None:
+        view = tick._rs_line_views.get(i)
+        if view is None or view not in _martist._DIRTY:
+            return bool(handles[i].get("visible"))
+    return (tick.tick1line if i == 0 else tick.tick2line).get_visible()
 
 
 class Spine(mpatches.Patch):
@@ -158,8 +176,22 @@ class Spine(mpatches.Patch):
         bboxes = [bb]
         drawn_ticks = self.axis._update_ticks()
 
-        major_tick = next(iter({*drawn_ticks} & {*self.axis.majorTicks}), None)
-        minor_tick = next(iter({*drawn_ticks} & {*self.axis.minorTicks}), None)
+        # A representative major and minor tick: `_update_ticks` returns
+        # exactly the drawn major and minor ticks, and the size/direction
+        # used below are axis-level tick parameters, the same for every
+        # tick of a kind.  Picking them from *drawn_ticks* avoids
+        # materializing `axis.majorTicks`/`minorTicks` again (each of those
+        # recomputes the tick state) just to intersect the lists.  (The
+        # previous set intersection picked an arbitrary tick of each kind.)
+        major_tick = minor_tick = None
+        for tick in drawn_ticks:
+            if tick._major:
+                if major_tick is None:
+                    major_tick = tick
+            elif minor_tick is None:
+                minor_tick = tick
+            if major_tick is not None and minor_tick is not None:
+                break
         for tick in [major_tick, minor_tick]:
             if tick is None:
                 continue
@@ -179,7 +211,7 @@ class Spine(mpatches.Patch):
             padout = padout * tickl / 72 * dpi
             padin = padin * tickl / 72 * dpi
 
-            if tick.tick1line.get_visible():
+            if _tick_line_visible(tick, 0):
                 if self.spine_type == 'left':
                     bb0.x0 = bb0.x0 - padout
                     bb0.x1 = bb0.x1 + padin
@@ -187,7 +219,7 @@ class Spine(mpatches.Patch):
                     bb0.y0 = bb0.y0 - padout
                     bb0.y1 = bb0.y1 + padin
 
-            if tick.tick2line.get_visible():
+            if _tick_line_visible(tick, 1):
                 if self.spine_type == 'right':
                     bb0.x1 = bb0.x1 + padout
                     bb0.x0 = bb0.x0 - padin
