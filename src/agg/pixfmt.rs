@@ -321,17 +321,6 @@ impl PixfmtRgba32 {
         PixfmtRgba32 { width, height, buf: vec![0; width as usize * height as usize * 4], luts: BlendLuts::default() }
     }
 
-    /// An image whose buffer is not initialized: the caller (the Agg
-    /// renderer's deferred clear) fills every pixel before any read.
-    pub fn new_uninit(width: u32, height: u32) -> Self {
-        let n = width as usize * height as usize * 4;
-        let mut buf = Vec::with_capacity(n);
-        // SAFETY: capacity is n; the caller fills all n bytes before
-        // reading any of them (see RendererAgg::flush_clear).
-        unsafe { buf.set_len(n) };
-        PixfmtRgba32 { width, height, buf, luts: BlendLuts::default() }
-    }
-
     /// Fill the rectangle (x0, y0)..(x1, y1) with one colour, in parallel
     /// row bands when it is large (a full-canvas figure patch).
     pub fn fill_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: &Rgba8) {

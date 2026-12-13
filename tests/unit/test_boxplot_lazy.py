@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path
 import pickle
+import subprocess
 import sys
 import unittest
 import warnings
@@ -523,6 +524,30 @@ class GroupedBxpTests(unittest.TestCase):
             eager_image, eager_svg = render()
         self.assertEqual(svg, eager_svg)
         np.testing.assert_array_equal(image, eager_image)
+
+
+class ParallelChunkTests(unittest.TestCase):
+    def test_2049_boxes_16_threads(self):
+        # 2049 boxes x 4+ artists crosses the parallel-emission
+        # threshold; with 16 threads there are 64 chunks of 33, and the
+        # last chunk used to start past the end (lo > hi) and panic.
+        code = (
+            "import sys, hashlib, numpy as np; sys.path.insert(0, sys.argv[1]);"
+            "import matplotlib_rs; matplotlib_rs.install();"
+            "import matplotlib; matplotlib.use('Agg');"
+            "import matplotlib.pyplot as plt;"
+            "data = np.random.default_rng(3).normal(0, 1, (20, 2049));"
+            "fig, ax = plt.subplots(figsize=(24, 5), dpi=100);"
+            "ax.boxplot(data, patch_artist=True, manage_ticks=False);"
+            "ax.set_xlim(0, 2050); fig.canvas.draw();"
+            "print(hashlib.sha256(np.asarray(fig.canvas.buffer_rgba()).tobytes()).hexdigest())")
+        root = str(Path(__file__).resolve().parents[2] / "python")
+        digests = {
+            subprocess.run([sys.executable, "-c", code, root], capture_output=True,
+                           text=True, check=True,
+                           env={**os.environ, "MPLRS_THREADS": t}).stdout.strip()
+            for t in ("1", "16")}
+        self.assertEqual(len(digests), 1, digests)
 
 
 class ManyArtistsTests(unittest.TestCase):

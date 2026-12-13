@@ -828,7 +828,9 @@ impl Axis {
         let chunk_len = missing.div_ceil(nchunks);
         let slots: Vec<Mutex<Vec<Tick>>> = (0..nchunks).map(|_| Mutex::new(Vec::new())).collect();
         crate::pool::for_each(threads, (0..nchunks).collect(), |c| {
-            let count = chunk_len.min(missing - c * chunk_len);
+            // saturating: rounding chunk_len up can leave trailing
+            // chunks starting past `missing` (see batch.rs).
+            let count = chunk_len.min(missing.saturating_sub(c * chunk_len));
             let mut made = Vec::with_capacity(count);
             for _ in 0..count {
                 made.push(Tick {
@@ -2619,11 +2621,10 @@ impl Axis {
             }
         }
         if colors.len() == 1 {
-            // Every slot is written by the fill (cursors partition the
-            // sequence), so it need not be initialized first.
-            let mut alphas: Vec<u8> = Vec::with_capacity(total);
-            // SAFETY: see above.
-            unsafe { alphas.set_len(total) };
+            // Every slot is overwritten by the fill (cursors partition
+            // the sequence); it is still zero-initialized first, as
+            // `Vec::set_len` on uninitialized elements is UB.
+            let mut alphas: Vec<u8> = vec![0; total];
             let ptr = alphas.as_mut_ptr() as usize;
             crate::pool::for_each(threads, (0..echunks.len()).collect(), |ci| {
                 let mut cursor = cursors[ci].clone();
@@ -2637,9 +2638,8 @@ impl Axis {
             });
             renderer.agg.apply_label_band(rect, &offsets, &alphas, colors[0]);
         } else {
-            let mut packed: Vec<u64> = Vec::with_capacity(total);
-            // SAFETY: as above.
-            unsafe { packed.set_len(total) };
+            // Zero-initialized first, as above.
+            let mut packed: Vec<u64> = vec![0; total];
             let ptr = packed.as_mut_ptr() as usize;
             crate::pool::for_each(threads, (0..echunks.len()).collect(), |ci| {
                 let mut cursor = cursors[ci].clone();

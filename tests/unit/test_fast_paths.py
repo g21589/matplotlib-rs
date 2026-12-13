@@ -8,6 +8,8 @@ and against Matplotlib:
 - the clip transform artists of an Axes share;
 - path collections whose transforms are one array, drawn on several threads;
 - lines whose data, path and visible part share one buffer;
+- the opaque-rectangle shortcut of draw_path, which must not claim
+  triangles or degenerate spikes as rectangles;
 - the worker threads after a fork and with drawing threads.
 """
 import gc
@@ -575,6 +577,75 @@ class LineTests(unittest.TestCase):
 
 def _draw_in_child(fig, queue):
     queue.put(canvas(fig).tobytes())
+
+
+class OpaqueRectTests(unittest.TestCase):
+    """The opaque-rectangle shortcut of draw_path (figure/axes patches)
+    must not claim paths whose fill is not the whole bounding box:
+    a CLOSEPOLY vertex is not a corner, a second MOVETO starts another
+    subpath, and a degenerate spike through three corners fills nothing.
+    True rectangles (either winding, any starting corner, with or
+    without codes / a closing repeat) still match Matplotlib."""
+
+    def scene(self, ax, patches, path, name):
+        P = path.Path
+        red = dict(facecolor="red", edgecolor="none", linewidth=0)
+        if name == "closepoly triangle":
+            # (0,0)-(1,0)-(1,1), closed back to (0,0); the CLOSEPOLY
+            # vertex (0,1) is ignored, it is not a fourth corner.
+            p = P([(0, 0), (1, 0), (1, 1), (0, 1)],
+                  [P.MOVETO, P.LINETO, P.LINETO, P.CLOSEPOLY])
+            ax.add_patch(patches.PathPatch(p, **red))
+        elif name == "second moveto":
+            p = P([(0, 0), (1, 0), (1, 1), (0, 1)],
+                  [P.MOVETO, P.LINETO, P.LINETO, P.MOVETO])
+            ax.add_patch(patches.PathPatch(p, **red))
+        elif name == "spike":
+            p = P([(0, 0), (1, 0), (0, 0), (0, 1)],
+                  [P.MOVETO, P.LINETO, P.LINETO, P.LINETO])
+            ax.add_patch(patches.PathPatch(p, **red))
+        elif name == "triangle":
+            ax.add_patch(patches.Polygon([(0, 0), (1, 0), (0, 1)], closed=True, **red))
+        elif name == "rectangle":
+            ax.add_patch(patches.Rectangle((0, 0), 1, 1, **red))
+        elif name == "rectangle closepoly":
+            p = P([(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)],
+                  [P.MOVETO, P.LINETO, P.LINETO, P.LINETO, P.CLOSEPOLY])
+            ax.add_patch(patches.PathPatch(p, **red))
+        elif name == "rectangle reversed":
+            p = P([(1, 1), (1, 0), (0, 0), (0, 1), (1, 1)],
+                  [P.MOVETO, P.LINETO, P.LINETO, P.LINETO, P.LINETO])
+            ax.add_patch(patches.PathPatch(p, **red))
+        elif name == "rectangle no codes":
+            p = P([(0, 0), (1, 0), (1, 1), (0, 1)])
+            ax.add_patch(patches.PathPatch(p, **red))
+        ax.set_position([0, 0, 1, 1])
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.set_axis_off()
+
+    def test_opaque_rect(self):
+        from matplotlib import patches as mpatches, path as mpath
+        from matplotlib_rs import patches as rpatches, path as rpath
+        for name in ("closepoly triangle", "second moveto", "spike", "triangle",
+                     "rectangle", "rectangle closepoly", "rectangle reversed",
+                     "rectangle no codes"):
+            with self.subTest(name):
+                images = []
+                for module, pyplot, patches, path in (
+                        (mpl, mplt, mpatches, mpath), (rs, rplt, rpatches, rpath)):
+                    fig, ax, _ = figure(module, pyplot, lambda ax: None)
+                    self.scene(ax, patches, path, name)
+                    images.append(canvas(fig))
+                    pyplot.close(fig)
+                np.testing.assert_array_equal(*images)
+                # the corner outside the triangle / inside the rectangle
+                h, w = images[1].shape[:2]
+                corner = images[1][h // 10, w // 10]
+                if name in ("closepoly triangle", "second moveto", "spike"):
+                    self.assertEqual(corner.tolist(), [255, 255, 255, 255])
+                if name.startswith("rectangle"):
+                    self.assertEqual(corner.tolist(), [255, 0, 0, 255])
 
 
 class WorkerTests(unittest.TestCase):

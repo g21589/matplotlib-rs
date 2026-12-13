@@ -994,6 +994,12 @@ fn try_draw_batch_spans(
     for (slots, layer) in layers.iter().zip(&emits) {
         let nchunks = if total_artists < 8192 { 1 } else { (threads * 4).min(batch.n.max(1)) };
         let chunk_len = batch.n.div_ceil(nchunks.max(1));
+        // The chunks that actually hold boxes: rounding chunk_len up
+        // can leave trailing empty chunks (2049 boxes at 16 threads:
+        // 64 chunks of 33 cover 2112, so the last chunk started past
+        // the end and hi - lo underflowed into a capacity-overflow
+        // panic).
+        let nchunks = batch.n.div_ceil(chunk_len);
         let results: Vec<std::sync::Mutex<Option<Vec<ColumnSpan>>>> =
             (0..nchunks).map(|_| std::sync::Mutex::new(None)).collect();
         let aborted = std::sync::atomic::AtomicBool::new(false);

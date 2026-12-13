@@ -430,7 +430,10 @@ impl RendererAgg {
             width,
             height,
             dpi,
-            pixf: PixfmtRgba32::new_uninit(width, height),
+            // Zero-initialized (calloc: large buffers are untouched zero
+            // pages until the deferred clear or the figure patch fills
+            // them, so this costs no extra pass over the pixels).
+            pixf: PixfmtRgba32::new(width, height),
             ras: RasterizerScanlineAa::new(),
             alpha_mask: None,
             last_clip: None,
@@ -764,12 +767,30 @@ impl RendererAgg {
         {
             return false;
         }
-        if path.codes.as_ref().is_some_and(|c| c.iter().any(|&c| !matches!(c, 1 | 2 | 79))) {
-            return false;
+        // One subpath only: a MOVETO, LINETOs, and an optional final
+        // CLOSEPOLY.  The CLOSEPOLY vertex is not a corner (the fill
+        // closes back to the MOVETO point and ignores it), so a
+        // triangle whose CLOSEPOLY vertex happens to be the fourth
+        // bounding-box corner must not be claimed; likewise a second
+        // MOVETO starts another subpath whose fill is not this box.
+        let mut nverts = path.vertices.len();
+        if let Some(codes) = &path.codes {
+            if codes.len() != nverts || codes.first() != Some(&1) {
+                return false;
+            }
+            let body = if codes.last() == Some(&79) {
+                nverts -= 1;
+                &codes[..nverts]
+            } else {
+                &codes[..]
+            };
+            if body[1..].iter().any(|&c| c != 2) {
+                return false;
+            }
         }
         let t = Self::path_trans(trans, self.height);
-        let mut pts: Vec<(f64, f64)> = Vec::with_capacity(path.vertices.len());
-        for v in path.vertices.iter() {
+        let mut pts: Vec<(f64, f64)> = Vec::with_capacity(nverts);
+        for v in path.vertices.iter().take(nverts) {
             let (mut x, mut y) = (v[0], v[1]);
             t.transform(&mut x, &mut y);
             if !(x.is_finite() && y.is_finite()) {
@@ -815,6 +836,18 @@ impl RendererAgg {
         let y1 = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) as i32;
         if x1 <= x0 || y1 <= y0 {
             return false; // degenerate: let the rasterizer decide
+        }
+        // All four corners, each once: axis-aligned steps alone also
+        // admit a degenerate spike through three corners (out along
+        // one edge and back, then up another), which fills nothing.
+        let corners = [
+            (x0 as f64, y0 as f64),
+            (x0 as f64, y1 as f64),
+            (x1 as f64, y0 as f64),
+            (x1 as f64, y1 as f64),
+        ];
+        if !corners.iter().all(|c| pts.contains(c)) {
+            return false;
         }
         let clip = self.clip_buffer_rect(gc.cliprect);
         let (fx0, fy0) = (x0.max(clip.0), y0.max(clip.1));
@@ -3022,7 +3055,7 @@ impl RendererAgg {
 /// with *alpha*, or a copy of *color* when *alpha* is 255 (which only
 /// happens for an opaque colour at full cover, where the sequential
 /// renderer also copies).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ColumnSpan {
     pub col: i32,
     pub y0: i32,
@@ -3239,7 +3272,9 @@ impl RendererAgg {
         {
             let counts_ptr = counts.as_mut_ptr() as usize;
             crate::pool::run(nchunks, |c| {
-                let lo = c * chunk_len;
+                // clamped: rounding chunk_len up can leave trailing
+                // chunks starting past the end (see batch.rs)
+                let lo = (c * chunk_len).min(spans.len());
                 let hi = ((c + 1) * chunk_len).min(spans.len());
                 // SAFETY: chunk c writes only its own row of counts.
                 let row = unsafe { std::slice::from_raw_parts_mut((counts_ptr as *mut u32).add(c * (w + 1)), w + 1) };
@@ -3261,16 +3296,19 @@ impl RendererAgg {
             }
         }
         offsets[w] = running;
-        // Every arena slot is written by the scatter below (the counts
-        // sum to spans.len()), so it need not be initialized first.
-        let mut arena: Vec<ColumnSpan> = Vec::with_capacity(spans.len());
-        // SAFETY: see above; ColumnSpan is plain data.
-        unsafe { arena.set_len(spans.len()) };
+        // Every arena slot is overwritten by the scatter below (the
+        // counts sum to spans.len()); it is still zero-initialized
+        // first, as `Vec::set_len` on uninitialized elements is UB
+        // however plain the element type.  The memset is over memory
+        // the scatter is about to write anyway.
+        let mut arena: Vec<ColumnSpan> = vec![ColumnSpan::default(); spans.len()];
         {
             let arena_ptr = arena.as_mut_ptr() as usize;
             let cursor_ptr = cursor.as_mut_ptr() as usize;
             crate::pool::run(nchunks, |c| {
-                let lo = c * chunk_len;
+                // clamped: rounding chunk_len up can leave trailing
+                // chunks starting past the end (see batch.rs)
+                let lo = (c * chunk_len).min(spans.len());
                 let hi = ((c + 1) * chunk_len).min(spans.len());
                 // SAFETY: chunk c writes only its own arena segments
                 // (see cursor construction) and its own cursor row.
