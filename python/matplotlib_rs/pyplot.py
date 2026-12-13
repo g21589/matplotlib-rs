@@ -60,7 +60,16 @@ def __getattr__(name):
         _load()
         if name in globals():
             return globals()[name]
+        # The implementation may define its own lazy __getattr__ (e.g.
+        # for plt.style / plt.Button, PR #9/#13); delegate to it for
+        # names it resolves on demand rather than at load time.
+        impl_getattr = globals().get("__getattr__")
+        if impl_getattr is not None and impl_getattr is not _stub_getattr:
+            return impl_getattr(name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+_stub_getattr = __getattr__
 
 
 def __dir__():

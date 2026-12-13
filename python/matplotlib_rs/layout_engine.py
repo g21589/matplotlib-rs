@@ -25,7 +25,6 @@ from contextlib import nullcontext
 
 import matplotlib_rs as mpl
 
-from matplotlib_rs._constrained_layout import do_constrained_layout
 from matplotlib_rs._tight_layout import (get_subplotspec_list,
                                       get_tight_layout_figure)
 
@@ -276,6 +275,7 @@ class ConstrainedLayoutEngine(LayoutEngine):
         w_pad = self._params['w_pad'] / width
         h_pad = self._params['h_pad'] / height
 
+        from matplotlib_rs._constrained_layout import do_constrained_layout
         return do_constrained_layout(fig, w_pad=w_pad, h_pad=h_pad,
                                      wspace=self._params['wspace'],
                                      hspace=self._params['hspace'],

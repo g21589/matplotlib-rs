@@ -50,7 +50,7 @@ def _patch_spines(Spine):
         from .axes._base_rs import _rs_py_drawn
         if rs is not None and spine_type in _SPINES and not _rs_py_drawn(axes):
             self.__dict__["_h"] = _RsSpineHandle(rs, spine_type)
-            martist._DIRTY.add(self)
+            martist._mark_dirty(self)
 
     Spine.__init__ = __init__
 
@@ -99,7 +99,7 @@ def _patch_spines_container(Spines, Spine):
             from .axes._base_rs import _rs_native
             value._rs_native_in = _rs_native(value)
             if value._rs_native_in:
-                martist._DIRTY.discard(value)
+                martist._unmark_dirty(value)
                 value._rs_sync()
                 rs.add_child_raw(value._h)
             else:

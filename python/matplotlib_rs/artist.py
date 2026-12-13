@@ -103,8 +103,20 @@ def _finalize_rasterization(draw):
 
 
 def _stale_axes_callback(self, val):
-    if self.axes:
-        self.axes.stale = val
+    axes = self.axes
+    if axes:
+        if val is True and axes._stale is True and not axes._animated:
+            # Already stale: the setter would only re-mark the axes
+            # dirty and propagate to the figure; do exactly that
+            # without the redundant assignment.  (This fires
+            # hundreds of times per figure during construction.)
+            if axes.__dict__.get("_h") is not None:
+                _mark_dirty(axes)
+            callback = axes.stale_callback
+            if callback is not None:
+                callback(axes, val)
+        else:
+            axes.stale = val
 
 
 _XYPair = namedtuple("_XYPair", "x y")
@@ -149,6 +161,36 @@ def _rs_drawing(fig):
         fig._rs_drawing_depth -= 1
 
 
+def _mark_dirty(a):
+    """Record *a* as needing a sync into the Rust model.
+
+    The stale setter calls this thousands of times per figure, mostly
+    for artists that are already recorded; a per-artist flag (the
+    artist's own id, so copies -- whose id differs -- are not mistaken
+    for recorded artists) avoids the set add in that case.  The flag
+    is cleared by `_sync_dirty`/`_unmark_dirty` and dropped from
+    pickled state (see `Artist.__getstate__`).
+
+    0.1.0 integration: dirty artists are queued per root figure, so
+    the flag is named `_rs_dirty_flag` (a Figure's `_rs_dirty` is the
+    queue itself) and is only set when the artist is actually queued;
+    an unattached artist is synced when attached to the model, and
+    must not be mistaken for already-queued afterwards.
+    """
+    d = a.__dict__
+    if d.get("_rs_dirty_flag") != id(a):
+        fig = a.get_figure(root=True)
+        if fig is None:
+            return
+        d["_rs_dirty_flag"] = id(a)
+        fig._rs_dirty.add(a)
+
+
+def _unmark_dirty(a):
+    a.__dict__.pop("_rs_dirty_flag", None)
+    _DIRTY.discard(a)
+
+
 def _sync_dirty(fig):
     """Push only this root figure's changed artists into its Rust model."""
     if fig is None or fig._rs_drawing_depth:
@@ -158,6 +200,7 @@ def _sync_dirty(fig):
         items = list(dirty)
         dirty.clear()
         for a in items:
+            a.__dict__.pop("_rs_dirty_flag", None)
             if a.get_figure(root=True) is not fig:
                 continue  # removed or moved since the last sync
             # move the artist between native and Python drawing first; the
@@ -329,8 +372,8 @@ class _RsOwned:
 
     def _rs_refresh(self):
         """Re-read the Rust state (after pushing pending Python changes)."""
-        if self in _DIRTY:
-            _DIRTY.discard(self)
+        if self.__dict__.get("_rs_dirty_flag") == id(self):
+            _unmark_dirty(self)
             self._rs_sync()
         h = self.__dict__.pop("_h")
         try:
@@ -617,6 +660,7 @@ Supported properties are
     def __getstate__(self):
         d = self.__dict__.copy()
         d['stale_callback'] = None
+        d.pop('_rs_dirty_flag', None)
         return d
 
     def remove(self):
@@ -712,7 +756,7 @@ Supported properties are
     def stale(self, val):
         self._stale = val
         if val and self.__dict__.get("_h") is not None:
-            _DIRTY.add(self)
+            _mark_dirty(self)
 
         # if the artist is animated it does not take normal part in the
         # draw stack and is not expected to be drawn as part of the normal
@@ -1023,7 +1067,7 @@ Supported properties are
         """
         self._url = url
         if self.__dict__.get("_h") is not None:
-            _DIRTY.add(self)  # (matplotlib does not mark the artist stale)
+            _mark_dirty(self)  # (matplotlib does not mark the artist stale)
 
     def get_gid(self):
         """Return the group id."""
@@ -1039,7 +1083,7 @@ Supported properties are
         """
         self._gid = gid
         if self.__dict__.get("_h") is not None:
-            _DIRTY.add(self)  # (matplotlib does not mark the artist stale)
+            _mark_dirty(self)  # (matplotlib does not mark the artist stale)
 
     def get_snap(self):
         """
@@ -1533,7 +1577,7 @@ Supported properties are
             self._animated = b
             self.pchanged()
             if self.__dict__.get("_h") is not None:
-                _DIRTY.add(self)
+                _mark_dirty(self)
 
     def set_in_layout(self, in_layout):
         """

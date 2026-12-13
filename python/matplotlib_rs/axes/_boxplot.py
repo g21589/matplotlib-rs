@@ -88,7 +88,7 @@ class _BoxplotArtists:
             prototype.set_clip_path(self.axes.patch)
         if not _rs_native(prototype) or prototype.get_mouseover():
             raise TypeError("artist requires the general creation path")
-        artist._DIRTY.discard(prototype)
+        artist._unmark_dirty(prototype)
 
     @staticmethod
     @_gc_paused

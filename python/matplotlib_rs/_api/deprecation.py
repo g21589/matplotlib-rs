@@ -16,6 +16,7 @@ import functools
 import inspect
 import math
 import sys
+import types
 import warnings
 
 
@@ -430,6 +431,86 @@ def delete_parameter(since, name, func=None, **kwargs):
     return wrapper
 
 
+_PARAMETER_CACHE = {}
+
+
+def _cached_parameter(name, kind, default, annotation):
+    # Parameter objects are immutable; the same (name, kind, default,
+    # annotation) recurs across the many signatures built at import.
+    # Defaults/annotations are keyed by identity (they may be
+    # unhashable); the cache holds the Parameter, which holds them,
+    # so their ids cannot be reused while cached.
+    key = (name, kind, id(default), id(annotation))
+    param = _PARAMETER_CACHE.get(key)
+    if param is None:
+        if len(_PARAMETER_CACHE) > 4096:
+            _PARAMETER_CACHE.clear()
+        param = _PARAMETER_CACHE[key] = inspect.Parameter(
+            name, kind, default=default, annotation=annotation)
+    return param
+
+
+def _fast_signature(func):
+    """``inspect.signature(func)`` for a plain function, else None.
+
+    Hundreds of signatures are built at import by the
+    make_keyword_only/_preprocess_data decorators; for a plain
+    function the signature is fully determined by its code object,
+    defaults and annotations, which is what inspect reads -- this
+    just skips its generic callable handling.  Anything inspect
+    would treat specially (a __signature__ or __wrapped__ chain, a
+    non-function callable) returns None and the caller falls back.
+    """
+    if type(func) is not types.FunctionType:
+        return None
+    func_dict = func.__dict__
+    if "__signature__" in func_dict or "__wrapped__" in func_dict:
+        return None
+    code = func.__code__
+    annotations = func.__annotations__
+    empty = inspect.Parameter.empty
+    varnames = code.co_varnames
+    posonly = code.co_posonlyargcount
+    argcount = code.co_argcount
+    kwonly = code.co_kwonlyargcount
+    defaults = func.__defaults__ or ()
+    first_default = argcount - len(defaults)
+    params = []
+    append = params.append
+    for i in range(argcount):
+        name = varnames[i]
+        append(_cached_parameter(
+            name,
+            inspect.Parameter.POSITIONAL_ONLY if i < posonly
+            else inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            defaults[i - first_default] if i >= first_default else empty,
+            annotations.get(name, empty)))
+    # co_varnames layout: positional args, keyword-only args, then
+    # the *args and **kwargs names.
+    kwdefaults = func.__kwdefaults__ or {}
+    kwonly_params = [
+        _cached_parameter(
+            varnames[i], inspect.Parameter.KEYWORD_ONLY,
+            kwdefaults.get(varnames[i], empty),
+            annotations.get(varnames[i], empty))
+        for i in range(argcount, argcount + kwonly)]
+    index = argcount + kwonly
+    if code.co_flags & 0x04:  # VARARGS
+        name = varnames[index]
+        index += 1
+        append(_cached_parameter(
+            name, inspect.Parameter.VAR_POSITIONAL, empty,
+            annotations.get(name, empty)))
+    params.extend(kwonly_params)
+    if code.co_flags & 0x08:  # VARKEYWORDS
+        name = varnames[index]
+        append(_cached_parameter(
+            name, inspect.Parameter.VAR_KEYWORD, empty,
+            annotations.get(name, empty)))
+    return inspect.Signature(
+        params, return_annotation=annotations.get("return", empty))
+
+
 def make_keyword_only(since, name, func=None):
     """
     Decorator indicating that passing parameter *name* (or any of the following
@@ -462,7 +543,7 @@ def make_keyword_only(since, name, func=None):
     if func is None:
         return decorator
 
-    signature = inspect.signature(func)
+    signature = _fast_signature(func) or inspect.signature(func)
     POK = inspect.Parameter.POSITIONAL_OR_KEYWORD
     KWO = inspect.Parameter.KEYWORD_ONLY
     assert (name in signature.parameters

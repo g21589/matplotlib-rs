@@ -41,7 +41,7 @@ import sys
 import threading
 
 import matplotlib_rs as mpl
-from . import _api, cbook, ft2font
+from . import _api, cbook
 from . import _mplrs
 from .rcsetup import _validators
 
@@ -49,6 +49,12 @@ _log = logging.getLogger(__name__)
 
 
 def __getattr__(name):
+    # ft2font is imported on first use (get_font, font scanning, or
+    # attribute access here), not at import time.
+    if name == "ft2font":
+        from . import ft2font
+        globals()["ft2font"] = ft2font
+        return ft2font
     # Accidental namespace attributes from former top-level imports.
     if name in ("json", "plistlib", "subprocess"):
         import importlib
@@ -462,6 +468,7 @@ def ttfFontProperty(font):
         The extracted font properties.
 
     """
+    from . import ft2font
     name = font.family_name
 
     #  Styles are: italic, oblique, and normal (default)
@@ -845,6 +852,36 @@ class FontProperties:
                  stretch=None, size=None,
                  fname=None,  # if set, it's a hardcoded filename to use
                  math_fontfamily=None):
+        if (family is None and style is None and variant is None
+                and weight is None and stretch is None and size is None
+                and fname is None and math_fontfamily is None):
+            # All defaults: assign the rcParams values directly, in
+            # the same order and with the same conversions the
+            # setters below would apply.  rcParams values are
+            # validated when set, so the setters' checks cannot fail
+            # here; the conversions are kept for exactness.
+            get_rc = mpl.rcParams._get
+            family = get_rc('font.family')
+            self._family = ((family,) if isinstance(family, str)
+                            else tuple(family))
+            self._slant = get_rc('font.style')
+            self._variant = get_rc('font.variant')
+            weight = get_rc('font.weight')
+            self._weight = (weight if weight in weight_dict
+                            else int(weight))
+            stretch = get_rc('font.stretch')
+            self._stretch = (stretch if stretch in stretch_dict
+                             else int(stretch))
+            self._file = None
+            size = get_rc('font.size')
+            try:
+                size = float(size)
+            except ValueError:
+                size = (font_scalings[size]
+                        * FontManager.get_default_size())
+            self._size = 1.0 if size < 1.0 else size
+            self._math_fontfamily = get_rc('mathtext.fontset')
+            return
         self.set_family(family)
         self.set_style(style)
         self.set_variant(variant)
@@ -1906,6 +1943,7 @@ def is_opentype_cff_font(filename):
 @lru_cache(64)
 def _get_font(font_filepaths, *, _kerning_factor, thread_id,
               enable_last_resort):
+    from . import ft2font
     (first_fontpath, first_fontindex), *rest = font_filepaths
     fallback_list = [
         ft2font.FT2Font(fpath, face_index=index,
@@ -2016,9 +2054,26 @@ def _font_entries_from_json(entries):
     # relative to the data path.
     data_path = mpl.get_data_path()
     join = os.path.join
-    isabs = os.path.isabs
     result = []
     append = result.append
+    new_entry = object.__new__
+    if entries and type(entries[0]) is list and os.sep == '/':
+        # Compact cache format on a POSIX path: fnames are absolute
+        # unless they are bundled fonts stored relative to the data
+        # path.  A malformed entry raises, and the caller rebuilds.
+        for o in entries:
+            if type(o) is not list:
+                raise ValueError("mixed font cache entry formats")
+            fname, index, name, style, variant, weight, stretch, size = o
+            if not fname.startswith('/'):
+                fname = join(data_path, fname)
+            entry = new_entry(FontEntry)
+            entry.__dict__.update(
+                fname=fname, index=index, name=name, style=style,
+                variant=variant, weight=weight, stretch=stretch, size=size)
+            append(entry)
+        return result
+    isabs = os.path.isabs
     for o in entries:
         if type(o) is list:
             fname, index, name, style, variant, weight, stretch, size = o
@@ -2033,7 +2088,7 @@ def _font_entries_from_json(entries):
             size = o["size"]
         if not isabs(fname):
             fname = join(data_path, fname)
-        entry = object.__new__(FontEntry)
+        entry = new_entry(FontEntry)
         entry.__dict__.update(
             fname=fname, index=index, name=name, style=style,
             variant=variant, weight=weight, stretch=stretch, size=size)
@@ -2068,6 +2123,12 @@ def _write_font_cache(fm, filename):
 
     data = dict(fm.__dict__, __class__='FontManager',
                 ttflist=entries(fm.ttflist), afmlist=entries(fm.afmlist))
+    data.pop('_font_dirs', None)
+    # The directories the cached fonts live in, so loading can tell
+    # from their mtimes whether any font file may have been removed
+    # since the cache was written (see _load_fontmanager).
+    data['_font_dirs'] = sorted({
+        os.path.dirname(f.fname) for f in fm.ttflist})
     with cbook._lock_path(filename), open(filename, 'w') as fh:
         json.dump(data, fh, separators=(',', ':'))
 
@@ -2088,6 +2149,27 @@ def _json_load_fontmanager(filename):
     fm.ttflist = _font_entries_from_json(data["ttflist"])
     fm.afmlist = _font_entries_from_json(data["afmlist"])
     return fm
+
+
+def _font_dirs_unchanged(fm, cache_path):
+    """Whether no cached font directory changed since the cache write.
+
+    Deleting (or adding) a file updates its directory's mtime, so if
+    every directory recorded in the cache is older than the cache
+    file itself, no cached font file has been removed and the
+    per-file existence check can be skipped.  Anything else -- a
+    directory touched since, missing, or not recorded (a cache
+    written before this was recorded) -- falls back to that check.
+    """
+    dirs = fm.__dict__.get('_font_dirs')
+    if not dirs:
+        return False
+    try:
+        cache_mtime = os.stat(cache_path).st_mtime_ns
+        return all(os.stat(directory).st_mtime_ns < cache_mtime
+                   for directory in dirs)
+    except OSError:
+        return False
 
 
 def _all_font_files_exist(ttflist):
@@ -2132,8 +2214,17 @@ def _load_fontmanager(*, try_read_cache=True):
             pass
         else:
             if (getattr(fm, "_version", object()) == FontManager.__version__
-                    and _all_font_files_exist(fm.ttflist)):
+                    and (_font_dirs_unchanged(fm, fm_path)
+                         or _all_font_files_exist(fm.ttflist))):
                 _log.debug("Using fontManager instance from %s", fm_path)
+                if not fm.__dict__.get('_font_dirs'):
+                    # Cache written before the directories were
+                    # recorded: rewrite it once so later processes
+                    # can take the mtime shortcut above.
+                    try:
+                        _write_font_cache(fm, fm_path)
+                    except Exception:
+                        pass
                 fm._sync_rust()
                 return fm
         # Migrate a cache written by the previous format version

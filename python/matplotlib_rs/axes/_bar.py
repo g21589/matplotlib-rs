@@ -131,7 +131,7 @@ def rectangles(ax, left, bottom, width, height, facecolor, edgecolor,
         if (not _rs_native(r) or r.get_mouseover() or r.angle != 0
                 or r.rotation_point != "xy" or r._aspect_ratio_correction != 1):
             return None
-        artist._DIRTY.discard(r)
+        artist._unmark_dirty(r)
         r._h.set_many(r._rs_props())
         prototypes[key] = r
     Path.unit_rectangle()._interpolation_steps = 100

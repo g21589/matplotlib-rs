@@ -63,7 +63,6 @@ from matplotlib_rs import _api
 # Re-exported (import x as x) for typing.
 from matplotlib_rs import get_backend as get_backend, rcParams as rcParams
 from matplotlib_rs import cm as cm  # noqa: F401
-from matplotlib_rs import style as style  # noqa: F401
 from matplotlib_rs import _pylab_helpers
 from matplotlib_rs import interactive  # noqa: F401
 from matplotlib_rs import cbook
@@ -194,11 +193,15 @@ def __getattr__(name):
         value = getattr(widgets, name)
         globals()[name] = value
         return value
+    if name == "style":
+        from matplotlib_rs import style
+        globals()["style"] = style
+        return style
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__():
-    return sorted(set(globals()) | set(_LAZY_WIDGETS))
+    return sorted(set(globals()) | set(_LAZY_WIDGETS) | {"style"})
 
 
 # Explicit rename instead of import-as for typing's sake.

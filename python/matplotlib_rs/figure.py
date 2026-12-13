@@ -41,7 +41,7 @@ import matplotlib_rs as mpl
 from matplotlib_rs import backend_bases, _docstring, projections
 
 from matplotlib_rs.artist import (
-    Artist, allow_rasterization, _finalize_rasterization)
+    Artist, allow_rasterization, _finalize_rasterization, _mark_dirty)
 from matplotlib_rs.backend_bases import (
     DrawEvent, FigureCanvasBase, NonGuiException, MouseButton, _get_renderer)
 import matplotlib_rs._api as _api
@@ -70,7 +70,15 @@ _log = logging.getLogger(__name__)
 
 def _stale_figure_callback(self, val):
     if (fig := self.get_figure(root=False)) is not None:
-        fig.stale = val
+        if val is True and fig._stale is True and not fig._animated:
+            # Already stale: see _stale_axes_callback.
+            if fig.__dict__.get("_h") is not None:
+                _mark_dirty(fig)
+            callback = fig.stale_callback
+            if callback is not None:
+                callback(fig, val)
+        else:
+            fig.stale = val
 
 
 class _AxesStack:
