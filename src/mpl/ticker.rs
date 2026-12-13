@@ -773,4 +773,75 @@ impl Formatter {
             _ => String::new(),
         }
     }
+
+    /// Set the state `format_ticks` would set (locs/view derived offset and
+    /// order of magnitude) without formatting; used when the formatted
+    /// labels come from a cache, so `get_offset` still reflects *values*.
+    pub fn prime(&mut self, values: &[f64], info: &AxisInfo) {
+        match self {
+            Formatter::Scalar(s) => s.set_locs(values, info),
+            Formatter::Log(l) => l.set_locs(info),
+            _ => {}
+        }
+    }
+
+    /// A hash of everything about the formatter that can change its output
+    /// for given values/info, excluding state derived from the values
+    /// themselves.  An external (Python) formatter is identified by the
+    /// identity of its adapter object; its internal state is not visible
+    /// here (callers also check `get_offset`).
+    pub fn descriptor_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        match self {
+            Formatter::Scalar(s) => {
+                0u8.hash(&mut h);
+                s.use_offset.hash(&mut h);
+                if !s.use_offset {
+                    s.offset.to_bits().hash(&mut h);
+                }
+                s.offset_threshold.to_bits().hash(&mut h);
+                s.use_mathtext.hash(&mut h);
+                s.use_locale.hash(&mut h);
+                s.usetex.hash(&mut h);
+                s.scientific.hash(&mut h);
+                s.powerlimits.hash(&mut h);
+            }
+            Formatter::Null => 1u8.hash(&mut h),
+            Formatter::Fixed { seq, offset_string } => {
+                2u8.hash(&mut h);
+                seq.hash(&mut h);
+                offset_string.hash(&mut h);
+            }
+            Formatter::Log(l) => {
+                3u8.hash(&mut h);
+                (l.kind.clone() as u8).hash(&mut h);
+                l.base.to_bits().hash(&mut h);
+                l.label_only_base.hash(&mut h);
+                l.minor_thresholds.0.to_bits().hash(&mut h);
+                l.minor_thresholds.1.to_bits().hash(&mut h);
+                match &l.sublabels {
+                    None => 0u8.hash(&mut h),
+                    Some(v) => {
+                        1u8.hash(&mut h);
+                        for x in v {
+                            x.to_bits().hash(&mut h);
+                        }
+                    }
+                }
+                match l.linthresh {
+                    None => 0u8.hash(&mut h),
+                    Some(x) => {
+                        1u8.hash(&mut h);
+                        x.to_bits().hash(&mut h);
+                    }
+                }
+            }
+            Formatter::External(e) => {
+                4u8.hash(&mut h);
+                (Arc::as_ptr(e) as *const () as usize).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
 }
