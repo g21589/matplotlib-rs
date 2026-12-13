@@ -298,6 +298,14 @@ _SUBMODULES = {
     "stackplot", "streamplot", "table", "tri", "widgets",
     # PR #11
     "backend_tools", "image",
+    # Submodules Matplotlib exposes as package attributes once pyplot
+    # (or the runtime) has been imported -- mpl.style, mpl.font_manager
+    # and friends.  They are no longer imported as a side effect, so
+    # resolve them on attribute access instead of raising AttributeError.
+    "artist", "axes", "axis", "collections", "container", "dviread",
+    "figure", "font_manager", "ft2font", "gridspec", "legend", "lines",
+    "mathtext", "offsetbox", "patches", "projections", "style",
+    "texmanager", "text", "units",
 }
 
 # PR #11: stdlib names that used to leak into the namespace via top-level

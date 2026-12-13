@@ -20,7 +20,8 @@ import matplotlib_rs as mpl
 from matplotlib_rs import _api, cbook, _mplrs, _png
 from matplotlib_rs.backend_bases import (
     _Backend, FigureCanvasBase, FigureManagerBase, RendererBase)
-from matplotlib_rs.font_manager import fontManager as _fontManager, get_font
+from matplotlib_rs.font_manager import (
+    fontManager as _fontManager, get_font, _ensure_font_manager_loaded)
 from matplotlib_rs.path import Path
 from matplotlib_rs.transforms import Bbox, BboxBase
 
@@ -288,6 +289,10 @@ class RendererAgg(RendererBase):
             return self.draw_tex(gc, x, y, s, prop, angle, mtext=mtext)
         if ismath:
             return self.draw_mathtext(gc, x, y, s, prop, angle)
+        # Rust resolves the family against the synced font list; make
+        # sure the lazy fontManager has materialized (and synced) --
+        # a renderer used without an Axes may not have triggered it.
+        _ensure_font_manager_loaded()
         self._renderer.draw_text(_gc_dict(gc), float(x), float(y), s,
                                  _fontprops(prop), float(angle), False)
 
@@ -302,6 +307,7 @@ class RendererAgg(RendererBase):
             parse = self.mathtext_parser.parse(s, self.dpi, prop)
             return parse.width, parse.height, parse.depth
 
+        _ensure_font_manager_loaded()
         whd = self._renderer.get_text_width_height_descent(s, _fontprops(prop), False)
         # _foreign.warn_missing_glyphs, inlined so layout does not
         # import _foreign when (as usual) no glyphs are missing.

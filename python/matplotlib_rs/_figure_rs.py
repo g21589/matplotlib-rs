@@ -106,6 +106,41 @@ def _rs_sync_subfigs(fig):
             _rs_sync_subfigs(sf)
 
 
+def _ensure_fonts_for_draw(fig):
+    """Materialize ``fontManager`` before a draw that contains text.
+
+    Creating an Axes loads the font manager as a side effect, but a
+    figure holding only figure-level text (``fig.text``, ``suptitle``)
+    never touches it, and the native draw would resolve fonts against
+    the still-empty Rust font list, producing a blank figure.  Only
+    walk the artist tree while the manager is still lazy -- in the
+    common case (any Axes, or a previous draw) this is one type check
+    -- so text-free figures keep the deferred load.
+    """
+    from . import font_manager as _fm
+    if type(_fm.fontManager) is not _fm._LazyFontManager:
+        return
+    from .text import Text
+    seen = set()
+    stack = [fig]
+    while stack:
+        artist = stack.pop()
+        if id(artist) in seen:
+            continue
+        seen.add(id(artist))
+        if isinstance(artist, Text):
+            _fm._ensure_font_manager_loaded()
+            return
+        get_children = getattr(artist, "get_children", None)
+        if get_children is not None:
+            try:
+                stack.extend(get_children())
+            except Exception:
+                # A child list that cannot be read here will fail (or
+                # not) in the draw itself; do not mask that.
+                pass
+
+
 def _patch_figure(FigureBase, Figure, SubFigure):
     orig_init = Figure.__init__
 
@@ -170,6 +205,7 @@ def _patch_figure(FigureBase, Figure, SubFigure):
             return
         from ._foreign import is_foreign, metrics
         foreign = is_foreign(renderer)
+        _ensure_fonts_for_draw(self)
         with self._render_lock, metrics(renderer):
             # A draw to another renderer also clears stale. Retained Agg
             # frames must not survive that draw, even if it fails.

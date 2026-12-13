@@ -2384,6 +2384,21 @@ class _LazyFontManager:
 fontManager = _LazyFontManager()
 
 
+def _ensure_font_manager_loaded():
+    """Load the real ``fontManager`` (and sync its font list to Rust).
+
+    The Rust core resolves font families against the list synced by
+    ``FontManager._sync_rust`` when the singleton materializes.  Code
+    paths that hand text straight to Rust without touching a
+    ``fontManager`` attribute first -- a figure-level ``Text`` drawn by
+    the native figure, say, in a process that never created an Axes --
+    must call this first, or the text silently draws with an empty
+    font list.  A no-op (one type check) once loaded.
+    """
+    if type(fontManager) is _LazyFontManager:
+        fontManager._load()
+
+
 @functools.wraps(FontManager.findfont)
 def findfont(*args, **kwargs):
     return fontManager.findfont(*args, **kwargs)
