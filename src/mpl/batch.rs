@@ -962,12 +962,14 @@ fn try_draw_batch_spans(
     // in order, chunks merged in order, so spans stay in draw order).
     // Each thread keeps its own stamp caches.
     struct SlotCache {
-        map: HashMap<Box<[i32]>, u32, FastBuildHasher>,
+        /// keyed by (face, geometry): a grouped plot's boxes share the
+        /// slot but not the fill (`SlotKind::Patches::facecolors`)
+        map: HashMap<(Option<[u64; 4]>, Box<[i32]>), u32, FastBuildHasher>,
         /// packed keys for the common shapes: a segment (dx, dy) and a
         /// rectangle (w, h), which most boxplot artists are
-        packed: HashMap<i64, u32, FastBuildHasher>,
+        packed: HashMap<(Option<[u64; 4]>, i64), u32, FastBuildHasher>,
         /// direct-mapped packed-key cache in front of `packed`
-        direct: Vec<Option<(i64, u32)>>,
+        direct: Vec<Option<((Option<[u64; 4]>, i64), u32)>>,
         /// (bounding box, spans) per distinct geometry
         templates: Vec<StampTemplate>,
     }
@@ -1018,6 +1020,17 @@ fn try_draw_batch_spans(
                                     SlotKind::Patches { codes, .. } => Some(&codes[..]),
                                     _ => None,
                                 };
+                                // Per-box fill of a grouped plot, as in
+                                // `ArtistOps::get`: it replaces the slot
+                                // prototype's face for this row.
+                                let face = match &slot.kind {
+                                    SlotKind::Patches { facecolors, .. } => match facecolors.get(i) {
+                                        Some(&f) => (f.a != 0.0).then_some(f),
+                                        None => p.face,
+                                    },
+                                    _ => p.face,
+                                };
+                                let face_key = face.map(|f| [f.r.to_bits(), f.g.to_bits(), f.b.to_bits(), f.a.to_bits()]);
                                 let mut snapped = [[0.0f64; 2]; 32];
                                 let mut key = [0i32; 64];
                                 let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
@@ -1072,7 +1085,7 @@ fn try_draw_batch_spans(
                                             should_simplify: false,
                                             simplify_threshold: 0.0,
                                             trans: &p.trans,
-                                            face: p.face,
+                                            face,
                                         }),
                                         markers: None,
                                     };
@@ -1112,22 +1125,26 @@ fn try_draw_batch_spans(
                                     });
                                     let cached = match (packed, direct_slot) {
                                         (Some(pk), Some(slot)) => match cache.direct[slot] {
-                                            Some((k, idx)) if k == pk => Some(idx),
-                                            _ => cache.packed.get(&pk).copied(),
+                                            Some((k, idx)) if k == (face_key, pk) => Some(idx),
+                                            _ => cache.packed.get(&(face_key, pk)).copied(),
                                         },
-                                        _ => cache.map.get(key).copied(),
+                                        _ => cache.map.get(&(face_key, key.into())).copied(),
                                     };
                                     let template = match cached {
                                         Some(idx) => idx,
                                         None => {
+                                            // The stamp style of this row: the
+                                            // slot style with this row's fill.
+                                            let mut style = pe.style.clone();
+                                            style.face = face_key;
                                             // Shared across draws/threads first.
-                                            let hash = pe.style.hash_with(key);
+                                            let hash = style.hash_with(key);
                                             let shared = {
                                                 let guard = STAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
                                                 guard.0.get(&hash).and_then(|bucket| {
                                                     bucket
                                                         .iter()
-                                                        .find(|(style, geometry, _)| *style == pe.style && &**geometry == key)
+                                                        .find(|(s, geometry, _)| *s == style && &**geometry == key)
                                                         .map(|(_, _, t)| t.clone())
                                                 })
                                             };
@@ -1139,14 +1156,14 @@ fn try_draw_batch_spans(
                                                             [key[2 * k] as f64 + pe.snap_value, key[2 * k + 1] as f64 + pe.snap_value]
                                                         })
                                                         .collect();
-                                                    let spans = agg.record_snapped_spans(&p.gc, p.face, &verts, codes);
+                                                    let spans = agg.record_snapped_spans(&p.gc, face, &verts, codes);
                                                     let t: StampTemplate = Arc::new((spans_bbox(&spans), spans));
                                                     let mut guard = STAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
                                                     if guard.1 > 16384 {
                                                         guard.0.clear();
                                                         guard.1 = 0;
                                                     }
-                                                    guard.0.entry(hash).or_default().push((pe.style.clone(), key.into(), t.clone()));
+                                                    guard.0.entry(hash).or_default().push((style, key.into(), t.clone()));
                                                     guard.1 += 1;
                                                     t
                                                 }
@@ -1155,17 +1172,17 @@ fn try_draw_batch_spans(
                                             cache.templates.push(t);
                                             match packed {
                                                 Some(pk) => {
-                                                    cache.packed.insert(pk, idx);
+                                                    cache.packed.insert((face_key, pk), idx);
                                                 }
                                                 None => {
-                                                    cache.map.insert(key.into(), idx);
+                                                    cache.map.insert((face_key, key.into()), idx);
                                                 }
                                             }
                                             idx
                                         }
                                     };
                                     if let (Some(pk), Some(slot)) = (packed, direct_slot) {
-                                        cache.direct[slot] = Some((pk, template));
+                                        cache.direct[slot] = Some(((face_key, pk), template));
                                     }
                                     let (ox, oy) = (ox as i32, oy as i32);
                                     let (bbox, spans) = &*cache.templates[template as usize];
