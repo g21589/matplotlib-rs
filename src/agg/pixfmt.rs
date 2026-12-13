@@ -111,7 +111,7 @@ fn magic(d: u32) -> u64 {
 }
 
 #[inline(always)]
-fn quotient(n: u32, m: u64) -> u8 {
+pub(crate) fn quotient(n: u32, m: u64) -> u8 {
     ((n as u64 * m) >> 42) as u8
 }
 
@@ -189,7 +189,7 @@ fn blend_row_plain_lut(row: &mut [u8], c: &Rgba8, alpha: u8, luts: &mut BlendLut
 /// terms of the numerators, the factor of the old channel value and the
 /// multiplier.
 #[inline(always)]
-fn opaque_blend_constants(c: &Rgba8, alpha: u8) -> (u32, u32, u32, u32, u64) {
+pub(crate) fn opaque_blend_constants(c: &Rgba8, alpha: u8) -> (u32, u32, u32, u32, u64) {
     let al = alpha as u32;
     let a = ((al + 255) << 8) - al * 255;
     let ca = al << 8;
@@ -337,6 +337,26 @@ impl PixfmtRgba32 {
     }
 }
 
+
+/// Fill a row of RGBA pixels with one colour (a pattern fill, as fast as
+/// the memory system allows; the per-pixel `set_pix` loop was not
+/// vectorized and dominated the cost of large figure/axes patches).
+#[inline]
+fn fill_pattern(row: &mut [u8], c: &Rgba8) {
+    let pat = [c.r, c.g, c.b, c.a];
+    let (pre, mid, post) = unsafe { row.align_to_mut::<u32>() };
+    // The row starts at a pixel boundary of a 4-byte-aligned buffer in
+    // practice; handle any unaligned head/tail bytewise regardless.
+    for (i, b) in pre.iter_mut().enumerate() {
+        *b = pat[i % 4];
+    }
+    mid.fill(u32::from_le_bytes(pat));
+    let off = pre.len() + mid.len() * 4;
+    for (i, b) in post.iter_mut().enumerate() {
+        *b = pat[(off + i) % 4];
+    }
+}
+
 /// The plain RGBA32 blender of a type with `width`, `height`, `buf`, `luts`
 /// and `offset(x, y)`.
 macro_rules! impl_rgba32_pixfmt {
@@ -353,9 +373,7 @@ macro_rules! impl_rgba32_pixfmt {
 
     fn copy_hline(&mut self, x: i32, y: i32, len: u32, c: &Rgba8) {
         let o = self.offset(x, y);
-        for p in self.buf[o..o + len as usize * 4].chunks_exact_mut(4) {
-            set_pix(p, c);
-        }
+        fill_pattern(&mut self.buf[o..o + len as usize * 4], c);
     }
 
     fn blend_hline(&mut self, x: i32, y: i32, len: u32, c: &Rgba8, cover: u8) {
@@ -365,9 +383,7 @@ macro_rules! impl_rgba32_pixfmt {
         let o = self.offset(x, y);
         let row = &mut self.buf[o..o + len as usize * 4];
         if c.is_opaque() && cover == 255 {
-            for p in row.chunks_exact_mut(4) {
-                set_pix(p, c);
-            }
+            fill_pattern(row, c);
         } else {
             let alpha = if cover == 255 { c.a } else { mult_cover(c.a, cover) };
             if len as usize >= LUT_MIN_PIXELS {
