@@ -48,7 +48,6 @@ See the tutorial :ref:`constrainedlayout_guide`
 for more discussion of the algorithm with examples.
 """
 
-import logging
 
 import numpy as np
 
@@ -57,7 +56,7 @@ import matplotlib_rs.transforms as mtransforms
 import matplotlib_rs._layoutgrid as mlayoutgrid
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 ######################################################

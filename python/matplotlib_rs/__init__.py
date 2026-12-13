@@ -309,6 +309,7 @@ _LAZY_STDLIB = {
     "shutil": ("shutil", None),
     "subprocess": ("subprocess", None),
     "tempfile": ("tempfile", None),
+    "logging": ("logging", None),
 }
 
 

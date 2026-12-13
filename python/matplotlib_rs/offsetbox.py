@@ -24,7 +24,7 @@ Container classes for `.Artist`\s.
 """
 
 import functools
-import threading
+import _thread
 
 import numpy as np
 
@@ -395,7 +395,8 @@ class OffsetBox(martist.Artist):
 # legend entry was laid out a dozen times in one draw.  `Legend.draw` changes
 # nothing its boxes' extents depend on (only their offsets), so while it
 # runs an extent is computed once.
-_rs_kept = threading.local()
+# _thread._local is the type threading.local() returns.
+_rs_kept = _thread._local()
 
 
 def _rs_bbox_and_child_offsets(box, renderer):

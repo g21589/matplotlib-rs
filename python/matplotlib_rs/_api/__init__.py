@@ -11,7 +11,6 @@ This documentation is only relevant for Matplotlib developers, not for users.
 
 """
 
-import difflib
 import functools
 import importlib
 import itertools
@@ -25,7 +24,8 @@ from .deprecation import (  # noqa: F401
     rename_parameter, delete_parameter, make_keyword_only,
     deprecate_method_override, deprecate_privatize_attribute,
     suppress_matplotlib_deprecation_warning,
-    MatplotlibDeprecationWarning, _fast_signature)
+    MatplotlibDeprecationWarning, _fast_signature, _fast_parameter,
+    _fast_signature_from_params)
 
 
 # A sentinel value for optional arguments, when None cannot be used as
@@ -35,6 +35,109 @@ class _Unset:
     def __repr__(self):
         return "<UNSET>"
 UNSET = _Unset()
+
+
+class _LazyLogger:
+    """A ``logging.getLogger(name)`` stand-in that defers importing
+    ``logging`` (and with it ``threading``/``string``) until a message
+    is actually emitted at WARNING or above, or logging is otherwise
+    configured.
+
+    Importing logging costs several ms and most processes never log:
+    with no logging configuration the effective level is WARNING, so
+    debug/info calls are suppressed by the real logger too and can be
+    dropped without importing anything.  If the application has
+    imported logging itself (so it may have configured levels or
+    handlers for our loggers), the first call resolves the real
+    logger and forwards to it, as do warning-and-above calls (which
+    the default last-resort handler would print) and any other
+    attribute access.  The one visible difference is identity/type
+    before resolution: ``isinstance(_log, logging.Logger)`` is False
+    and ``_log is logging.getLogger(name)`` is False until a call
+    resolves it (after which the same real logger receives every
+    message, so levels/handlers set through either route apply).
+    """
+
+    __slots__ = ("_name", "_logger")
+
+    def __init__(self, name):
+        self._name = name
+        self._logger = None
+
+    def _real(self):
+        logger = self._logger
+        if logger is None:
+            import logging
+            logger = self._logger = logging.getLogger(self._name)
+        return logger
+
+    def _suppressed(self):
+        # No real logger yet and logging was never imported by anyone:
+        # nobody can have configured levels/handlers, so the effective
+        # level is the default WARNING and debug/info are dropped.
+        return self._logger is None and "logging" not in sys.modules
+
+    def debug(self, *args, **kwargs):
+        if not self._suppressed():
+            self._real().debug(*args, **kwargs)
+
+    def info(self, *args, **kwargs):
+        if not self._suppressed():
+            self._real().info(*args, **kwargs)
+
+    def warning(self, *args, **kwargs):
+        self._real().warning(*args, **kwargs)
+
+    def error(self, *args, **kwargs):
+        self._real().error(*args, **kwargs)
+
+    def critical(self, *args, **kwargs):
+        self._real().critical(*args, **kwargs)
+
+    def exception(self, *args, **kwargs):
+        self._real().exception(*args, **kwargs)
+
+    def log(self, level, *args, **kwargs):
+        if isinstance(level, int) and level < 30 and self._suppressed():  # < WARNING
+            return
+        self._real().log(level, *args, **kwargs)
+
+    def isEnabledFor(self, level):
+        if self._suppressed():
+            return level >= 30  # WARNING, the default effective level
+        return self._real().isEnabledFor(level)
+
+    def getEffectiveLevel(self):
+        if self._suppressed():
+            return 30  # WARNING
+        return self._real().getEffectiveLevel()
+
+    def __getattr__(self, name):
+        if name == "name":
+            return self._name
+        if self._suppressed():
+            # Fresh-logger defaults that do not need the real logger;
+            # anything else (parent, handlers, setLevel, ...) resolves it.
+            if name == "level":
+                return 0  # NOTSET
+            if name == "disabled":
+                return False
+            if name == "propagate":
+                return True
+        return getattr(self._real(), name)
+
+    def __repr__(self):
+        if self._logger is not None:
+            return repr(self._logger)
+        return f"<Logger {self._name} (WARNING)>"
+
+    def __reduce__(self):
+        return (_get_logger, (self._name,))
+
+
+def _get_logger(name):
+    """``logging.getLogger(name)``, deferred (see `_LazyLogger`)."""
+    return _LazyLogger(name)
 
 
 class UnsupportedError(RuntimeError):
@@ -174,6 +277,7 @@ def list_suggestion_error_msg(name, potential, values):
         Sequence of values to check on.
     """
     if len(values) > 5 and all(isinstance(v, str) for v in [potential, *values]):
+        import difflib
         best = difflib.get_close_matches(potential, values, cutoff=0.5)
         match len(best):
             case 0:

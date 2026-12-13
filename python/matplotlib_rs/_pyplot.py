@@ -51,9 +51,7 @@ from enum import Enum
 import functools
 import importlib
 import inspect
-import logging
 import sys
-import threading
 import time
 from typing import IO, TYPE_CHECKING, cast, overload
 
@@ -179,7 +177,7 @@ from .ticker import (  # noqa: F401
     LogFormatterMathtext, Locator, IndexLocator, FixedLocator, NullLocator,
     LinearLocator, LogLocator, AutoLocator, MultipleLocator, MaxNLocator)
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 # Widgets are re-exported lazily so importing pyplot does not import the
@@ -197,11 +195,19 @@ def __getattr__(name):
         from matplotlib_rs import style
         globals()["style"] = style
         return style
+    if name in ("logging", "threading"):
+        # Former top-level imports, kept as attributes without
+        # importing them eagerly.
+        import importlib
+        value = importlib.import_module(name)
+        globals()[name] = value
+        return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__():
-    return sorted(set(globals()) | set(_LAZY_WIDGETS) | {"style"})
+    return sorted(set(globals()) | set(_LAZY_WIDGETS)
+                  | {"style", "logging", "threading"})
 
 
 # Explicit rename instead of import-as for typing's sake.
@@ -321,18 +327,24 @@ def _add_pyplot_note(func, wrapped_func):
     #   by "References" and "Examples".
     # - or we append a new "Notes" section at the end.
     doc = _docstring.cached_cleandoc(func.__doc__)
-    if "\nNotes\n-----" in doc:
-        before, after = doc.split("\nNotes\n-----", 1)
-    elif (index := doc.find("\nReferences\n----------")) != -1:
-        before, after = doc[:index], doc[index:]
-    elif (index := doc.find("\nExamples\n--------")) != -1:
-        before, after = doc[:index], doc[index:]
-    else:
-        # No "Notes", "References", or "Examples" --> append to the end.
-        before = doc + "\n"
-        after = ""
-
-    func.__doc__ = f"{before}\nNotes\n-----\n\n.. note::\n\n    {message}\n{after}"
+    # Insert the note with one concatenation instead of splitting the
+    # (often long) docstring into copies.
+    index = doc.find("\nNotes\n-----")
+    if index != -1:
+        insert = index + len("\nNotes\n-----")
+        func.__doc__ = (doc[:insert]
+                        + f"\n\n.. note::\n\n    {message}\n"
+                        + doc[insert:])
+        return
+    for marker in ("\nReferences\n----------", "\nExamples\n--------"):
+        index = doc.find(marker)
+        if index != -1:
+            func.__doc__ = (doc[:index]
+                            + f"\nNotes\n-----\n\n.. note::\n\n    {message}\n"
+                            + doc[index:])
+            return
+    # No "Notes", "References", or "Examples" --> append to the end.
+    func.__doc__ = doc + f"\n\nNotes\n-----\n\n.. note::\n\n    {message}\n"
 
 
 ## Global ##
@@ -599,6 +611,7 @@ def _warn_if_gui_out_of_main_thread() -> None:
     warn = False
     canvas_class = cast(type[FigureCanvasBase], _get_backend_mod().FigureCanvas)
     if canvas_class.required_interactive_framework:
+        import threading
         if hasattr(threading, 'get_native_id'):
             # This compares native thread ids because even if Python-level
             # Thread objects match, the underlying OS thread (which is what

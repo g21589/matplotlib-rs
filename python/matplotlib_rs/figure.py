@@ -31,9 +31,8 @@ from contextlib import ExitStack
 import inspect
 import itertools
 import functools
-import logging
 from numbers import Integral
-import threading
+import _thread
 
 import numpy as np
 
@@ -65,7 +64,7 @@ from matplotlib_rs.transforms import (Affine2D, Bbox, BboxTransformTo,
 # Imported lazily on first use (Figure.colorbar).
 cbar = _api.lazy_module("matplotlib_rs.colorbar")
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 def _stale_figure_callback(self, val):
@@ -2470,7 +2469,9 @@ class Figure(FigureBase):
     # parsed text, but only one figure can draw at a time and so the font cache
     # and mathtext cache are used by only one renderer at a time.
 
-    _render_lock = threading.RLock()
+    # _thread.RLock is the type threading.RLock() returns; using it
+    # directly avoids importing threading at import time.
+    _render_lock = _thread.RLock()
 
     def __str__(self):
         return "Figure(%gx%g)" % tuple(self.bbox.size)

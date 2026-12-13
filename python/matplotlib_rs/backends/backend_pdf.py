@@ -12,7 +12,6 @@ from enum import Enum
 from functools import total_ordering
 from io import BytesIO
 import itertools
-import logging
 import math
 import os
 import string
@@ -41,7 +40,7 @@ from matplotlib_rs.dates import UTC
 from matplotlib_rs import _path
 from . import _backend_pdf_ps
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 # Overview
 #

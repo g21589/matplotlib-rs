@@ -3,7 +3,6 @@ from collections.abc import Iterable, Sequence
 from contextlib import ExitStack
 import functools
 import inspect
-import logging
 from numbers import Real
 from operator import attrgetter
 import re
@@ -43,7 +42,7 @@ from matplotlib_rs.axes import _base_rs
 # Imported lazily on first use; basic plotting does not need tables.
 mtable = _api.lazy_module("matplotlib_rs.table")
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 def _straight_path_points(path):
@@ -127,8 +126,9 @@ class _axis_method_wrapper:
         # Manually copy the signature instead of using functools.wraps because
         # displaying the Axis method source when asking for the Axes method
         # source would be confusing.
-        wrapper.__signature__ = inspect.signature(
-            getattr(maxis.Axis, self.method_name))
+        method = getattr(maxis.Axis, self.method_name)
+        wrapper.__signature__ = (_api._fast_signature(method)
+                                 or inspect.signature(method))
 
         if self._missing_subs:
             raise ValueError(

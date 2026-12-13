@@ -36,7 +36,7 @@ import matplotlib_rs as mpl
 from matplotlib_rs import _api, cbook, font_manager
 from matplotlib_rs.ft2font import LoadFlags
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 # Many dvi related files are looked for by external processes, require
 # additional parsing, and are used many times per rendering, which is why they

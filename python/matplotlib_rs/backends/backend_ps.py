@@ -10,7 +10,6 @@ from enum import Enum
 import functools
 from io import StringIO
 import itertools
-import logging
 import math
 import os
 import pathlib
@@ -37,7 +36,7 @@ from matplotlib_rs.backends.backend_mixed import MixedModeRenderer
 from . import _backend_pdf_ps
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 debugPS = False
 
 

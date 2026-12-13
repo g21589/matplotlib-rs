@@ -1,11 +1,11 @@
 # Vendored from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB), adapted for matplotlib_rs.
 from collections import OrderedDict
-import logging
 import urllib.parse
 
 import numpy as np
 
 from matplotlib_rs import _text_helpers, dviread
+from matplotlib_rs import _api
 from matplotlib_rs.font_manager import (
     FontProperties, get_font, fontManager as _fontManager
 )
@@ -15,7 +15,7 @@ from matplotlib_rs.path import Path
 from matplotlib_rs.texmanager import TexManager
 from matplotlib_rs.transforms import Affine2D
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 class TextToPath:

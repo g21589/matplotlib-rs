@@ -34,9 +34,7 @@ import importlib
 import inspect
 import io
 import itertools
-import logging
 import os
-import signal
 import sys
 import time
 import weakref
@@ -104,7 +102,7 @@ from matplotlib_rs.transforms import Affine2D
 from matplotlib_rs._enums import JoinStyle, CapStyle
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 _default_filetypes = {
@@ -1734,6 +1732,7 @@ def _allow_interrupt(prepare_notifier, handle_sigint):
     handle_sigint : Callable[[object], object]
     """
 
+    import signal
     old_sigint_handler = signal.getsignal(signal.SIGINT)
     if old_sigint_handler in (None, signal.SIG_IGN, signal.SIG_DFL):
         yield
@@ -2974,6 +2973,10 @@ class FigureManagerBase:
 
 
 def __getattr__(name):
+    if name == "signal":
+        import signal
+        globals()["signal"] = signal
+        return signal
     if name == "cursors":
         value = tools.cursors
         globals()["cursors"] = value

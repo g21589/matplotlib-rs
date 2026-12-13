@@ -13,7 +13,6 @@ In Matplotlib they are drawn into a dedicated `~.axes.Axes`.
 """
 
 import functools
-import logging
 
 import numpy as np
 
@@ -27,7 +26,7 @@ import matplotlib_rs.spines as mspines
 import matplotlib_rs.transforms as mtransforms
 from matplotlib_rs import _docstring
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 _docstring.interpd.register(
     _make_axes_kw_doc="""

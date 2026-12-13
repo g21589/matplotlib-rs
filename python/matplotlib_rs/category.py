@@ -13,14 +13,13 @@ strings to integers and provides a tick locator, a tick formatter, and the
 
 from collections import OrderedDict
 import itertools
-import logging
 
 import numpy as np
 
 from matplotlib_rs import _api, cbook, ticker, units
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 class StrCategoryConverter(units.ConversionInterface):

@@ -28,24 +28,23 @@ Future versions may implement the Level 2 or 2.1 specifications.
 
 from __future__ import annotations
 
-from base64 import b64encode
+from binascii import b2a_base64 as _b2a_base64
 import dataclasses
 from functools import cache, lru_cache
 import functools
 from io import BytesIO
-import logging
 from numbers import Integral
 import os
 import re
 import sys
-import threading
+import _thread
 
 import matplotlib_rs as mpl
 from . import _api, cbook
 from . import _mplrs
 from .rcsetup import _validators
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 def __getattr__(name):
@@ -436,7 +435,7 @@ class FontEntry:
 
     def _repr_html_(self) -> str:
         png_stream = self._repr_png_()
-        png_b64 = b64encode(png_stream).decode()
+        png_b64 = _b2a_base64(png_stream, newline=False).decode()
         return f"<img src=\"data:image/png;base64, {png_b64}\" />"
 
     def _repr_png_(self) -> bytes:
@@ -1321,6 +1320,7 @@ class FontManager:
 
         # Delay the warning by 5s.
         try:
+            import threading
             timer = threading.Timer(5, lambda: _log.warning(
                 'Matplotlib is building the font cache; this may take a moment.'))
             timer.start()
@@ -1349,11 +1349,19 @@ class FontManager:
         self._sync_rust()
 
     def _sync_rust(self):
-        _mplrs.set_font_list([
-            (f.fname, f.index, f.name, f.style, f.variant,
-             f.weight if isinstance(f.weight, int) else weight_dict.get(f.weight, 400),
-             str(f.stretch), str(f.size))
-            for f in self.ttflist])
+        # The cache loader builds this payload in the same loop that
+        # creates the FontEntry objects; reuse it for the first sync
+        # instead of walking ttflist again.  It is dropped here, so
+        # later syncs (after addfont or other mutation) rebuild it.
+        payload = self.__dict__.pop("_rs_font_payload", None)
+        if payload is None or len(payload) != len(self.ttflist):
+            payload = [
+                (f.fname, f.index, f.name, f.style, f.variant,
+                 f.weight if isinstance(f.weight, int)
+                 else weight_dict.get(f.weight, 400),
+                 str(f.stretch), str(f.size))
+                for f in self.ttflist]
+        _mplrs.set_font_list(payload)
 
     def addfont(self, path):
         """
@@ -1787,7 +1795,7 @@ class FontManager:
                 and type(self).score_stretch is FontManager.score_stretch
                 and type(self).score_size is FontManager.score_size
                 and type(self)._expand_aliases is FontManager._expand_aliases
-                and not _log.isEnabledFor(logging.DEBUG)):
+                and not _log.isEnabledFor(10)):  # logging.DEBUG
             try:
                 fast = self._findfont_fast_terms(prop)
             except Exception:
@@ -2034,7 +2042,7 @@ str, bytes, os.PathLike, FontPath
         paths,
         _kerning_factor=mpl.rcParams['text.kerning_factor'],
         # also key on the thread ID to prevent segfaults with multi-threading
-        thread_id=threading.get_ident(),
+        thread_id=_thread.get_ident(),
         enable_last_resort=mpl.rcParams['font.enable_last_resort'],
     )
     # Ensure the transform is always consistent.
@@ -2042,7 +2050,7 @@ str, bytes, os.PathLike, FontPath
     return font
 
 
-def _font_entries_from_json(entries):
+def _font_entries_from_json(entries, payload=None):
     # Fast path for the font cache formats: entries are either dicts
     # (written by json_dump, cache version mplrs-2 and earlier) or
     # positional arrays (the compact mplrs-3 cache, see
@@ -2072,6 +2080,12 @@ def _font_entries_from_json(entries):
                 fname=fname, index=index, name=name, style=style,
                 variant=variant, weight=weight, stretch=stretch, size=size)
             append(entry)
+            if payload is not None:
+                payload.append((
+                    fname, index, name, style, variant,
+                    weight if isinstance(weight, int)
+                    else weight_dict.get(weight, 400),
+                    str(stretch), str(size)))
         return result
     isabs = os.path.isabs
     for o in entries:
@@ -2093,7 +2107,70 @@ def _font_entries_from_json(entries):
             fname=fname, index=index, name=name, style=style,
             variant=variant, weight=weight, stretch=stretch, size=size)
         append(entry)
+        if payload is not None:
+            payload.append((
+                fname, index, name, style, variant,
+                weight if isinstance(weight, int)
+                else weight_dict.get(weight, 400),
+                str(stretch), str(size)))
     return result
+
+
+class _JsonScannerContext:
+    """The attributes CPython's _json C scanner reads from its context
+    (the same values json.JSONDecoder sets for a plain loads())."""
+
+    object_hook = None
+    object_pairs_hook = None
+    parse_float = float
+    parse_int = int
+    parse_constant = {"Infinity": float("inf"),
+                      "-Infinity": float("-inf"),
+                      "NaN": float("nan")}.__getitem__
+    strict = True
+    memo = {}
+
+
+_json_scan_once = None
+
+
+def _json_loads(text):
+    """json.loads(text) without importing the json package.
+
+    Importing json (and its decoder/encoder/scanner modules) costs
+    milliseconds on every process start, but the font cache is the
+    only JSON parsed while building a figure.  CPython's _json C
+    scanner -- the same scanner json.loads uses -- imports in a
+    fraction of that time and parses at the same speed; it only
+    imports the json package itself if it has to raise
+    JSONDecodeError.  Anything unexpected falls back to json.loads.
+    """
+    global _json_scan_once
+    import sys
+    if "json" in sys.modules:
+        import json
+        return json.loads(text)
+    try:
+        if _json_scan_once is None:
+            import _json
+            scan = _json.make_scanner(_JsonScannerContext())
+            # Probe once: if the private scanner interface ever
+            # changes, fall back to the json package for good.
+            probe = '{"a": [1, 2.5, null]}'
+            if scan(probe, 0) != ({"a": [1, 2.5, None]}, len(probe)):
+                raise TypeError("unexpected _json scanner")
+            _json_scan_once = scan
+        data, end = _json_scan_once(text, 0)
+    except (ImportError, TypeError, AttributeError):
+        import json
+        return json.loads(text)
+    except StopIteration:
+        # Truncated input: the C scanner signals it with StopIteration
+        # where json.loads raises JSONDecodeError (a ValueError).
+        raise ValueError("truncated JSON in font cache") from None
+    if text[end:].strip():
+        raise ValueError("extra data after JSON in font cache")
+    return data
 
 
 def _write_font_cache(fm, filename):
@@ -2124,6 +2201,7 @@ def _write_font_cache(fm, filename):
     data = dict(fm.__dict__, __class__='FontManager',
                 ttflist=entries(fm.ttflist), afmlist=entries(fm.afmlist))
     data.pop('_font_dirs', None)
+    data.pop('_rs_font_payload', None)
     # The directories the cached fonts live in, so loading can tell
     # from their mtimes whether any font file may have been removed
     # since the cache was written (see _load_fontmanager).
@@ -2139,15 +2217,18 @@ def _json_load_fontmanager(filename):
     Falls back to raising on any unexpected structure; the caller then
     rebuilds the font manager from scratch, as with a corrupt cache.
     """
-    import json
     with open(filename) as fh:
-        data = json.load(fh)
+        data = _json_loads(fh.read())
     if data.pop("__class__", None) != "FontManager":
         raise ValueError("font cache does not contain a FontManager")
     fm = FontManager.__new__(FontManager)
     fm.__dict__.update(data)
-    fm.ttflist = _font_entries_from_json(data["ttflist"])
+    # Build the Rust font payload in the same pass over the entries;
+    # _sync_rust consumes it instead of walking ttflist a second time.
+    payload = []
+    fm.ttflist = _font_entries_from_json(data["ttflist"], payload)
     fm.afmlist = _font_entries_from_json(data["afmlist"])
+    fm._rs_font_payload = payload
     return fm
 
 
@@ -2273,7 +2354,7 @@ class _LazyFontManager:
     first attribute access loads it.
     """
 
-    _load_lock = threading.Lock()
+    _load_lock = _thread.allocate_lock()
 
     def _load(self):
         with _LazyFontManager._load_lock:

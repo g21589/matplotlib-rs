@@ -17,7 +17,6 @@ metrics for those fonts.
 """
 
 import functools
-import logging
 
 import matplotlib_rs as mpl
 from matplotlib_rs import _api, _mathtext
@@ -26,7 +25,7 @@ from matplotlib_rs.font_manager import FontProperties
 from ._mathtext import (  # noqa: F401, reexported API
     RasterParse, VectorParse, get_unicode_index)
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 get_unicode_index.__module__ = __name__

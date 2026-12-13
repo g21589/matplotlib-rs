@@ -1,12 +1,58 @@
 # Vendored from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB), adapted for matplotlib_rs.
 
+import re as _re
+
 from . import _api
 
 
 _cleandoc_cache = {}
 
 
+_CLEAN_RE = _re.compile(r"\n[^ \n]")
+# For the common docstring indents (method/class bodies): a line that
+# breaks the margin, a whitespace-only line shorter than the margin
+# (whose cleandoc slicing differs from a plain replace), and a line
+# at exactly the margin (so the margin is not larger than guessed).
+_MARGIN_RES = {
+    margin: (
+        _re.compile(r"\n(?![ ]{%d})(?=[ ]*[^ \n])" % margin),
+        _re.compile(r"\n {1,%d}(?:\n|$)" % (margin - 1)),
+        _re.compile(r"\n[ ]{%d}[^ \n]" % margin),
+    )
+    for margin in (8, 4)
+}
+
+
 def _cleandoc(doc):
+    """``inspect.cleandoc`` with fast paths for already-clean text and
+    the common 4/8-space docstring indents; anything else falls back
+    to the exact implementation below.  Hundreds of docstrings are
+    cleaned at import, many of them twice (interpd substitution, then
+    the pyplot wrapper note / data-doc augmentation on the cleaned
+    text), so recognizing clean text without a per-line loop matters.
+    """
+    if (not doc or "\t" in doc or "\r" in doc or "\f" in doc
+            or "\v" in doc or not doc.isascii()):
+        return _cleandoc_exact(doc)
+    if (doc[0] not in " \n" and not doc.endswith("\n")
+            and ("\n" not in doc or _CLEAN_RE.search(doc))):
+        # Some line after the first has no indent, so the margin is 0
+        # and there are no blank head/tail lines to trim: unchanged.
+        return doc
+    for margin, (breaks, short_blank, exact) in _MARGIN_RES.items():
+        if breaks.search(doc) or short_blank.search(doc) \
+                or not exact.search(doc):
+            continue
+        body = doc.replace("\n" + " " * margin, "\n")
+        i = body.find("\n")
+        if i == -1:
+            return body.lstrip()
+        body = body[:i].lstrip() + body[i:]
+        return body.lstrip("\n").rstrip("\n")
+    return _cleandoc_exact(doc)
+
+
+def _cleandoc_exact(doc):
     """``inspect.cleandoc``, with the same result, about twice as fast.
 
     Hundreds of docstrings are cleaned at import; the stdlib version
@@ -120,7 +166,8 @@ class Substitution:
 
     def __call__(self, func):
         if func.__doc__:
-            func.__doc__ = cached_cleandoc(func.__doc__) % self.params
+            doc = cached_cleandoc(func.__doc__)
+            func.__doc__ = doc % self.params if "%" in doc else doc
         return func
 
 
@@ -212,6 +259,11 @@ class _ArtistPropertiesSubstitution:
     def __call__(self, obj):
         if obj.__doc__:
             doc = cached_cleandoc(obj.__doc__)
+            if "%" not in doc:
+                obj.__doc__ = doc
+                if isinstance(obj, type) and obj.__init__ != object.__init__:
+                    self(obj.__init__)
+                return obj
             try:
                 obj.__doc__ = doc % self.params
             except KeyError as err:

@@ -3,7 +3,6 @@ import codecs
 import datetime
 import functools
 from io import BytesIO
-import logging
 import math
 import os
 import pathlib
@@ -15,6 +14,7 @@ import weakref
 
 import matplotlib_rs as mpl
 from matplotlib_rs import _png, cbook, font_manager as fm
+from matplotlib_rs import _api
 from matplotlib_rs.backend_bases import (
     _Backend, FigureCanvasBase, FigureManagerBase, RendererBase
 )
@@ -26,7 +26,7 @@ from matplotlib_rs.figure import Figure
 from matplotlib_rs.font_manager import FontProperties
 from matplotlib_rs._pylab_helpers import Gcf
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 _DOCUMENTCLASS = r"\documentclass{article}"

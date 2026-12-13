@@ -14,14 +14,13 @@ Core functions and attributes for the matplotlib style library:
 """
 
 import contextlib
-import logging
 import os
 import warnings
 
 import matplotlib_rs as mpl
 from matplotlib_rs import _api, _docstring, rc_params_from_file, rcParamsDefault
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 __all__ = ['use', 'context', 'available', 'library', 'reload_library']
 

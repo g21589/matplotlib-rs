@@ -28,7 +28,6 @@ from __future__ import annotations
 import binascii
 import functools
 import itertools
-import logging
 import re
 import string
 import struct
@@ -39,7 +38,7 @@ import numpy as np
 from matplotlib_rs.cbook import _format_approx
 from . import _api
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 class _Token:
@@ -876,7 +875,7 @@ class Type1Font:
         `Type1Font`
         """
         characters = frozenset(characters)
-        if _log.isEnabledFor(logging.DEBUG):
+        if _log.isEnabledFor(10):  # logging.DEBUG
             _log.debug(
                 "Subsetting font %s to characters %s = %s",
                 self.prop['FontName'],

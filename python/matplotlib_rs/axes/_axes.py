@@ -1,7 +1,6 @@
 # Vendored from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB), adapted for matplotlib_rs.
 import functools
 import itertools
-import logging
 import math
 import datetime
 from numbers import Integral, Number, Real
@@ -45,7 +44,7 @@ from matplotlib_rs.container import (
 from matplotlib_rs.text import Text
 from matplotlib_rs.transforms import _ScaledRotation
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 # Scalar types that unit conversion returns unchanged.
 _PLAIN_SCALARS = frozenset({

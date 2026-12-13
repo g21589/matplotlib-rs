@@ -290,7 +290,7 @@ def rename_parameter(since, old, new, func=None):
     if func is None:
         return decorator
 
-    signature = inspect.signature(func)
+    signature = _fast_signature(func) or inspect.signature(func)
     assert old not in signature.parameters, (
         f"Matplotlib internal error: {old!r} cannot be a parameter for "
         f"{func.__name__}()")
@@ -358,7 +358,7 @@ def delete_parameter(since, name, func=None, **kwargs):
     if func is None:
         return decorator
 
-    signature = inspect.signature(func)
+    signature = _fast_signature(func) or inspect.signature(func)
     # Name of `**kwargs` parameter of the decorated function, typically
     # "kwargs" if such a parameter exists, or None if the decorated function
     # doesn't accept `**kwargs`.
@@ -431,6 +431,78 @@ def delete_parameter(since, name, func=None, **kwargs):
     return wrapper
 
 
+
+# Fast Parameter/Signature construction for the hundreds of signatures
+# built at import.  inspect.Parameter.__init__ re-validates the name
+# (isidentifier/iskeyword) and kind, and Signature.__init__ re-validates
+# parameter ordering; our inputs come from code objects and setter
+# names, where those invariants already hold.  The objects are built
+# by setting the same slots/attributes inspect sets; this is verified
+# once at import against normally-constructed objects, and any
+# mismatch (e.g. a CPython internals change) disables the fast path.
+def _make_fast_parameter(name, kind, default, annotation):
+    param = object.__new__(inspect.Parameter)
+    param._name = name
+    param._kind = kind
+    param._default = default
+    param._annotation = annotation
+    return param
+
+
+def _make_fast_signature(params, return_annotation):
+    from collections import OrderedDict
+    from types import MappingProxyType
+    sig = object.__new__(inspect.Signature)
+    sig._parameters = MappingProxyType(
+        OrderedDict((param.name, param) for param in params))
+    sig._return_annotation = return_annotation
+    return sig
+
+
+try:
+    _probe_param = _make_fast_parameter(
+        "x", inspect.Parameter.KEYWORD_ONLY, 1, int)
+    _probe_sig = _make_fast_signature([_probe_param], int)
+    _FAST_SIGNATURE_OK = (
+        _probe_param == inspect.Parameter(
+            "x", inspect.Parameter.KEYWORD_ONLY, default=1, annotation=int)
+        and hash(_probe_param) == hash(inspect.Parameter(
+            "x", inspect.Parameter.KEYWORD_ONLY, default=1, annotation=int))
+        and str(_probe_param) == "x: int = 1"
+        and _probe_sig == inspect.Signature([_probe_param],
+                                            return_annotation=int)
+        and hash(_probe_sig) == hash(inspect.Signature(
+            [_probe_param], return_annotation=int))
+        and str(_probe_sig) == "(*, x: int = 1) -> int"
+        and _probe_sig.bind(x=2).arguments == {"x": 2})
+    del _probe_param, _probe_sig
+except Exception:
+    _FAST_SIGNATURE_OK = False
+
+_PARAMETER_KIND_TYPE = type(inspect.Parameter.POSITIONAL_ONLY)
+
+
+def _fast_parameter(name, kind, default, annotation):
+    """``inspect.Parameter(name, kind, default=..., annotation=...)``
+    for a name/kind already known valid (code-object varnames, setter
+    names); falls back to inspect for anything unusual."""
+    if (_FAST_SIGNATURE_OK and type(kind) is _PARAMETER_KIND_TYPE
+            and type(name) is str and name.isidentifier()):
+        return _make_fast_parameter(name, kind, default, annotation)
+    return inspect.Parameter(name, kind, default=default,
+                             annotation=annotation)
+
+
+def _fast_signature_from_params(params, return_annotation=None):
+    """``inspect.Signature(params, return_annotation=...)`` for params
+    already known to be in valid order with unique names."""
+    if return_annotation is None:
+        return_annotation = inspect.Parameter.empty
+    if _FAST_SIGNATURE_OK:
+        return _make_fast_signature(params, return_annotation)
+    return inspect.Signature(params, return_annotation=return_annotation)
+
+
 _PARAMETER_CACHE = {}
 
 
@@ -445,8 +517,8 @@ def _cached_parameter(name, kind, default, annotation):
     if param is None:
         if len(_PARAMETER_CACHE) > 4096:
             _PARAMETER_CACHE.clear()
-        param = _PARAMETER_CACHE[key] = inspect.Parameter(
-            name, kind, default=default, annotation=annotation)
+        param = _PARAMETER_CACHE[key] = _fast_parameter(
+            name, kind, default, annotation)
     return param
 
 
@@ -507,8 +579,8 @@ def _fast_signature(func):
         append(_cached_parameter(
             name, inspect.Parameter.VAR_KEYWORD, empty,
             annotations.get(name, empty)))
-    return inspect.Signature(
-        params, return_annotation=annotations.get("return", empty))
+    return _fast_signature_from_params(
+        params, annotations.get("return", empty))
 
 
 def make_keyword_only(since, name, func=None):
@@ -572,9 +644,10 @@ def make_keyword_only(since, name, func=None):
         return func(*args, **kwargs)
 
     # Don't modify *func*'s signature, as boilerplate.py needs it.
-    wrapper.__signature__ = signature.replace(parameters=[
+    wrapper.__signature__ = _fast_signature_from_params([
         param.replace(kind=KWO) if param.name in kwonly else param
-        for param in signature.parameters.values()])
+        for param in signature.parameters.values()],
+        signature.return_annotation)
     DECORATORS[wrapper] = decorator
     _propagate_pending_doc(func, wrapper)
     return wrapper

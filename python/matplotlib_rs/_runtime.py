@@ -8,7 +8,6 @@ import functools
 import importlib
 import inspect
 from inspect import Parameter
-import logging
 import os
 import re
 import sys
@@ -37,7 +36,7 @@ from .colors import _color_sequences as color_sequences
 from .rcsetup import cycler  # noqa: F401
 
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 def _parse_to_version_info(version_str):
@@ -96,6 +95,7 @@ def _ensure_handler():
 
     Return this handler every time this function is called.
     """
+    import logging
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter(logging.BASIC_FORMAT))
     _log.addHandler(handler)
@@ -611,11 +611,13 @@ class RcParams(MutableMapping, dict):
         # In theory, this should only ever be used after the global rcParams
         # has been set up, but better be safe e.g. in presence of breakpoints.
         if key == "backend" and self is globals().get("rcParams"):
-            val = self._get(key)
+            val = dict.__getitem__(self, key)
             if val is rcsetup._auto_backend_sentinel:
                 from . import pyplot as plt
                 plt.switch_backend(rcsetup._auto_backend_sentinel)
-        return self._get(key)
+                return dict.__getitem__(self, key)
+            return val
+        return dict.__getitem__(self, key)
 
     def _get_backend_or_none(self):
         """Get the requested backend, if any, without triggering resolution."""
@@ -1207,7 +1209,7 @@ def _add_data_doc(docstring, replace_names):
     # using string replacement instead of formatting has the advantages
     # 1) simpler indent handling
     # 2) prevent problems with formatting characters '{', '%' in the docstring
-    if _log.level <= logging.DEBUG:
+    if _log.isEnabledFor(10):  # logging.DEBUG
         # test_data_parameter_replacement() tests against these log messages
         # make sure to keep message and test in sync
         if "data : indexable object, optional" not in docstring:

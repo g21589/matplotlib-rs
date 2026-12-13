@@ -18,16 +18,16 @@ its column(s) and row(s) specified when it is created.
 """
 
 import itertools
-import logging
 import numpy as np
 
 import matplotlib_rs as mpl
 import matplotlib_rs.patches as mpatches
 from matplotlib_rs.transforms import Bbox
 from matplotlib_rs import _kiwi
+from matplotlib_rs import _api
 
 kiwi = _kiwi.load()  # the Rust port of kiwi (or kiwisolver, see _kiwi.load)
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 class LayoutGrid:

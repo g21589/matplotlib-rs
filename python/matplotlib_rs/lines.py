@@ -6,7 +6,6 @@
 import copy
 
 from numbers import Integral, Number, Real
-import logging
 
 import numpy as np
 
@@ -30,7 +29,7 @@ from .markers import (  # noqa
     CARETLEFTBASE, CARETRIGHTBASE, CARETUPBASE, CARETDOWNBASE,
     TICKLEFT, TICKRIGHT, TICKUP, TICKDOWN)
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 
 _EMPTY = np.empty(0)

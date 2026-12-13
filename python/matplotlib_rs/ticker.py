@@ -132,11 +132,9 @@ and examples of using date locators and formatters.
 """
 
 import itertools
-import logging
 import math
 import os
 from numbers import Integral
-import string
 
 import numpy as np
 
@@ -144,7 +142,7 @@ import matplotlib_rs as mpl
 from . import _api, cbook
 from . import transforms as mtransforms
 
-_log = logging.getLogger(__name__)
+_log = _api._get_logger(__name__)
 
 __all__ = ('TickHelper', 'Formatter', 'FixedFormatter',
            'NullFormatter', 'FuncFormatter', 'FormatStrFormatter',
@@ -409,16 +407,31 @@ class FormatStrFormatter(Formatter):
         return self.fmt % x
 
 
-class _UnicodeMinusFormat(string.Formatter):
-    """
-    A specialized string formatter so that `.StrMethodFormatter` respects
-    :rc:`axes.unicode_minus`.  This implementation relies on the fact that the
-    format string is only ever called with kwargs *x* and *pos*, so it blindly
-    replaces dashes by unicode minuses without further checking.
-    """
+_unicode_minus_format = None
 
-    def format_field(self, value, format_spec):
-        return Formatter.fix_minus(super().format_field(value, format_spec))
+
+def _get_unicode_minus_format():
+    # Defined on first use so importing ticker does not import the
+    # ``string`` module for this one formatter.
+    global _unicode_minus_format
+    if _unicode_minus_format is None:
+        import string
+
+        class _UnicodeMinusFormat(string.Formatter):
+            """
+            A specialized string formatter so that `.StrMethodFormatter`
+            respects :rc:`axes.unicode_minus`.  This implementation relies
+            on the fact that the format string is only ever called with
+            kwargs *x* and *pos*, so it blindly replaces dashes by unicode
+            minuses without further checking.
+            """
+
+            def format_field(self, value, format_spec):
+                return Formatter.fix_minus(
+                    super().format_field(value, format_spec))
+
+        _unicode_minus_format = _UnicodeMinusFormat()
+    return _unicode_minus_format
 
 
 class StrMethodFormatter(Formatter):
@@ -452,7 +465,7 @@ class StrMethodFormatter(Formatter):
         *x* and *pos* are passed to `str.format` as keyword arguments
         with those exact names.
         """
-        return _UnicodeMinusFormat().format(self.fmt, x=x, pos=pos)
+        return _get_unicode_minus_format().format(self.fmt, x=x, pos=pos)
 
 
 class ScalarFormatter(Formatter):
