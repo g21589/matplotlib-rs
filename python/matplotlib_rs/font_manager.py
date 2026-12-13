@@ -1262,7 +1262,7 @@ class FontManager:
     # Increment this version number whenever the font cache data
     # format or behavior has changed and requires an existing font
     # cache files to be rebuilt.
-    __version__ = 'mplrs-2'
+    __version__ = 'mplrs-3'
 
     def __init__(self, size=None, weight='normal'):
         self._version = self.__version__
@@ -1289,6 +1289,11 @@ class FontManager:
             timer.start()
         except RuntimeError:
             timer = None
+        # addfont syncs the font list to Rust on every call; during this
+        # bulk scan that would rebuild and resend a growing list of
+        # thousands of fonts per file, so defer it to a single sync at
+        # the end.
+        self._defer_sync_rust = True
         try:
             for fontext in ["ttf"]:
                 for path in [*sorted(findSystemFonts(paths, fontext=fontext)),
@@ -1301,8 +1306,10 @@ class FontManager:
                         _log.info("Failed to extract font properties from %s: "
                                   "%s", path, exc)
         finally:
+            del self._defer_sync_rust
             if timer:
                 timer.cancel()
+        self._sync_rust()
 
     def _sync_rust(self):
         _mplrs.set_font_list([
@@ -1333,7 +1340,8 @@ class FontManager:
             return
         for e in _mplrs.font_entries(path):
             self.ttflist.append(FontEntry(*e))
-        self._sync_rust()
+        if not getattr(self, "_defer_sync_rust", False):
+            self._sync_rust()
         self._findfont_cached.cache_clear()
 
     @property
@@ -1652,6 +1660,52 @@ class FontManager:
 
         return fpaths
 
+    def _findfont_fast_terms(self, prop):
+        """Precompute the prop-side terms of the findfont scoring loop.
+
+        Returns ``(family_scores, style, variant, weight, weight_value,
+        stretch_value, size_value)`` where *family_scores* maps a
+        lowercased font family name to exactly the value
+        ``score_family(prop.get_family(), name)`` would return (1.0 for
+        names not in the dict).  Raises for prop values the scoring
+        functions would reject, so the caller can fall back to the
+        original loop and preserve its error behavior.
+        """
+        families = prop.get_family()
+        if not isinstance(families, (list, tuple)):
+            families = [families]
+        family_scores = {}
+        if families:
+            step = 1 / len(families)
+            for i, family1 in enumerate(families):
+                family1 = family1.lower()
+                if family1 in font_family_aliases:
+                    options = [option.lower()
+                               for option in self._expand_aliases(family1)]
+                    for idx, option in enumerate(options):
+                        # The first (earliest) match wins, as in
+                        # score_family; setdefault keeps it.
+                        family_scores.setdefault(
+                            option, (i + (idx / len(options))) * step)
+                else:
+                    family_scores.setdefault(family1, i * step)
+        weight1 = prop.get_weight()
+        # _normalize_weight raises KeyError for an unknown weight name,
+        # as score_weight would on the first font it scores.
+        weight1_val = _normalize_weight(weight1)
+        stretch1 = prop.get_stretch()
+        try:
+            stretch1_val = int(stretch1)
+        except ValueError:
+            stretch1_val = stretch_dict.get(stretch1, 500)
+        size1 = prop.get_size()
+        try:
+            size1_val = float(size1)
+        except ValueError:
+            size1_val = self.default_size * font_scalings[size1]
+        return (family_scores, prop.get_style(), prop.get_variant(),
+                weight1, weight1_val, stretch1_val, size1_val)
+
     @lru_cache(1024)
     def _findfont_cached(self, prop, fontext, directory, fallback_to_default,
                          rebuild_if_missing, rc_params):
@@ -1674,23 +1728,111 @@ class FontManager:
         if directory is not None:
             from pathlib import Path
             directory = Path(directory)
-        for font in fontlist:
-            if (directory is not None and
-                    directory not in Path(font.fname).parents):
-                continue
-            # Matching family should have top priority, so multiply it by 10.
-            score = (self.score_family(prop.get_family(), font.name) * 10
-                     + self.score_style(prop.get_style(), font.style)
-                     + self.score_variant(prop.get_variant(), font.variant)
-                     + self.score_weight(prop.get_weight(), font.weight)
-                     + self.score_stretch(prop.get_stretch(), font.stretch)
-                     + self.score_size(prop.get_size(), font.size))
-            _log.debug('findfont: score(%s) = %s', font, score)
-            if score < best_score:
-                best_score = score
-                best_font = font
-            if score == 0:
-                break
+        # Fast scan, exactly equivalent to the loop below: the family
+        # score depends only on the (lowercased) font name, so it is
+        # precomputed into a dict once instead of re-expanding generic
+        # family aliases (an rcParams lookup plus a list scan) for every
+        # font -- with thousands of system fonts that re-expansion
+        # dominated findfont.  The remaining scores are inlined with the
+        # prop-side values hoisted out of the loop, and a font whose
+        # family term alone cannot beat the current best is skipped
+        # (every other term is >= 0, so it could not replace the best
+        # font either).  Anything unusual -- a directory filter, debug
+        # logging (which logs every score), overridden scoring methods,
+        # a FontProperties subclass, or prop values the precomputation
+        # cannot handle -- falls back to the original loop.
+        fast = None
+        if (directory is None and type(prop) is FontProperties
+                and type(self).score_family is FontManager.score_family
+                and type(self).score_style is FontManager.score_style
+                and type(self).score_variant is FontManager.score_variant
+                and type(self).score_weight is FontManager.score_weight
+                and type(self).score_stretch is FontManager.score_stretch
+                and type(self).score_size is FontManager.score_size
+                and type(self)._expand_aliases is FontManager._expand_aliases
+                and not _log.isEnabledFor(logging.DEBUG)):
+            try:
+                fast = self._findfont_fast_terms(prop)
+            except Exception:
+                fast = None
+        if fast is not None:
+            (family_scores, style1, variant1, weight1, weight1_val,
+             stretch1_val, size1_val) = fast
+            style1_io = style1 in ('italic', 'oblique')
+            weight1_is_str = isinstance(weight1, str)
+            get_family_score = family_scores.get
+            # Font stretch/weight values repeat across the list; cache
+            # their numeric forms for this scan.  (Unhashable values
+            # raise TypeError here just as the dict lookups in
+            # score_stretch/_normalize_weight would.)
+            stretch_vals = {}
+            weight_vals = {}
+            for font in fontlist:
+                # Matching family should have top priority, so multiply
+                # it by 10.
+                score = get_family_score(font.name.lower(), 1.0) * 10
+                if score >= best_score:
+                    continue
+                style2 = font.style
+                if style1 == style2:
+                    pass
+                elif style1_io and style2 in ('italic', 'oblique'):
+                    score += 0.1
+                else:
+                    score += 1.0
+                if variant1 != font.variant:
+                    score += 1.0
+                if score >= best_score:
+                    continue
+                weight2 = font.weight
+                if not (weight1_is_str and weight1 == weight2):
+                    weight2_val = weight_vals.get(weight2)
+                    if weight2_val is None:
+                        weight2_val = _normalize_weight(weight2)
+                        weight_vals[weight2] = weight2_val
+                    score += (0.95 * (abs(weight1_val - weight2_val)
+                                       / 1000) + 0.05)
+                    if score >= best_score:
+                        continue
+                stretch2 = font.stretch
+                stretch2_val = stretch_vals.get(stretch2)
+                if stretch2_val is None:
+                    try:
+                        stretch2_val = int(stretch2)
+                    except ValueError:
+                        stretch2_val = stretch_dict.get(stretch2, 500)
+                    stretch_vals[stretch2] = stretch2_val
+                score += abs(stretch1_val - stretch2_val) / 1000.0
+                size2 = font.size
+                if size2 != 'scalable':
+                    try:
+                        score += abs(size1_val - float(size2)) / 72
+                    except ValueError:
+                        score += 1.0
+                if score < best_score:
+                    best_score = score
+                    best_font = font
+                if score == 0:
+                    break
+        else:
+            for font in fontlist:
+                if (directory is not None and
+                        directory not in Path(font.fname).parents):
+                    continue
+                # Matching family should have top priority, so multiply
+                # it by 10.
+                score = (self.score_family(prop.get_family(), font.name) * 10
+                         + self.score_style(prop.get_style(), font.style)
+                         + self.score_variant(prop.get_variant(), font.variant)
+                         + self.score_weight(prop.get_weight(), font.weight)
+                         + self.score_stretch(prop.get_stretch(), font.stretch)
+                         + self.score_size(prop.get_size(), font.size))
+                _log.debug('findfont: score(%s) = %s', font, score)
+                if score < best_score:
+                    best_score = score
+                    best_font = font
+                if score == 0:
+                    break
         if best_font is not None and (_normalize_weight(prop.get_weight()) !=
                                       _normalize_weight(best_font.weight)):
             _log.warning(
@@ -1863,19 +2005,71 @@ str, bytes, os.PathLike, FontPath
 
 
 def _font_entries_from_json(entries):
-    # Fast path for the cache format written by json_dump: build FontEntry
-    # objects positionally instead of through json's object_hook, which
-    # constructs a dict and calls FontEntry(**kwargs) for every font.
+    # Fast path for the font cache formats: entries are either dicts
+    # (written by json_dump, cache version mplrs-2 and earlier) or
+    # positional arrays (the compact mplrs-3 cache, see
+    # _write_font_cache).  FontEntry objects are built by filling
+    # __dict__ directly instead of through the frozen dataclass
+    # __init__ (eight object.__setattr__ calls per font); the result
+    # is indistinguishable -- equality, hash, repr and pickle all use
+    # the field values.  Relative fnames are bundled fonts, stored
+    # relative to the data path.
     data_path = mpl.get_data_path()
+    join = os.path.join
+    isabs = os.path.isabs
     result = []
+    append = result.append
     for o in entries:
-        fname = o["fname"]
-        if not os.path.isabs(fname):
-            fname = os.path.join(data_path, fname)
-        result.append(FontEntry(
-            fname, o["index"], o["name"], o["style"], o["variant"],
-            o["weight"], o["stretch"], o["size"]))
+        if type(o) is list:
+            fname, index, name, style, variant, weight, stretch, size = o
+        else:
+            fname = o["fname"]
+            index = o["index"]
+            name = o["name"]
+            style = o["style"]
+            variant = o["variant"]
+            weight = o["weight"]
+            stretch = o["stretch"]
+            size = o["size"]
+        if not isabs(fname):
+            fname = join(data_path, fname)
+        entry = object.__new__(FontEntry)
+        entry.__dict__.update(
+            fname=fname, index=index, name=name, style=style,
+            variant=variant, weight=weight, stretch=stretch, size=size)
+        append(entry)
     return result
+
+
+def _write_font_cache(fm, filename):
+    """Write *fm* to the compact font cache at *filename*.
+
+    Same information as json_dump, but the font lists are positional
+    arrays without indentation: with thousands of system fonts the
+    repeated dict keys of the json_dump format more than double the
+    file size and the parse time on every process start.  Bundled
+    font paths are stored relative to the data path, as json_dump
+    does.  Raises OSError on failure; callers ignore it, as with a
+    failed json_dump.
+    """
+    import json
+    data_path = mpl.get_data_path()
+    prefix = data_path + os.sep
+
+    def entries(fontlist):
+        result = []
+        for f in fontlist:
+            fname = f.fname
+            if fname.startswith(prefix):
+                fname = fname[len(prefix):]
+            result.append([fname, f.index, f.name, f.style, f.variant,
+                           f.weight, f.stretch, f.size])
+        return result
+
+    data = dict(fm.__dict__, __class__='FontManager',
+                ttflist=entries(fm.ttflist), afmlist=entries(fm.afmlist))
+    with cbook._lock_path(filename), open(filename, 'w') as fh:
+        json.dump(data, fh, separators=(',', ':'))
 
 
 def _json_load_fontmanager(filename):
@@ -1897,18 +2091,29 @@ def _json_load_fontmanager(filename):
 
 
 def _all_font_files_exist(ttflist):
-    # Equivalent to all(os.path.isfile(f.fname) for f in ttflist), but
-    # lists each font directory once instead of stat-ing every font file.
-    # DirEntry.is_file() follows symlinks, so broken symlinks still count
-    # as missing, matching os.path.isfile.
+    # Check that every cached font file still exists, listing each font
+    # directory once instead of stat-ing every font file (a system font
+    # directory can hold thousands of files).  This only checks that a
+    # directory entry with the font's name exists, not that it is a
+    # regular file: if a font path was replaced by something else,
+    # findfont's isfile check on the chosen font still triggers a cache
+    # rebuild, as it does for a deleted font.
     dirs = {}
+    sep = os.sep
     for font in ttflist:
-        directory, basename = os.path.split(font.fname)
+        fname = font.fname
+        if os.altsep is None:
+            # os.path.split without the function call overhead; this
+            # loop runs once per cached font on every process start.
+            directory, _, basename = fname.rpartition(sep)
+            if not directory and fname.startswith(sep):
+                directory = sep
+        else:
+            directory, basename = os.path.split(fname)
         files = dirs.get(directory)
         if files is None:
             try:
-                with os.scandir(directory) as it:
-                    files = {entry.name for entry in it if entry.is_file()}
+                files = set(os.listdir(directory))
             except OSError:
                 files = set()
             dirs[directory] = files
@@ -1931,9 +2136,30 @@ def _load_fontmanager(*, try_read_cache=True):
                 _log.debug("Using fontManager instance from %s", fm_path)
                 fm._sync_rust()
                 return fm
+        # Migrate a cache written by the previous format version
+        # (mplrs-2, the json_dump dict format) instead of rescanning
+        # every system font: parse it once, then write the compact
+        # cache for subsequent processes.  The old file is left in
+        # place, so downgrading still finds its cache.
+        old_path = os.path.join(mpl.get_cachedir(), "fontlist-mplrs-2.json")
+        try:
+            fm = _json_load_fontmanager(old_path)
+        except Exception:
+            pass
+        else:
+            if (getattr(fm, "_version", object()) == "mplrs-2"
+                    and _all_font_files_exist(fm.ttflist)):
+                _log.debug("Migrating fontManager cache from %s", old_path)
+                fm._version = FontManager.__version__
+                try:
+                    _write_font_cache(fm, fm_path)
+                except Exception:
+                    pass
+                fm._sync_rust()
+                return fm
     fm = FontManager()
     try:
-        json_dump(fm, fm_path)
+        _write_font_cache(fm, fm_path)
     except Exception:
         pass
     _log.info("generated new fontManager")
