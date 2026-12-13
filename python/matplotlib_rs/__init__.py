@@ -296,6 +296,19 @@ _SUBMODULES = {
     # starting the deferred runtime), as with a direct submodule import.
     "category", "colorbar", "contour", "dates", "inset", "mlab", "quiver",
     "stackplot", "streamplot", "table", "tri", "widgets",
+    # PR #11
+    "backend_tools", "image",
+}
+
+# PR #11: stdlib names that used to leak into the namespace via top-level
+# imports in the runtime; resolve them on attribute access instead.
+_LAZY_STDLIB = {
+    "Path": ("pathlib", "Path"),
+    "locale": ("locale", None),
+    "pprint": ("pprint", None),
+    "shutil": ("shutil", None),
+    "subprocess": ("subprocess", None),
+    "tempfile": ("tempfile", None),
 }
 
 
@@ -312,6 +325,11 @@ def __getattr__(name):
     if name in _SUBMODULES:
         from importlib import import_module
         return import_module("." + name, __name__)
+    if name in _LAZY_STDLIB:
+        from importlib import import_module
+        module, attr = _LAZY_STDLIB[name]
+        mod = import_module(module)
+        return getattr(mod, attr) if attr else mod
     # A 'from . import submodule' probe must not recursively start the
     # runtime while cbook, colors or rcsetup is being imported directly.
     if name in {"colormaps", "multivar_colormaps", "bivar_colormaps"}:
@@ -337,4 +355,4 @@ def __getattr__(name):
 
 
 def __dir__():
-    return sorted(set(globals()).union(__all__, _SUBMODULES))
+    return sorted(set(globals()).union(__all__, _SUBMODULES, _LAZY_STDLIB))

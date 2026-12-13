@@ -33,25 +33,33 @@ import dataclasses
 from functools import cache, lru_cache
 import functools
 from io import BytesIO
-import json
 import logging
 from numbers import Integral
 import os
-from pathlib import Path
-import plistlib
 import re
-import subprocess
 import sys
 import threading
 
 import matplotlib_rs as mpl
 from . import _api, cbook, ft2font
 from . import _mplrs
-from ._fontconfig_pattern import (
-    parse_fontconfig_pattern, generate_fontconfig_pattern)
 from .rcsetup import _validators
 
 _log = logging.getLogger(__name__)
+
+
+def __getattr__(name):
+    # Accidental namespace attributes from former top-level imports.
+    if name in ("json", "plistlib", "subprocess"):
+        import importlib
+        value = importlib.import_module(name)
+        globals()[name] = value
+        return value
+    if name == "Path":
+        from pathlib import Path
+        globals()["Path"] = Path
+        return Path
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # The rcParams `FontManager.findfont` adds to its cache key.
 _RS_FONT_RC_KEYS = tuple(f"font.{key}" for key in [
@@ -139,18 +147,19 @@ font_family_aliases = {
 }
 
 # OS Font paths
-try:
-    _HOME = Path.home()
-except Exception:  # Exceptions thrown by home() are not specified...
-    _HOME = Path(os.devnull)  # Just an arbitrary path with no children.
+_HOME = os.path.expanduser("~")
+if _HOME == "~":
+    _HOME = os.devnull  # Just an arbitrary path with no children.
 MSFolders = \
     r'Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders'
 MSFontDirectories = [
     r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts',
     r'SOFTWARE\Microsoft\Windows\CurrentVersion\Fonts']
 MSUserFontDirectories = [
-    str(_HOME / 'AppData/Local/Microsoft/Windows/Fonts'),
-    str(_HOME / 'AppData/Roaming/Microsoft/Windows/Fonts'),
+    os.path.join(_HOME, 'AppData', 'Local', 'Microsoft', 'Windows',
+                 'Fonts'),
+    os.path.join(_HOME, 'AppData', 'Roaming', 'Microsoft', 'Windows',
+                 'Fonts'),
 ]
 X11FontDirectories = [
     # an old standard installation point
@@ -163,9 +172,9 @@ X11FontDirectories = [
     # common application, not really useful
     "/usr/lib/openoffice/share/fonts/truetype/",
     # user fonts
-    str((Path(os.environ.get('XDG_DATA_HOME') or _HOME / ".local/share"))
-        / "fonts"),
-    str(_HOME / ".fonts"),
+    os.path.join(os.environ.get('XDG_DATA_HOME')
+                 or os.path.join(_HOME, ".local", "share"), "fonts"),
+    os.path.join(_HOME, ".fonts"),
 ]
 OSXFontDirectories = [
     "/Library/Fonts/",
@@ -174,7 +183,7 @@ OSXFontDirectories = [
     # fonts installed via MacPorts
     "/opt/local/share/fonts",
     # user fonts
-    str(_HOME / "Library/Fonts"),
+    os.path.join(_HOME, "Library", "Fonts"),
 ]
 
 
@@ -205,7 +214,7 @@ def list_fonts(directory, extensions):
             # os.walk ignores access errors, unlike Path.glob.
             for dirpath, _, filenames in os.walk(directory)
             for filename in filenames
-            if Path(filename).suffix.lower() in extensions]
+            if os.path.splitext(filename)[1].lower() in extensions]
 
 
 def win32FontDirectory():
@@ -247,6 +256,7 @@ def _get_win32_installed_fonts():
                             try:
                                 # If value contains already an absolute path,
                                 # then it is not changed further.
+                                from pathlib import Path
                                 path = Path(base_dir, value).resolve()
                             except RuntimeError:
                                 # Don't fail with invalid entries.
@@ -260,6 +270,8 @@ def _get_win32_installed_fonts():
 @cache
 def _get_fontconfig_fonts():
     """Cache and list the font paths known to ``fc-list``."""
+    import subprocess
+    from pathlib import Path
     try:
         if b'--format' not in subprocess.check_output(['fc-list', '--help']):
             _log.warning(  # fontconfig 2.7 implemented --format.
@@ -274,6 +286,9 @@ def _get_fontconfig_fonts():
 @cache
 def _get_macos_fonts():
     """Cache and list the font paths known to ``system_profiler SPFontsDataType``."""
+    import plistlib
+    import subprocess
+    from pathlib import Path
     try:
         d, = plistlib.loads(
             subprocess.check_output(["system_profiler", "-xml", "SPFontsDataType"]))
@@ -421,7 +436,11 @@ class FontEntry:
     def _repr_png_(self) -> bytes:
         from .figure import Figure  # Circular import.
         fig = Figure()
-        font_path = Path(self.fname) if self.fname != '' else None
+        if self.fname != '':
+            from pathlib import Path
+            font_path = Path(self.fname)
+        else:
+            font_path = None
         fig.text(0, 0, self.name, font=font_path)
         with BytesIO() as buf:
             fig.savefig(buf, bbox_inches='tight', transparent=True)
@@ -939,6 +958,7 @@ class FontProperties:
         This support does not depend on fontconfig; we are merely borrowing its
         pattern syntax for use here.
         """
+        from ._fontconfig_pattern import generate_fontconfig_pattern
         return generate_fontconfig_pattern(self)
 
     def set_family(self, family):
@@ -1071,6 +1091,7 @@ class FontProperties:
         This support does not depend on fontconfig; we are merely borrowing its
         pattern syntax for use here.
         """
+        from ._fontconfig_pattern import parse_fontconfig_pattern
         for key, val in parse_fontconfig_pattern(pattern).items():
             if type(val) is list:
                 getattr(self, "set_" + key)(val[0])
@@ -1129,21 +1150,29 @@ class FontProperties:
     get_size_in_points = get_size
 
 
-class _JSONEncoder(json.JSONEncoder):
-    def default(self, o):
-        if isinstance(o, FontManager):
-            return dict(o.__dict__, __class__='FontManager')
-        elif isinstance(o, FontEntry):
-            d = dict(o.__dict__, __class__='FontEntry')
-            try:
-                # Cache paths of fonts shipped with Matplotlib relative to the
-                # Matplotlib data path, which helps in the presence of venvs.
-                d["fname"] = str(Path(d["fname"]).relative_to(mpl.get_data_path()))
-            except ValueError:
-                pass
-            return d
-        else:
-            return super().default(o)
+def _json_encoder_class():
+    import json
+
+    class _JSONEncoder(json.JSONEncoder):
+        def default(self, o):
+            if isinstance(o, FontManager):
+                return dict(o.__dict__, __class__='FontManager')
+            elif isinstance(o, FontEntry):
+                d = dict(o.__dict__, __class__='FontEntry')
+                try:
+                    # Cache paths of fonts shipped with Matplotlib relative
+                    # to the Matplotlib data path, which helps in the
+                    # presence of venvs.
+                    from pathlib import Path
+                    d["fname"] = str(
+                        Path(d["fname"]).relative_to(mpl.get_data_path()))
+                except ValueError:
+                    pass
+                return d
+            else:
+                return super().default(o)
+
+    return _JSONEncoder
 
 
 def _json_decode(o):
@@ -1180,9 +1209,10 @@ def json_dump(data, filename):
     This function temporarily locks the output file to prevent multiple
     processes from overwriting one another's output.
     """
+    import json
     try:
         with cbook._lock_path(filename), open(filename, 'w') as fh:
-            json.dump(data, fh, cls=_JSONEncoder, indent=2)
+            json.dump(data, fh, cls=_json_encoder_class(), indent=2)
     except OSError as e:
         _log.warning('Could not save font_manager cache %s', e)
 
@@ -1195,6 +1225,7 @@ def json_load(filename):
     --------
     json_dump
     """
+    import json
     with open(filename) as fh:
         return json.load(fh, object_hook=_json_decode)
 
@@ -1240,7 +1271,7 @@ class FontManager:
         self.default_size = size
 
         # Create list of font paths.
-        paths = [cbook._get_data_path('fonts', subdir)
+        paths = [os.path.join(mpl.get_data_path(), 'fonts', subdir)
                  for subdir in ['ttf', 'afm', 'pdfcorefonts']]
         _log.debug('font search path %s', paths)
 
@@ -1298,7 +1329,7 @@ class FontManager:
         # Convert to string in case of a path as
         # afmFontProperty and FT2Font expect this
         path = os.fsdecode(path)
-        if Path(path).suffix.lower() == ".afm":
+        if os.path.splitext(path)[1].lower() == ".afm":
             return
         for e in _mplrs.font_entries(path):
             self.ttflist.append(FontEntry(*e))
@@ -1519,7 +1550,7 @@ class FontManager:
                            for e in map(mpl.rcParams._get, _RS_FONT_RC_KEYS)
                            ])  # Make this hashable.
         if directory is None and os.getenv('MPL_IGNORE_SYSTEM_FONTS'):
-            directory = cbook._get_data_path('fonts')
+            directory = os.path.join(mpl.get_data_path(), 'fonts')
         ret = self._findfont_cached(
             prop, fontext, directory, fallback_to_default, rebuild_if_missing,
             rc_params)
@@ -1640,9 +1671,12 @@ class FontManager:
         best_font = None
 
         _log.debug('findfont: Matching %s.', prop)
+        if directory is not None:
+            from pathlib import Path
+            directory = Path(directory)
         for font in fontlist:
             if (directory is not None and
-                    Path(directory) not in Path(font.fname).parents):
+                    directory not in Path(font.fname).parents):
                 continue
             # Matching family should have top priority, so multiply it by 10.
             score = (self.score_family(prop.get_family(), font.name) * 10
@@ -1737,7 +1771,8 @@ def _get_font(font_filepaths, *, _kerning_factor, thread_id,
         for fpath, index in rest
     ]
     last_resort_path = _cached_realpath(
-        cbook._get_data_path('fonts', 'ttf', 'LastResortHE-Regular.ttf'))
+        os.path.join(mpl.get_data_path(), 'fonts', 'ttf',
+                     'LastResortHE-Regular.ttf'))
     try:
         last_resort_index = font_filepaths.index((last_resort_path, 0))
     except ValueError:
@@ -1849,6 +1884,7 @@ def _json_load_fontmanager(filename):
     Falls back to raising on any unexpected structure; the caller then
     rebuilds the font manager from scratch, as with a corrupt cache.
     """
+    import json
     with open(filename) as fh:
         data = json.load(fh)
     if data.pop("__class__", None) != "FontManager":
@@ -1882,7 +1918,7 @@ def _all_font_files_exist(ttflist):
 
 
 def _load_fontmanager(*, try_read_cache=True):
-    fm_path = Path(
+    fm_path = os.path.join(
         mpl.get_cachedir(), f"fontlist-{FontManager.__version__}.json")
     if try_read_cache:
         try:

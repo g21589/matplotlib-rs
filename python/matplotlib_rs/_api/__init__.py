@@ -15,7 +15,7 @@ import difflib
 import functools
 import importlib
 import itertools
-import pathlib
+import os
 import re
 import sys
 import warnings
@@ -475,9 +475,11 @@ def warn_external(message, category=None):
     kwargs = {}
     if sys.version_info[:2] >= (3, 12):
         # Go to Python's `site-packages` or `lib` from an editable install.
-        basedir = pathlib.Path(__file__).parents[2]
-        kwargs['skip_file_prefixes'] = (str(basedir / 'matplotlib'),
-                                        str(basedir / 'mpl_toolkits'))
+        basedir = os.path.dirname(os.path.dirname(
+            os.path.dirname(__file__)))
+        kwargs['skip_file_prefixes'] = (
+            os.path.join(basedir, 'matplotlib'),
+            os.path.join(basedir, 'mpl_toolkits'))
     else:
         frame = sys._getframe()
         for stacklevel in itertools.count(1):
@@ -509,17 +511,28 @@ class _LazyCallable:
     (module, attribute) so identity is stable across definition sites.
     """
 
-    __slots__ = ("_module_name", "_attr_name", "_target")
+    __slots__ = ("_module_name", "_attr_name", "_target", "_doc_targets")
 
     def __init__(self, module_name, attr_name):
         self._module_name = module_name
         self._attr_name = attr_name
         self._target = None
+        self._doc_targets = []
+
+    @property
+    def _lazy_doc_targets(self):
+        # pyplot's docstring-copy decorator appends (func, note_adder)
+        # here instead of copying immediately; filled in on resolve.
+        return self._doc_targets
 
     def _resolve(self):
         if self._target is None:
             module = importlib.import_module(self._module_name)
             self._target = getattr(module, self._attr_name)
+            for func, note_adder in self._doc_targets:
+                func.__doc__ = self._target.__doc__
+                note_adder(func, self._target)
+            self._doc_targets.clear()
         return self._target
 
     def __call__(self, *args, **kwargs):

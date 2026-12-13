@@ -35,7 +35,6 @@ import matplotlib_rs.path as mpath
 import matplotlib_rs.text as mtext
 import matplotlib_rs.transforms as mtransforms
 from matplotlib_rs.font_manager import FontProperties
-from matplotlib_rs.image import BboxImage
 from matplotlib_rs.patches import (
     FancyBboxPatch, FancyArrowPatch, bbox_artist as mbbox_artist)
 from matplotlib_rs.transforms import Bbox, BboxBase, TransformedBbox
@@ -1272,6 +1271,7 @@ class OffsetImage(OffsetBox):
         super().__init__()
         self._dpi_cor = dpi_cor
 
+        from matplotlib_rs.image import BboxImage
         self.image = BboxImage(bbox=self.get_window_extent,
                                cmap=cmap,
                                norm=norm,

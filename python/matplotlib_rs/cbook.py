@@ -8,18 +8,14 @@ import collections
 import collections.abc
 import contextlib
 import functools
-import gzip
 import itertools
 import math
 import numbers
 import operator
 import os
-from pathlib import Path
 import shlex
-import subprocess
 import sys
 import time
-import traceback
 import types
 import weakref
 
@@ -32,6 +28,34 @@ except ImportError:
 
 import matplotlib_rs as matplotlib
 from . import _api
+
+
+def _draw_list_compositing_images(renderer, parent, artists,
+                                  suppress_composite=None):
+    # Delegates to image._draw_list_compositing_images, but without
+    # importing the image submodule when it is not loaded yet: then no
+    # image artists can exist, so drawing each artist is equivalent.
+    image = sys.modules.get("matplotlib_rs.image")
+    if image is None:
+        for artist in artists:
+            artist.draw(renderer)
+    else:
+        image._draw_list_compositing_images(
+            renderer, parent, artists, suppress_composite)
+
+
+def __getattr__(name):
+    # Accidental namespace attributes from former top-level imports.
+    if name in ("gzip", "subprocess", "traceback"):
+        import importlib
+        value = importlib.import_module(name)
+        globals()[name] = value
+        return value
+    if name == "Path":
+        from pathlib import Path
+        globals()["Path"] = Path
+        return Path
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class _LazyMod:
@@ -149,6 +173,7 @@ def _exception_printer(exc):
     if _get_running_interactive_framework() in ["headless", None]:
         raise exc
     else:
+        import traceback
         traceback.print_exc()
 
 
@@ -601,6 +626,7 @@ def to_filehandle(fname, flag='r', return_opened=False, encoding=None):
         fname = os.fspath(fname)
     if isinstance(fname, str):
         if fname.endswith('.gz'):
+            import gzip
             fh = gzip.open(fname, flag)
         elif fname.endswith('.bz2'):
             # python may not be compiled with bz2 support,
@@ -648,6 +674,7 @@ def get_sample_data(fname, asfileobj=True):
     if asfileobj:
         suffix = path.suffix.lower()
         if suffix == '.gz':
+            import gzip
             return gzip.open(path)
         elif suffix in ['.npy', '.npz']:
             return np.load(path)
@@ -665,6 +692,7 @@ def _get_data_path(*args):
 
     ``*args`` specify a path relative to the base data path.
     """
+    from pathlib import Path
     return Path(matplotlib.get_data_path(), *args)
 
 
@@ -2147,6 +2175,7 @@ def _lock_path(path):
     The lock is implemented by creating a temporary file in the parent
     directory, so that directory must exist and be writable.
     """
+    from pathlib import Path
     path = Path(path)
     lock_path = path.with_name(path.name + ".matplotlib-lock")
     retries = 50
@@ -2487,6 +2516,7 @@ def _check_and_log_subprocess(command, logger, **kwargs):
     *logger*.  In case of success, the output is likewise logged.
     """
     logger.debug('%s', _pformat_subprocess(command))
+    import subprocess
     proc = subprocess.run(command, capture_output=True, **kwargs)
     if proc.returncode:
         stdout = proc.stdout

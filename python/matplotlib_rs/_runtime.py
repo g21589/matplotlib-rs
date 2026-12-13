@@ -8,16 +8,10 @@ import functools
 import importlib
 import inspect
 from inspect import Parameter
-import locale
 import logging
 import os
-from pathlib import Path
-import pprint
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 
 try:
     from packaging.version import parse as parse_version
@@ -225,6 +219,7 @@ def _get_executable_info(name):
     def impl(args, regex, min_ver=None, ignore_exit_code=False):
         # Execute the subprocess specified by args; capture stdout and stderr.
         # Search for a regex match in the output; if the match succeeds, the
+        import subprocess
         # first group of the match is the version.
         # Return an _ExecInfo if the executable exists, and has a version of
         # at least min_ver (if set); else, raise ExecutableNotFoundError.
@@ -300,9 +295,9 @@ def _get_executable_info(name):
             path = None
             if binpath:
                 for name in ["convert.exe", "magick.exe"]:
-                    candidate = Path(binpath, name)
-                    if candidate.exists():
-                        path = str(candidate)
+                    candidate = os.path.join(binpath, name)
+                    if os.path.exists(candidate):
+                        path = candidate
                         break
             if path is None:
                 raise ExecutableNotFoundError(
@@ -333,6 +328,13 @@ def _get_executable_info(name):
         raise ValueError(f"Unknown executable: {name!r}")
 
 
+def _home_dir():
+    home = os.path.expanduser("~")
+    if home == "~":
+        raise RuntimeError("Could not determine home directory")
+    return home
+
+
 def _get_xdg_config_dir():
     """
     Return the XDG configuration directory, according to the XDG base
@@ -340,7 +342,8 @@ def _get_xdg_config_dir():
 
     https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html
     """
-    return os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / ".config")
+    return os.environ.get('XDG_CONFIG_HOME') or os.path.join(
+        _home_dir(), ".config")
 
 
 def _get_xdg_cache_dir():
@@ -349,18 +352,19 @@ def _get_xdg_cache_dir():
 
     https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html
     """
-    return os.environ.get('XDG_CACHE_HOME') or str(Path.home() / ".cache")
+    return os.environ.get('XDG_CACHE_HOME') or os.path.join(
+        _home_dir(), ".cache")
 
 
 def _get_config_or_cache_dir(xdg_base_getter, configdir):
     explicit = bool(configdir)
     if configdir:
-        configdir = Path(configdir)
+        pass
     elif sys.platform.startswith(('linux', 'freebsd')):
         # Only call _xdg_base_getter here so that MPLCONFIGDIR is tried first,
         # as _xdg_base_getter can throw.
         try:
-            configdir = Path(xdg_base_getter(), "matplotlib")
+            configdir = os.path.join(xdg_base_getter(), "matplotlib")
         except RuntimeError:  # raised if Path.home() is not available
             pass
     elif sys.platform == 'win32':
@@ -372,35 +376,35 @@ def _get_config_or_cache_dir(xdg_base_getter, configdir):
         # (%USERPROFILE%\.matplotlib) exists, continue using it so existing
         # users don't lose their config.
         try:
-            old_configdir = Path.home() / ".matplotlib"
-            if old_configdir.is_dir():
+            old_configdir = os.path.join(_home_dir(), ".matplotlib")
+            if os.path.isdir(old_configdir):
                 configdir = old_configdir
             else:
                 localappdata = os.environ.get('LOCALAPPDATA')
                 if localappdata:
-                    configdir = Path(localappdata) / "matplotlib"
+                    configdir = os.path.join(localappdata, "matplotlib")
                 else:
                     configdir = old_configdir
         except RuntimeError:  # raised if Path.home() is not available
             localappdata = os.environ.get('LOCALAPPDATA')
             if localappdata:
-                configdir = Path(localappdata) / "matplotlib"
+                configdir = os.path.join(localappdata, "matplotlib")
     else:
         try:
-            configdir = Path.home() / ".matplotlib"
+            configdir = os.path.join(_home_dir(), ".matplotlib")
         except RuntimeError:  # raised if Path.home() is not available
             pass
 
     if configdir:
         # Resolve the path to handle potential issues with inaccessible symlinks.
-        configdir = configdir.resolve()
+        configdir = os.path.realpath(configdir)
         try:
-            configdir.mkdir(parents=True, exist_ok=True)
+            os.makedirs(configdir, exist_ok=True)
         except OSError as exc:
             _log.warning("mkdir -p failed for path %s: %s", configdir, exc)
         else:
-            if os.access(str(configdir), os.W_OK) and configdir.is_dir():
-                return str(configdir)
+            if os.access(configdir, os.W_OK) and os.path.isdir(configdir):
+                return configdir
             _log.warning("%s is not a writable directory", configdir)
         if explicit:
             issue_msg = f"MPLCONFIGDIR ({configdir})"
@@ -410,6 +414,8 @@ def _get_config_or_cache_dir(xdg_base_getter, configdir):
         issue_msg = "resolving the home directory"
     # If the config or cache directory cannot be created or is not a writable
     # directory, create a temporary one.
+    import shutil
+    import tempfile
     try:
         tmpdir = tempfile.mkdtemp(prefix="matplotlib-")
     except OSError as exc:
@@ -619,6 +625,7 @@ class RcParams(MutableMapping, dict):
     def __repr__(self):
         class_name = self.__class__.__name__
         indent = len(class_name) + 1
+        import pprint
         with _api.suppress_matplotlib_deprecation_warning():
             repr_split = pprint.pformat(dict(self), indent=1,
                                         width=80 - indent).split('\n')
@@ -805,7 +812,7 @@ Please do not ask for support with these customizations active.
 
 
 rcParamsDefault = _rc_params_in_file(
-    cbook._get_data_path("matplotlibrc"),
+    os.path.join(get_data_path(), "matplotlibrc"),
     # Strip leading comment.
     transform=lambda line: line[1:] if line.startswith("#") else line,
     fail_on_error=True)
@@ -826,6 +833,7 @@ with _api.suppress_matplotlib_deprecation_warning():
               validator]
         for key, validator in rcsetup._validators.items()}
 if rcParams['axes.formatter.use_locale']:
+    import locale
     locale.setlocale(locale.LC_ALL, '')
 
 
@@ -1185,7 +1193,8 @@ def _add_data_doc(docstring, replace_names):
     if (docstring is None
             or replace_names is not None and len(replace_names) == 0):
         return docstring
-    docstring = inspect.cleandoc(docstring)
+    from . import _docstring
+    docstring = _docstring.cached_cleandoc(docstring)
 
     data_doc = ("""\
     If given, all parameters also accept a string ``s``, which is

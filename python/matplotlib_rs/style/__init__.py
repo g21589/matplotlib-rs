@@ -14,10 +14,8 @@ Core functions and attributes for the matplotlib style library:
 """
 
 import contextlib
-import importlib.resources
 import logging
 import os
-from pathlib import Path
 import warnings
 
 import matplotlib_rs as mpl
@@ -94,7 +92,7 @@ def use(style):
     %s
     """
     _load_library()
-    if isinstance(style, (str, Path)) or hasattr(style, 'keys'):
+    if isinstance(style, (str, os.PathLike)) or hasattr(style, 'keys'):
         # If name is a single str, Path or dict, make it a single element list.
         styles = [style]
     else:
@@ -117,6 +115,7 @@ def use(style):
             elif "." in style:
                 pkg, _, name = style.rpartition(".")
                 try:
+                    import importlib.resources
                     path = importlib.resources.files(pkg) / f"{name}.{_STYLE_EXTENSION}"
                     style = rc_params_from_file(path, use_default_template=False)
                 except (ModuleNotFoundError, OSError, TypeError) as exc:
@@ -127,7 +126,7 @@ def use(style):
                     # either use Path objects or be prepended with "./" and use
                     # the slash as marker for file paths.
                     pass
-        if isinstance(style, (str, Path)):
+        if isinstance(style, (str, os.PathLike)):
             try:
                 style = rc_params_from_file(style, use_default_template=False)
             except OSError as err:
@@ -206,6 +205,7 @@ def update_user_library(library):
 def _read_style_directory(style_dir):
     """Return dictionary of styles defined in *style_dir*."""
     styles = dict()
+    from pathlib import Path
     for path in Path(style_dir).glob(f"*.{_STYLE_EXTENSION}"):
         with warnings.catch_warnings(record=True) as warns:
             styles[path.stem] = rc_params_from_file(path, use_default_template=False)
@@ -253,6 +253,10 @@ def _load_library():
 
 
 def __getattr__(name):
+    if name == "Path":
+        from pathlib import Path
+        globals()["Path"] = Path
+        return Path
     if name in ("library", "available"):
         _load_library()
         return globals()[name]

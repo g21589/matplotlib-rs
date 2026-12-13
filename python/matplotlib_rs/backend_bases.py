@@ -36,9 +36,7 @@ import io
 import itertools
 import logging
 import os
-import pathlib
 import signal
-import socket
 import sys
 import time
 import weakref
@@ -48,8 +46,12 @@ import numpy as np
 
 import matplotlib_rs as mpl
 from matplotlib_rs import (
-    _api, backend_tools as tools, cbook, colors, _docstring, text,
+    _api, cbook, colors, _docstring, text,
     _tight_bbox, transforms, is_interactive, rcParams)
+
+# Only needed for toolmanager/toolbar interaction, not for creating or
+# drawing on a canvas (e.g. Agg).
+tools = _api.lazy_module("matplotlib_rs.backend_tools")
 
 # Imported lazily on first use (e.g. subplot_tool); creating a canvas must
 # not import the widgets submodule.
@@ -1738,6 +1740,7 @@ def _allow_interrupt(prepare_notifier, handle_sigint):
         return
 
     handler_args = None
+    import socket
     wsock, rsock = socket.socketpair()
     wsock.setblocking(False)
     rsock.setblocking(False)
@@ -2970,7 +2973,16 @@ class FigureManagerBase:
         self._window_title = title
 
 
-cursors = tools.cursors
+def __getattr__(name):
+    if name == "cursors":
+        value = tools.cursors
+        globals()["cursors"] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | {"cursors"})
 
 
 class _Mode(str, Enum):
@@ -3576,7 +3588,7 @@ class ToolContainerBase:
                                          "where 'tool.image' is defined") from None
             else:
                 raise ValueError("Failed to find parent class defining 'tool.image'")
-            filename = str(pathlib.Path(src).parent / tool.image)
+            filename = os.path.join(os.path.dirname(src), tool.image)
         for filename in [filename, filename + self._icon_extension]:
             if os.path.isfile(filename):
                 return os.path.abspath(filename)

@@ -59,7 +59,6 @@ from typing import IO, TYPE_CHECKING, cast, overload
 
 from matplotlib_rs.rcsetup import ccycler as cycler  # noqa: F401, cycler.cycler
 import matplotlib_rs as matplotlib
-import matplotlib_rs.image; import matplotlib_rs as matplotlib
 from matplotlib_rs import _api
 # Re-exported (import x as x) for typing.
 from matplotlib_rs import get_backend as get_backend, rcParams as rcParams
@@ -84,6 +83,10 @@ from matplotlib_rs.colorizer import _ColorizerInterface, ColorizingArtist, Color
 mlab = _api.lazy_module(
     "matplotlib_rs.mlab",
     callable_attrs=("detrend_none", "window_hanning"))
+# imread/imsave below delegate through these so importing pyplot does not
+# import the image submodule; their docstrings are filled in on first call.
+_imread = _api.lazy_callable("matplotlib_rs.image", "imread")
+_imsave = _api.lazy_callable("matplotlib_rs.image", "imsave")
 from matplotlib_rs.scale import get_scale_names  # noqa: F401
 
 from matplotlib_rs.cm import _colormaps
@@ -314,7 +317,7 @@ def _add_pyplot_note(func, wrapped_func):
     #   "Notes" section is the third last possible section, only potentially followed
     #   by "References" and "Examples".
     # - or we append a new "Notes" section at the end.
-    doc = inspect.cleandoc(func.__doc__)
+    doc = _docstring.cached_cleandoc(func.__doc__)
     if "\nNotes\n-----" in doc:
         before, after = doc.split("\nNotes\n-----", 1)
     elif (index := doc.find("\nReferences\n----------")) != -1:
@@ -2800,18 +2803,18 @@ def set_cmap(cmap: Colormap | str) -> None:
         im.set_cmap(cmap)
 
 
-@_copy_docstring_and_deprecators(matplotlib.image.imread)
+@_copy_docstring_and_deprecators(_imread)
 def imread(
         fname: str | pathlib.Path | BinaryIO, format: str | None = None
 ) -> np.ndarray:
-    return matplotlib.image.imread(fname, format)
+    return _imread(fname, format)
 
 
-@_copy_docstring_and_deprecators(matplotlib.image.imsave)
+@_copy_docstring_and_deprecators(_imsave)
 def imsave(
     fname: str | os.PathLike | BinaryIO, arr: ArrayLike, **kwargs
 ) -> None:
-    matplotlib.image.imsave(fname, arr, **kwargs)
+    _imsave(fname, arr, **kwargs)
 
 
 def matshow(A: ArrayLike, fignum: None | int = None, **kwargs) -> AxesImage:
