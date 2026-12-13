@@ -1827,17 +1827,71 @@ str, bytes, os.PathLike, FontPath
     return font
 
 
+def _font_entries_from_json(entries):
+    # Fast path for the cache format written by json_dump: build FontEntry
+    # objects positionally instead of through json's object_hook, which
+    # constructs a dict and calls FontEntry(**kwargs) for every font.
+    data_path = mpl.get_data_path()
+    result = []
+    for o in entries:
+        fname = o["fname"]
+        if not os.path.isabs(fname):
+            fname = os.path.join(data_path, fname)
+        result.append(FontEntry(
+            fname, o["index"], o["name"], o["style"], o["variant"],
+            o["weight"], o["stretch"], o["size"]))
+    return result
+
+
+def _json_load_fontmanager(filename):
+    """Load a FontManager from the JSON cache, faster than json_load.
+
+    Falls back to raising on any unexpected structure; the caller then
+    rebuilds the font manager from scratch, as with a corrupt cache.
+    """
+    with open(filename) as fh:
+        data = json.load(fh)
+    if data.pop("__class__", None) != "FontManager":
+        raise ValueError("font cache does not contain a FontManager")
+    fm = FontManager.__new__(FontManager)
+    fm.__dict__.update(data)
+    fm.ttflist = _font_entries_from_json(data["ttflist"])
+    fm.afmlist = _font_entries_from_json(data["afmlist"])
+    return fm
+
+
+def _all_font_files_exist(ttflist):
+    # Equivalent to all(os.path.isfile(f.fname) for f in ttflist), but
+    # lists each font directory once instead of stat-ing every font file.
+    # DirEntry.is_file() follows symlinks, so broken symlinks still count
+    # as missing, matching os.path.isfile.
+    dirs = {}
+    for font in ttflist:
+        directory, basename = os.path.split(font.fname)
+        files = dirs.get(directory)
+        if files is None:
+            try:
+                with os.scandir(directory) as it:
+                    files = {entry.name for entry in it if entry.is_file()}
+            except OSError:
+                files = set()
+            dirs[directory] = files
+        if basename not in files:
+            return False
+    return True
+
+
 def _load_fontmanager(*, try_read_cache=True):
     fm_path = Path(
         mpl.get_cachedir(), f"fontlist-{FontManager.__version__}.json")
     if try_read_cache:
         try:
-            fm = json_load(fm_path)
+            fm = _json_load_fontmanager(fm_path)
         except Exception:
             pass
         else:
             if (getattr(fm, "_version", object()) == FontManager.__version__
-                    and all(os.path.isfile(f.fname) for f in fm.ttflist)):
+                    and _all_font_files_exist(fm.ttflist)):
                 _log.debug("Using fontManager instance from %s", fm_path)
                 fm._sync_rust()
                 return fm
@@ -1850,6 +1904,57 @@ def _load_fontmanager(*, try_read_cache=True):
     return fm
 
 
-fontManager = _load_fontmanager()
-findfont = fontManager.findfont
-get_font_names = fontManager.get_font_names
+class _LazyFontManager:
+    """Placeholder for the ``fontManager`` singleton until first use.
+
+    Building the real FontManager parses the font cache (over a megabyte
+    of JSON on systems with many fonts), which used to happen at import
+    time even for processes that never draw text.  This placeholder
+    defers that work until an attribute is read or written, then turns
+    itself into the real FontManager in place (by swapping __class__ and
+    __dict__), so every existing reference -- including modules that did
+    ``from .font_manager import fontManager`` -- sees the loaded instance
+    with its identity preserved.
+
+    Note that ``isinstance(fontManager, FontManager)`` is False until the
+    first attribute access loads it.
+    """
+
+    _load_lock = threading.Lock()
+
+    def _load(self):
+        with _LazyFontManager._load_lock:
+            if type(self) is _LazyFontManager:
+                fm = _load_fontmanager()
+                # Bypass __setattr__ below, which would recurse into _load
+                # and deadlock on the lock.
+                object.__setattr__(self, "__class__", FontManager)
+                self.__dict__.update(fm.__dict__)
+        return self
+
+    def __getattr__(self, name):
+        return getattr(self._load(), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._load(), name, value)
+
+    def __delattr__(self, name):
+        delattr(self._load(), name)
+
+    def __repr__(self):
+        if type(self) is _LazyFontManager:
+            return "<fontManager (not yet loaded)>"
+        return super().__repr__()
+
+
+fontManager = _LazyFontManager()
+
+
+@functools.wraps(FontManager.findfont)
+def findfont(*args, **kwargs):
+    return fontManager.findfont(*args, **kwargs)
+
+
+@functools.wraps(FontManager.get_font_names)
+def get_font_names(*args, **kwargs):
+    return fontManager.get_font_names(*args, **kwargs)
