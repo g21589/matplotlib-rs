@@ -64,6 +64,49 @@ class LazyFontManagerTests(unittest.TestCase):
         """)
 
 
+class ClearTickCacheTests(unittest.TestCase):
+    def test_ticks_after_clear_are_current_views(self):
+        import numpy as np
+        import matplotlib_rs.pyplot as plt
+
+        fig, ax = plt.subplots()
+        try:
+            ax.plot([0, 10], [0, 1])
+            fig.canvas.draw()
+            old_ticks = ax.xaxis.get_major_ticks()
+
+            # Replot the identical range: every component of the tick
+            # cache key returns to its pre-clear value, which used to
+            # resurrect the pre-clear Tick views.
+            ax.clear()
+            ax.plot([0, 10], [0, 1])
+            fig.canvas.draw()
+            ticks = ax.xaxis.get_major_ticks()
+            self.assertTrue(all(new is not old
+                                for new, old in zip(ticks, old_ticks)))
+
+            # Mutating the returned ticks must reach the canvas.
+            for tick in ticks:
+                tick.label1.set_color("red")
+                tick.label1.set_fontsize(24)
+            fig.canvas.draw()
+            buf = np.asarray(fig.canvas.buffer_rgba()).astype(int)
+            red = ((buf[..., 0] > 150) & (buf[..., 1] < 100)
+                   & (buf[..., 2] < 100)).sum()
+            self.assertGreater(red, 100)
+
+            # And the usual post-clear modifications still apply.
+            ax.clear()
+            ax.plot([0, 10], [0, 1])
+            ax.set_xticks([1, 3, 5])
+            ax.set_xticklabels(["a", "b", "c"])
+            fig.canvas.draw()
+            self.assertEqual([t.get_text() for t in ax.get_xticklabels()],
+                             ["a", "b", "c"])
+        finally:
+            plt.close(fig)
+
+
 class DeferredSubmoduleTests(unittest.TestCase):
     def test_package_attributes_after_pyplot(self):
         # Matplotlib exposes these as mpl.<name> once pyplot is

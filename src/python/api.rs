@@ -650,6 +650,15 @@ impl ExternalFormatter for PyFormatter {
     fn get_offset(&self) -> String {
         Python::attach(|py| self.obj.bind(py).call_method0("rs_get_offset").and_then(|v| v.extract()).unwrap_or_default())
     }
+    fn fingerprint(&self) -> Option<u64> {
+        Python::attach(|py| {
+            self.obj
+                .bind(py)
+                .call_method0("rs_fingerprint")
+                .and_then(|v| v.extract::<Option<u64>>())
+                .unwrap_or(None)
+        })
+    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -734,6 +743,11 @@ fn formatter_from(spec: &Bound<'_, PyAny>) -> PyResult<Formatter> {
             f.scientific = t.get_item(5)?.extract()?;
             if let Some((a, b)) = t.get_item(6)?.extract::<Option<(i64, i64)>>()? {
                 f.powerlimits = (a, b);
+            }
+            if t.len() > 7 {
+                if let Some(v) = t.get_item(7)?.extract::<Option<f64>>()? {
+                    f.offset_threshold = v;
+                }
             }
             Formatter::Scalar(f)
         }

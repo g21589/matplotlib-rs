@@ -37,6 +37,16 @@ pub trait ExternalLocator: Send + Sync + std::fmt::Debug {
 pub trait ExternalFormatter: Send + Sync + std::fmt::Debug {
     fn format_ticks(&self, values: &[f64], info: &AxisInfo) -> Vec<String>;
     fn get_offset(&self) -> String;
+    /// A fingerprint of the formatter's configuration/internal state, for
+    /// the mass-tick label cache: it must change whenever that state
+    /// changes in a way that could change the formatted labels, and stay
+    /// stable across `format_ticks` calls with unchanged configuration
+    /// (state derived from the values themselves must not be included).
+    /// `None` means the state cannot be fingerprinted, so labels from
+    /// this formatter must not be cached across draws.
+    fn fingerprint(&self) -> Option<u64> {
+        None
+    }
     fn as_any(&self) -> &dyn std::any::Any;
 }
 
@@ -787,10 +797,15 @@ impl Formatter {
 
     /// A hash of everything about the formatter that can change its output
     /// for given values/info, excluding state derived from the values
-    /// themselves.  An external (Python) formatter is identified by the
-    /// identity of its adapter object; its internal state is not visible
-    /// here (callers also check `get_offset`).
-    pub fn descriptor_hash(&self) -> u64 {
+    /// themselves (the caller keys on the values and info separately, and
+    /// also checks `get_offset` after priming).  This includes the
+    /// rcParams read live while formatting (`axes.unicode_minus`, and
+    /// `axes.formatter.min_exponent` for the log formatters), which are
+    /// not captured by the formatter's own parameters.  An external
+    /// (Python) formatter contributes its adapter identity plus the
+    /// fingerprint of its internal state; `None` (unfingerprintable
+    /// external state) means the labels must not be cached.
+    pub fn descriptor_hash(&self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match self {
@@ -806,9 +821,12 @@ impl Formatter {
                 s.usetex.hash(&mut h);
                 s.scientific.hash(&mut h);
                 s.powerlimits.hash(&mut h);
+                rc().boolean("axes.unicode_minus").hash(&mut h);
             }
             Formatter::Null => 1u8.hash(&mut h),
             Formatter::Fixed { seq, offset_string } => {
+                // Fixed labels are returned verbatim (no fix_minus), so
+                // rcParams do not affect them.
                 2u8.hash(&mut h);
                 seq.hash(&mut h);
                 offset_string.hash(&mut h);
@@ -820,15 +838,10 @@ impl Formatter {
                 l.label_only_base.hash(&mut h);
                 l.minor_thresholds.0.to_bits().hash(&mut h);
                 l.minor_thresholds.1.to_bits().hash(&mut h);
-                match &l.sublabels {
-                    None => 0u8.hash(&mut h),
-                    Some(v) => {
-                        1u8.hash(&mut h);
-                        for x in v {
-                            x.to_bits().hash(&mut h);
-                        }
-                    }
-                }
+                // `sublabels` is derived from the view/thresholds/base by
+                // `set_locs` (all keyed here or by the caller), so it is
+                // not hashed: hashing it would only force one extra miss
+                // after the first draw (None -> Some).
                 match l.linthresh {
                     None => 0u8.hash(&mut h),
                     Some(x) => {
@@ -836,12 +849,19 @@ impl Formatter {
                         x.to_bits().hash(&mut h);
                     }
                 }
+                rc().boolean("axes.unicode_minus").hash(&mut h);
+                rc().num("axes.formatter.min_exponent").to_bits().hash(&mut h);
             }
             Formatter::External(e) => {
                 4u8.hash(&mut h);
                 (Arc::as_ptr(e) as *const () as usize).hash(&mut h);
+                e.fingerprint()?.hash(&mut h);
+                // A Python formatter may read these rcParams live
+                // (Formatter.fix_minus, LogFormatterMathtext).
+                rc().boolean("axes.unicode_minus").hash(&mut h);
+                rc().num("axes.formatter.min_exponent").to_bits().hash(&mut h);
             }
         }
-        h.finish()
+        Some(h.finish())
     }
 }

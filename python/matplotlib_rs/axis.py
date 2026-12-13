@@ -137,7 +137,8 @@ def _formatter_spec(fmt):
             uo = float(fmt.offset)
         pl = fmt._powerlimits
         return ("scalar", uo, bool(fmt._useMathText), bool(fmt._useLocale),
-                bool(fmt._usetex), bool(fmt._scientific), (int(pl[0]), int(pl[1])))
+                bool(fmt._usetex), bool(fmt._scientific), (int(pl[0]), int(pl[1])),
+                float(fmt._offset_threshold))
     if t is mticker.NullFormatter:
         return ("null",)
     if t is mticker.FixedFormatter:
@@ -174,6 +175,146 @@ class _PyLocatorAdapter:
         return float(a), float(b)
 
 
+# Attributes a formatter sets from the tick values/view while formatting
+# (see ticker.Formatter.set_locs and subclasses), plus the axis/locator
+# back-references: these are derived from state the label cache already
+# keys on, so they must not enter the fingerprint (they would change on
+# every format and defeat the cache).  ``offset`` is only derived when
+# ``_useOffset`` is true; with a numeric offset it is configuration.
+_FMT_DERIVED_ATTRS = frozenset({
+    "axis", "_locator", "_locs", "locs", "_orderOfMagnitude", "_format",
+    "_sublabels", "_labelled",
+})
+
+
+def _value_fingerprint(value, depth, seen):
+    """A hashable, shallow fingerprint of *value*.
+
+    Primitives and small containers are fingerprinted by value; anything
+    else by identity and type, except callables and objects with a
+    ``__dict__``, whose visible state is fingerprinted recursively (with
+    a depth limit and cycle guard); a function's closure cells and the
+    globals it references are included.  This is a best-effort snapshot
+    for cache invalidation, not an equality check: state it cannot see
+    (class attributes, deeply nested mutation, __slots__, external
+    state) can still leave cached labels stale, and visible state that
+    changes without affecting the labels only costs a reformat.
+    """
+    t = type(value)
+    if value is None or t in (bool, int, float, str, bytes):
+        return (t.__name__, value)
+    if isinstance(value, np.generic):
+        return (t.__name__, value.item())
+    if t.__module__ in ("datetime", "decimal", "fractions"):
+        return (t.__qualname__, value)
+    if t is np.ndarray:
+        if value.size > 1024:
+            return ("ndarray", value.shape, id(value))
+        return ("ndarray", value.shape, value.dtype.str,
+                hash(value.tobytes()))
+    if depth <= 0 or id(value) in seen:
+        return (t.__qualname__, id(value))
+    seen = seen | {id(value)}
+    if t in (list, tuple):
+        if len(value) > 64:
+            return (t.__name__, len(value), id(value))
+        return (t.__name__, tuple(
+            _value_fingerprint(v, depth - 1, seen) for v in value))
+    if t in (set, frozenset):
+        if len(value) > 64:
+            return (t.__name__, len(value), id(value))
+        return (t.__name__, tuple(sorted(
+            (_value_fingerprint(v, depth - 1, seen) for v in value),
+            key=repr)))
+    if t is dict:
+        if len(value) > 64:
+            return ("dict", len(value), id(value))
+        return ("dict", tuple(sorted(
+            ((_value_fingerprint(k, depth - 1, seen),
+              _value_fingerprint(v, depth - 1, seen))
+             for k, v in value.items()), key=repr)))
+    # Callables: a FuncFormatter's func may be a closure (its cells are
+    # the mutable state), a bound method (its __self__ is), or a callable
+    # object (its __dict__ is, handled below).  The globals a function
+    # references are fingerprinted too: at module/notebook level that is
+    # where the mutable state usually lives.
+    closure = getattr(value, "__closure__", None)
+    if closure is not None or t.__name__ == "function":
+        cells = tuple(
+            _value_fingerprint(cell.cell_contents, depth - 1, seen)
+            if cell.cell_contents is not None else None
+            for cell in (closure or ()))
+        defaults = _value_fingerprint(
+            (getattr(value, "__defaults__", None),
+             getattr(value, "__kwdefaults__", None),
+             getattr(value, "__dict__", None)), depth - 1, seen)
+        globals_fp = ()
+        code = getattr(value, "__code__", None)
+        func_globals = getattr(value, "__globals__", None)
+        if code is not None and isinstance(func_globals, dict):
+            names = set()
+            stack = [code]
+            while stack:
+                current = stack.pop()
+                names.update(current.co_names)
+                stack.extend(c for c in current.co_consts
+                             if type(c) is type(code))
+            globals_fp = tuple(
+                (name, _value_fingerprint(func_globals[name],
+                                          depth - 1, seen))
+                for name in sorted(names)
+                if name in func_globals and name != "__builtins__")
+        return ("function", id(value), cells, defaults, globals_fp)
+    self_obj = getattr(value, "__self__", None)
+    if self_obj is not None and hasattr(value, "__func__"):
+        return ("method", id(value.__func__),
+                _value_fingerprint(self_obj, depth - 1, seen))
+    if t is functools.partial:
+        return ("partial", _value_fingerprint(value.func, depth - 1, seen),
+                _value_fingerprint(value.args, depth - 1, seen),
+                _value_fingerprint(value.keywords, depth - 1, seen))
+    state = getattr(value, "__dict__", None)
+    if isinstance(state, dict):
+        if len(state) > 64:
+            return (t.__qualname__, id(value), len(state))
+        return (t.__qualname__, id(value),
+                _dict_fingerprint(state, depth - 1, seen,
+                                  isinstance(value, mticker.Formatter)))
+    return (t.__qualname__, id(value))
+
+
+def _dict_fingerprint(state, depth, seen, is_formatter=False):
+    items = []
+    for key in sorted(state, key=repr):
+        if is_formatter and key in _FMT_DERIVED_ATTRS:
+            continue
+        if (is_formatter and key == "offset"
+                and state.get("_useOffset") is not False):
+            continue
+        items.append((key, _value_fingerprint(state[key], depth, seen)))
+    return tuple(items)
+
+
+def _formatter_fingerprint(fmt):
+    """Fingerprint of a Python formatter's configuration/state.
+
+    Used to invalidate the Rust mass-tick (>=256) label cache when the
+    same formatter object is mutated between draws (e.g.
+    ``PercentFormatter.xmax``, ``FuncFormatter.func`` or its closure
+    state).  Returns None when the state cannot be fingerprinted, in
+    which case the labels are not cached at all.
+    """
+    try:
+        state = fmt.__dict__
+        if not isinstance(state, dict):
+            return None
+        fingerprint = (type(fmt).__qualname__, id(type(fmt)),
+                       _dict_fingerprint(state, 3, {id(fmt)}, True))
+        return hash(fingerprint) & 0xFFFFFFFFFFFFFFFF
+    except Exception:
+        return None
+
+
 class _PyFormatterAdapter:
     """Lets the Rust core call a Python formatter."""
 
@@ -185,6 +326,9 @@ class _PyFormatterAdapter:
 
     def rs_get_offset(self):
         return str(self._fmt.get_offset())
+
+    def rs_fingerprint(self):
+        return _formatter_fingerprint(self._fmt)
 
 
 # --------------------------------------------------------------------------
@@ -759,6 +903,17 @@ class Axis(martist.Artist):
         self.axes._rs.reset_ticks(self.axis_name)
         self._line_cache = {}
         self._tick_cache = {}
+        # The Rust tick handles are recreated, so every cached tick
+        # result now holds detached views: drop them, and bump the
+        # generation in the cache key so a same-state key computed
+        # before the reset (e.g. Axes.clear() followed by replotting
+        # the same range) can never hit again.
+        self.__dict__.pop("_tick_make_cache", None)
+        self.__dict__.pop("_tick_update_cache", None)
+        self.__dict__.pop("_tick_locs_cache", None)
+        self.__dict__.pop("_rs_made_ticks", None)
+        self.__dict__.pop("_tick_relevant_cache", None)
+        self._tick_generation = getattr(self, "_tick_generation", 0) + 1
 
     def minorticks_on(self):
         scale = self.get_scale()
@@ -1241,6 +1396,9 @@ class Axis(martist.Artist):
                         float(v) for v in fig.get_size_inches())
                 fig_key = (fig_size, float(fig.dpi))
             return (
+                # Bumped by reset_ticks()/clear(): cached Tick views
+                # wrap Rust handles that a reset recreates.
+                getattr(self, "_tick_generation", 0),
                 view_interval,
                 data_interval,
                 scale_key,
@@ -1257,6 +1415,7 @@ class Axis(martist.Artist):
                 tuple(getitem(rc, "font.family")),
                 *(getitem(rc, key) for key in _TICK_RC_KEYS[a]),
                 getitem(rc, "axes.unicode_minus"),
+                getitem(rc, "axes.formatter.min_exponent"),
                 getitem(rc, "text.usetex"),
             )
         except Exception:

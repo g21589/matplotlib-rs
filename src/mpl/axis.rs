@@ -1018,7 +1018,12 @@ impl Axis {
             info.tick_space,
             h.finish(),
         );
-        let descriptor = fmt.descriptor_hash();
+        let Some(descriptor) = fmt.descriptor_hash() else {
+            // The formatter's state cannot be fingerprinted (external
+            // formatter), so its labels must not be reused across draws.
+            *cache = None;
+            return Some(fmt.format_ticks(locs, info));
+        };
         if let Some(c) = cache.as_ref() {
             if c.descriptor == descriptor && c.info_key == info_key && c.locs == locs {
                 fmt.prime(locs, info);
