@@ -38,7 +38,7 @@ from matplotlib_rs import _api, _docstring, _preprocess_data, _style_helpers
 from matplotlib_rs.axes._base import (
     _AxesBase, _TransformedBoundsLocator, _process_plot_format)
 from matplotlib_rs.axes._secondary_axes import SecondaryAxis
-from matplotlib_rs.axes import _bar, _hist
+from matplotlib_rs.axes import _bar, _hist, _pie, _violin
 from matplotlib_rs.container import (
     BarContainer, ErrorbarContainer, PieContainer, StemContainer)
 from matplotlib_rs.text import Text
@@ -3727,34 +3727,39 @@ or pandas.DataFrame
         if wedgeprops is None:
             wedgeprops = {}
 
-        slices = []
+        # matplotlib_rs: the wedges at once, from a styled prototype.
+        slices = None if shadow else _pie.wedges(
+            self, fracs, labels, explode, center, radius, theta1, counterclock,
+            get_next_color, hatch_cycle, wedgeprops)
 
-        for frac, label, expl in zip(fracs, labels, explode):
-            x_pos, y_pos = center
-            theta2 = (theta1 + frac) if counterclock else (theta1 - frac)
-            thetam = 2 * np.pi * 0.5 * (theta1 + theta2)
-            x_pos += expl * math.cos(thetam)
-            y_pos += expl * math.sin(thetam)
+        if slices is None:
+            slices = []
+            for frac, label, expl in zip(fracs, labels, explode):
+                x_pos, y_pos = center
+                theta2 = (theta1 + frac) if counterclock else (theta1 - frac)
+                thetam = 2 * np.pi * 0.5 * (theta1 + theta2)
+                x_pos += expl * math.cos(thetam)
+                y_pos += expl * math.sin(thetam)
 
-            w = mpatches.Wedge((x_pos, y_pos), radius, 360. * min(theta1, theta2),
-                               360. * max(theta1, theta2),
-                               facecolor=get_next_color(),
-                               hatch=next(hatch_cycle),
-                               clip_on=False,
-                               label=label)
-            w.set(**wedgeprops)
-            slices.append(w)
-            self.add_patch(w)
+                w = mpatches.Wedge((x_pos, y_pos), radius, 360. * min(theta1, theta2),
+                                   360. * max(theta1, theta2),
+                                   facecolor=get_next_color(),
+                                   hatch=next(hatch_cycle),
+                                   clip_on=False,
+                                   label=label)
+                w.set(**wedgeprops)
+                slices.append(w)
+                self.add_patch(w)
 
-            if shadow:
-                # Make sure to add a shadow after the call to add_patch so the
-                # figure and transform props will be set.
-                shadow_dict = {'ox': -0.02, 'oy': -0.02, 'label': '_nolegend_'}
-                if isinstance(shadow, dict):
-                    shadow_dict.update(shadow)
-                self.add_patch(mpatches.Shadow(w, **shadow_dict))
+                if shadow:
+                    # Make sure to add a shadow after the call to add_patch so the
+                    # figure and transform props will be set.
+                    shadow_dict = {'ox': -0.02, 'oy': -0.02, 'label': '_nolegend_'}
+                    if isinstance(shadow, dict):
+                        shadow_dict.update(shadow)
+                    self.add_patch(mpatches.Shadow(w, **shadow_dict))
 
-            theta1 = theta2
+                theta1 = theta2
 
         pc = PieContainer(slices, x, normalize)
 
@@ -3875,27 +3880,31 @@ or pandas.DataFrame
             raise ValueError(
                 f'The number of labels ({nl}) must match the number of wedges ({nw})')
 
-        texts = []
+        # matplotlib_rs: the labels at once, from a styled prototype.
+        texts = _pie.texts(self, container, labels, distance, alignment, rotate,
+                           textprops)
 
-        for wedge, label in zip(container.wedges, labels):
-            thetam = 2 * np.pi * 0.5 * (wedge.theta1 + wedge.theta2) / 360
-            xt = wedge.center[0] + distance * wedge.r * math.cos(thetam)
-            yt = wedge.center[1] + distance * wedge.r * math.sin(thetam)
-            if alignment == 'outer':
-                label_alignment_h = 'left' if xt > 0 else 'right'
-            else:
-                label_alignment_h = 'center'
-            label_alignment_v = 'center'
-            label_rotation = 'horizontal'
-            if rotate:
+        if texts is None:
+            texts = []
+            for wedge, label in zip(container.wedges, labels):
+                thetam = 2 * np.pi * 0.5 * (wedge.theta1 + wedge.theta2) / 360
+                xt = wedge.center[0] + distance * wedge.r * math.cos(thetam)
+                yt = wedge.center[1] + distance * wedge.r * math.sin(thetam)
                 if alignment == 'outer':
-                    label_alignment_v = 'bottom' if yt > 0 else 'top'
-                label_rotation = (np.rad2deg(thetam) + (0 if xt > 0 else 180))
-            t = self.text(xt, yt, label, clip_on=False, rotation=label_rotation,
-                          horizontalalignment=label_alignment_h,
-                          verticalalignment=label_alignment_v)
-            t.set(**textprops)
-            texts.append(t)
+                    label_alignment_h = 'left' if xt > 0 else 'right'
+                else:
+                    label_alignment_h = 'center'
+                label_alignment_v = 'center'
+                label_rotation = 'horizontal'
+                if rotate:
+                    if alignment == 'outer':
+                        label_alignment_v = 'bottom' if yt > 0 else 'top'
+                    label_rotation = (np.rad2deg(thetam) + (0 if xt > 0 else 180))
+                t = self.text(xt, yt, label, clip_on=False, rotation=label_rotation,
+                              horizontalalignment=label_alignment_h,
+                              verticalalignment=label_alignment_v)
+                t.set(**textprops)
+                texts.append(t)
 
         container.add_texts(texts)
 
@@ -9403,18 +9412,7 @@ such objects
                 par_lines = functools.partial(self.hlines, colors=linecolor)
 
         # Render violins
-        bodies = []
-        bodies_zip = zip(vpstats, positions, widths, facecolor)
-        for stats, pos, width, facecolor in bodies_zip:
-            # The 0.5 factor reflects the fact that we plot from v-p to v+p.
-            vals = np.array(stats['vals'])
-            if len(vals) > 0:
-                vals = 0.5 * width * vals / vals.max()
-            bodies += [fill(stats['coords'],
-                            -vals + pos if side in ['both', 'low'] else pos,
-                            vals + pos if side in ['both', 'high'] else pos,
-                            facecolor=facecolor, edgecolor=body_edgecolor,
-                            alpha=body_artist_alpha)]
+        def collect(stats):
             means.append(stats['mean'])
             mins.append(stats['min'])
             maxes.append(stats['max'])
@@ -9424,6 +9422,27 @@ such objects
                 q = []
             quantiles.extend(q)
             qlens.append(len(q))
+
+        # (copies of styled bodies when there are many; see _violin)
+        bodies = _violin.bodies(self, orientation, side, vpstats, positions, widths,
+                                facecolor, body_edgecolor, body_artist_alpha)
+        if bodies is not None:
+            for stats in vpstats:
+                collect(stats)
+        else:
+            bodies = []
+            bodies_zip = zip(vpstats, positions, widths, facecolor)
+            for stats, pos, width, facecolor in bodies_zip:
+                # The 0.5 factor reflects the fact that we plot from v-p to v+p.
+                vals = np.array(stats['vals'])
+                if len(vals) > 0:
+                    vals = 0.5 * width * vals / vals.max()
+                bodies += [fill(stats['coords'],
+                                -vals + pos if side in ['both', 'low'] else pos,
+                                vals + pos if side in ['both', 'high'] else pos,
+                                facecolor=facecolor, edgecolor=body_edgecolor,
+                                alpha=body_artist_alpha)]
+                collect(stats)
         artists['bodies'] = bodies
 
         if showmeans:  # Render means
