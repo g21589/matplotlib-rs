@@ -9,6 +9,7 @@ pub mod foreign;
 pub mod colormap;
 pub mod hist;
 pub mod image;
+pub mod kde;
 pub mod kiwi;
 pub mod lowlevel;
 pub mod mathtext;
@@ -31,6 +32,7 @@ fn _mplrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     contour::register(m)?;
     foreign::register(m)?;
     hist::register(m)?;
+    kde::register(m)?;
     colormap::register(m)?;
     mathtext::register(m)?;
     mathtext::register_scale(m)?;
