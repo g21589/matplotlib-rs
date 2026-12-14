@@ -739,7 +739,8 @@ class Line2D(Artist):
         else:
             y = self._y
 
-        self._xy = np.column_stack(np.broadcast_arrays(x, y)).astype(float)
+        # column_stack always returns a new array, so no second copy is needed
+        self._xy = np.column_stack(np.broadcast_arrays(x, y)).astype(float, copy=False)
         self._x = self._xy[:, 0]  # views of the x and y data
         self._y = self._xy[:, 1]
 

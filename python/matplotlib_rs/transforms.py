@@ -46,7 +46,7 @@ import numpy as np
 from numpy.linalg import inv
 
 from . import _api, _docstring
-from ._path import affine_transform, count_bboxes_overlapping_bbox
+from ._path import affine_transform, count_bboxes_overlapping_bbox, vertex_extents
 from .path import Path
 
 DEBUG = False
@@ -916,6 +916,39 @@ class Bbox(BboxBase):
             points = self._points.copy()
             minpos = self._minpos.copy()
 
+        vertices = path.vertices
+        extents = None
+        if (type(vertices) is np.ndarray and vertices.dtype == np.float64
+                and vertices.ndim == 2 and vertices.shape[1] == 2):
+            # One pass in Rust gives the same minima, maxima and smallest
+            # positive values as the NumPy reductions below; it returns None
+            # when a column holds both 0.0 and -0.0, where NumPy's choice
+            # between them depends on how it reduces.
+            extents = vertex_extents(vertices)
+        if extents is not None:
+            minx, maxx, minposx, miny, maxy, minposy = extents
+            if updatex:
+                points[0, 0] = min(points[0, 0], minx)
+                points[1, 0] = max(points[1, 0], maxx)
+                minpos[0] = min(minpos[0], minposx)
+            if updatey:
+                points[0, 1] = min(points[0, 1], miny)
+                points[1, 1] = max(points[1, 1], maxy)
+                minpos[1] = min(minpos[1], minposy)
+        else:
+            self._update_extents_numpy(path, points, minpos, updatex, updatey)
+
+        if np.any(points != self._points) or np.any(minpos != self._minpos):
+            self.invalidate()
+            if updatex:
+                self._points[:, 0] = points[:, 0]
+                self._minpos[0] = minpos[0]
+            if updatey:
+                self._points[:, 1] = points[:, 1]
+                self._minpos[1] = minpos[1]
+
+    @staticmethod
+    def _update_extents_numpy(path, points, minpos, updatex, updatey):
         valid_points = (np.isfinite(path.vertices[..., 0])
                         & np.isfinite(path.vertices[..., 1]))
 
@@ -937,15 +970,6 @@ class Bbox(BboxBase):
                 minpos[1] = min(minpos[1], miny)
             else:
                 minpos[1] = min(minpos[1], np.min(y[y > 0], initial=np.inf))
-
-        if np.any(points != self._points) or np.any(minpos != self._minpos):
-            self.invalidate()
-            if updatex:
-                self._points[:, 0] = points[:, 0]
-                self._minpos[0] = minpos[0]
-            if updatey:
-                self._points[:, 1] = points[:, 1]
-                self._minpos[1] = minpos[1]
 
     def update_from_data_x(self, x, ignore=None):
         """
