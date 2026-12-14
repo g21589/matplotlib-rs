@@ -8,6 +8,8 @@ and against Matplotlib:
 - the clip transform artists of an Axes share;
 - path collections whose transforms are one array, drawn on several threads;
 - lines whose data, path and visible part share one buffer;
+- patch data limits without a BezierSegment per segment;
+- fill_between collections added one after another;
 - data limits from one pass over a path's vertices in the Rust core;
 - the worker threads after a fork and with drawing threads.
 """
@@ -578,6 +580,71 @@ def _draw_in_child(fig, queue):
     queue.put(canvas(fig).tobytes())
 
 
+class PatchLimitTests(unittest.TestCase):
+    """The points `_update_patch_limits` takes from curved paths, against
+    ``Path.iter_bezier`` and `.BezierSegment`, and the data limits against
+    Matplotlib."""
+
+    @staticmethod
+    def bezier_points(path):
+        points = []
+        for curve, code in path.iter_bezier(simplify=False):
+            _, dzeros = curve.axis_aligned_extrema()
+            points.append(curve([0, *dzeros, 1]))
+        return points
+
+    def test_same_bits_as_bezier_segments(self):
+        from matplotlib_rs.axes._base import _curve_path_points
+        Path = rs.path.Path
+        rng = np.random.default_rng(11)
+        paths = []
+        for _ in range(300):
+            t1, t2 = sorted(rng.uniform(-720, 720, 2))
+            r = abs(rng.normal()) * 10.0 ** rng.integers(-3, 4)
+            width = None if rng.random() < 0.5 else r * rng.uniform(0.01, 1.0)
+            paths.append(rs.patches.Wedge(rng.normal(size=2), r, t1, t2, width=width).get_path())
+            paths.append(rs.patches.FancyBboxPatch(
+                tuple(rng.normal(size=2)), *np.abs(rng.normal(size=2)),
+                boxstyle="round,pad=0.3").get_path())
+        specials = [0.0, -0.0, 1e-300, 1e300, np.nan, np.inf]
+        nverts = {Path.LINETO: 1, Path.CURVE3: 2, Path.CURVE4: 3, Path.CLOSEPOLY: 1, Path.MOVETO: 1}
+        for _ in range(600):
+            codes, verts = [Path.MOVETO], [rng.normal(size=2)]
+            for _ in range(int(rng.integers(1, 6))):
+                code = rng.choice(list(nverts))
+                for _ in range(nverts[code]):
+                    v = rng.normal(size=2) * 10.0 ** rng.integers(-5, 5)
+                    if rng.random() < 0.15:
+                        v[rng.integers(0, 2)] = rng.choice(specials)
+                    if rng.random() < 0.15:
+                        v = np.round(v)
+                    verts.append(v)
+                    codes.append(code)
+            paths.append(Path(np.array(verts), codes))
+        with np.errstate(all="ignore"):
+            for path in paths:
+                want, got = self.bezier_points(path), _curve_path_points(path)
+                self.assertEqual(len(want), len(got))
+                for w, g in zip(want, got):
+                    self.assertEqual((w.dtype, w.shape, w.tobytes()), (g.dtype, g.shape, g.tobytes()))
+
+    def test_same_limits_as_matplotlib(self):
+        sizes = np.random.default_rng(4).uniform(1, 2, 40)
+        limits = []
+        for mod, plt in SIDES:
+            mod.rc_file(RC)
+            fig, (ax1, ax2) = plt.subplots(1, 2)
+            ax1.pie(sizes, frame=True)
+            ax2.add_patch(mod.patches.Ellipse((1, 2), 3, 1, angle=30))
+            ax2.add_patch(mod.patches.Wedge((0, 0), 2, 10, 300, width=0.5))
+            ax2.add_patch(mod.patches.FancyBboxPatch((0, 0), 1, 2, boxstyle="round,pad=0.4"))
+            ax2.autoscale_view()
+            limits.append([(ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes(),
+                            ax.get_xlim(), ax.get_ylim()) for ax in (ax1, ax2)])
+            plt.close(fig)
+        self.assertEqual(limits[0], limits[1])
+
+
 class DataLimitTests(unittest.TestCase):
     """`Bbox.update_from_path` against the NumPy reductions it replaces and
     against Matplotlib, bit for bit."""
@@ -646,6 +713,53 @@ class DataLimitTests(unittest.TestCase):
                            ax.get_xlim(), ax.get_ylim()))
             plt.close(fig)
         self.assertEqual(limits[0], limits[1])
+
+
+class FillBetweenAutoscaleTests(unittest.TestCase):
+    """fill_between collections added one after another, with and without a
+    listener to the limits, against Matplotlib."""
+
+    def run_side(self, mod, plt, listen, scale="linear"):
+        mod.rc_file(RC)
+        rng = np.random.default_rng(9)
+        fig, ax = plt.subplots()
+        ax.set_yscale(scale)
+        calls = []
+        if listen:
+            ax.callbacks.connect("xlim_changed", lambda ax: calls.append(ax.get_xlim()))
+        x = np.linspace(0, 10, 50)
+        for i in range(6):
+            ax.fill_between(x * (i + 1), rng.normal(size=50), i)
+            ax.fill_betweenx(x, -i, rng.normal(size=50) + i)
+        ax.violinplot([rng.normal(size=80) for _ in range(5)])
+        ax.stackplot(x, rng.uniform(size=(3, 50)))
+        out = (ax.dataLim.get_points().tobytes(), ax.get_xlim(), ax.get_ylim(), calls)
+        pixels = canvas(fig)
+        plt.close(fig)
+        return out, pixels
+
+    def test_same_as_matplotlib(self):
+        for listen in (False, True):
+            (ours, ours_px), (theirs, theirs_px) = (self.run_side(mod, plt, listen) for mod, plt in SIDES)
+            self.assertEqual(ours, theirs)
+            self.assertTrue(np.array_equal(ours_px, theirs_px))
+
+    def test_later_limits_see_the_same_view(self):
+        # (on a log scale, the data limits of lines added after the fills go
+        # through the view limits, and their last bits depend on them)
+        rng = np.random.default_rng(22)
+        x = np.exp(rng.normal(size=(300, 20)))
+        sides = []
+        for mod, plt in SIDES:
+            mod.rc_file(RC)
+            fig, ax = plt.subplots()
+            ax.set_yscale("log")
+            ax.violinplot(x)
+            ax.vlines(np.arange(5) + 0.5, 0.05, x.max(0)[:5])
+            sides.append((ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes(),
+                          ax.get_xlim(), ax.get_ylim()))
+            plt.close(fig)
+        self.assertEqual(sides[0], sides[1])
 
 
 class WorkerTests(unittest.TestCase):
