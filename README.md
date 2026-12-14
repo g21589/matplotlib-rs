@@ -22,7 +22,8 @@ import matplotlib.pyplot as plt   # your existing code, unchanged
 
 ## Highlights
 
-- **New in [0.1.0][rn-010].** [Faster imports and bounded caches](#startup-and-memory), fixes for retained figures, and [optional reuse of unchanged Agg frames](#reusing-static-agg-frames).
+- **New in [0.1.1][rn-011].** Pie charts with many wedges and violin plots with many violins build and draw 2.3–2.6× faster, and line-type and mesh charts build up to 1.4× faster ([benchmarks][bench-011]).
+- **[0.1.0][rn-010].** [Faster imports and bounded caches](#startup-and-memory), fixes for retained figures, and [optional reuse of unchanged Agg frames](#reusing-static-agg-frames).
 - **[Grouped boxplots](#grouped-boxplots-from-summary-statistics).** Draw boxes from summary statistics with a shared fill per group and a vertical label for every box.
 - **Drop-in replacement.** It implements the Matplotlib 3.11 API, both `pyplot` and the object-oriented interface. A single call makes `import matplotlib` and `import mpl_toolkits` load matplotlib-rs. You can also run an unmodified script with `python -m matplotlib_rs script.py`.
 - **Identical output.** In every test case, PNG output is pixel-identical to Matplotlib 3.11.2, and SVG, PDF and EPS output matches the reference content.
@@ -56,7 +57,7 @@ If one of these packages is missing, the feature raises an `ImportError` that ex
 **Building from source** needs a stable Rust toolchain and a C compiler (gcc or clang on Linux, MSVC on Windows). pip uses maturin to compile the Rust extension and the bundled qhull:
 
 ```bash
-git clone --branch v0.1.0 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.1.1 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m pip install .
 ```
@@ -382,6 +383,7 @@ See the [CI/CD documentation][ci-doc] for details.
 
 | Version | Highlights |
 | --- | --- |
+| [0.1.1][rn-011] | Faster pie charts, violin plots and data limits |
 | [0.1.0][rn-010] | Faster startup, large-data rendering optimizations, opt-in static redraws and memory fixes |
 | [0.0.9][rn-009] | Grouped boxplots from summary statistics, faster tick layout and glyph rendering |
 | [0.0.8][rn-008] | Windows wheels, CPython 3.14 and 3.15, and improved FreeType compatibility |
@@ -393,7 +395,7 @@ See the [CI/CD documentation][ci-doc] for details.
 | [0.0.2][rn-002] | Faster creation of many boxplots; GitHub Actions CI/CD |
 | [0.0.1][release-001] | First release, with a full validation report |
 
-The distribution version is `0.1.0`. The public API and `matplotlib_rs.__version__` follow Matplotlib 3.11.2.
+The distribution version is `0.1.1`. The public API and `matplotlib_rs.__version__` follow Matplotlib 3.11.2.
 
 ## License
 
@@ -434,6 +436,8 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [rn-005]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.5.md
 [rn-006]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.6.md
 [rn-007]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.7.md
+[rn-011]: https://github.com/g21589/matplotlib-rs/blob/v0.1.1/docs/releases/0.1.1.md
+[bench-011]: https://github.com/g21589/matplotlib-rs/blob/v0.1.1/docs/benchmarks/basic-charts-0.1.1.md
 [rn-010]: https://github.com/g21589/matplotlib-rs/blob/v0.1.0/docs/releases/0.1.0.md
 [bench-startup]: https://github.com/g21589/matplotlib-rs/blob/v0.1.0/docs/benchmarks/startup.md
 [bench-redraw]: https://github.com/g21589/matplotlib-rs/blob/v0.1.0/docs/benchmarks/large-redraw.md
