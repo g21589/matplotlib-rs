@@ -2545,11 +2545,7 @@ class _AxesBase(martist.Artist):
                 collection._set_in_autoscale(True)
             # Make sure viewLim is not stale (mostly to match
             # pre-lazy-autoscale behavior, which is not really better).
-            # matplotlib_rs: unless nothing can tell (see
-            # _datalim_ignores_view); fill_between and violinplot add one
-            # collection after another, and each would autoscale again.
-            if not self._datalim_ignores_view(collection):
-                self._unstale_viewLim()
+            self._unstale_viewLim()
             self._update_collection_limits(collection)
             if autolim != "_datalim_only":
                 self._request_autoscale_view()
@@ -2721,25 +2717,6 @@ class _AxesBase(martist.Artist):
         trf_to_data = patch_trf - self.transData
         xys = trf_to_data.transform(vertices)
         self.update_datalim(xys, updatex=updatex, updatey=updatey)
-
-    def _datalim_ignores_view(self, collection):
-        """
-        Whether bringing the view limits up to date before adding
-        *collection*'s data limits changes nothing that can be seen.
-
-        A `.FillBetweenPolyCollection` in data coordinates gets its data
-        limits through ``transData - transData``, the identity, so they do not
-        depend on the view limits; the limits are requested again right after,
-        and autoscaling computes them from the data limits alone.  Only
-        listeners to the ``*lim_changed`` callbacks could see the skipped
-        intermediate limits.
-        """
-        if (type(collection).get_datalim is not mcoll.FillBetweenPolyCollection.get_datalim
-                or collection.get_transform() is not self.transData):
-            return False
-        listeners = self.callbacks.callbacks
-        return not any(listeners.get(f"{name}lim_changed")
-                       for name in self._axis_names)
 
     def _update_collection_limits(self, collection):
         """Update the data limits for the given collection."""

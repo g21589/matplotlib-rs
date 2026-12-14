@@ -648,10 +648,11 @@ class FillBetweenAutoscaleTests(unittest.TestCase):
     """fill_between collections added one after another, with and without a
     listener to the limits, against Matplotlib."""
 
-    def run_side(self, mod, plt, listen):
+    def run_side(self, mod, plt, listen, scale="linear"):
         mod.rc_file(RC)
         rng = np.random.default_rng(9)
         fig, ax = plt.subplots()
+        ax.set_yscale(scale)
         calls = []
         if listen:
             ax.callbacks.connect("xlim_changed", lambda ax: calls.append(ax.get_xlim()))
@@ -671,6 +672,23 @@ class FillBetweenAutoscaleTests(unittest.TestCase):
             (ours, ours_px), (theirs, theirs_px) = (self.run_side(mod, plt, listen) for mod, plt in SIDES)
             self.assertEqual(ours, theirs)
             self.assertTrue(np.array_equal(ours_px, theirs_px))
+
+    def test_later_limits_see_the_same_view(self):
+        # (on a log scale, the data limits of lines added after the fills go
+        # through the view limits, and their last bits depend on them)
+        rng = np.random.default_rng(22)
+        x = np.exp(rng.normal(size=(300, 20)))
+        sides = []
+        for mod, plt in SIDES:
+            mod.rc_file(RC)
+            fig, ax = plt.subplots()
+            ax.set_yscale("log")
+            ax.violinplot(x)
+            ax.vlines(np.arange(5) + 0.5, 0.05, x.max(0)[:5])
+            sides.append((ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes(),
+                          ax.get_xlim(), ax.get_ylim()))
+            plt.close(fig)
+        self.assertEqual(sides[0], sides[1])
 
 
 class WorkerTests(unittest.TestCase):
