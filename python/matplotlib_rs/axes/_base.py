@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import functools
 import inspect
 import logging
+import math
 from numbers import Real
 from operator import attrgetter
 import re
@@ -16,6 +17,7 @@ import matplotlib_rs as mpl
 from matplotlib_rs import _api, cbook, _docstring, offsetbox
 import matplotlib_rs.artist as martist
 import matplotlib_rs.axis as maxis
+import matplotlib_rs.bezier as mbezier
 from matplotlib_rs.cbook import _OrderedSet, _check_1d, index_of
 import matplotlib_rs.collections as mcoll
 import matplotlib_rs.colors as mcolors
@@ -34,6 +36,69 @@ import matplotlib_rs.transforms as mtransforms
 from matplotlib_rs.axes import _base_rs
 
 _log = logging.getLogger(__name__)
+
+
+# matplotlib_rs: per number of control points, the values BezierSegment
+# computes in __init__ (its ``_orders``, reversed, and binomial coefficients).
+_BEZIER_ORDERS = {N: (np.arange(N), np.arange(N)[::-1],
+                      [math.factorial(N - 1) // (math.factorial(i) * math.factorial(N - 1 - i))
+                       for i in range(N)])
+                  for N in (1, 2, 3, 4)}
+_DERIVATIVE_FACTORS = {n: np.arange(1, n + 1)[:, None] for n in (2, 3)}
+
+
+def _curve_path_points(path):
+    """
+    The points `_AxesBase._update_patch_limits` evaluates on *path* with
+    ``path.iter_bezier`` and `.BezierSegment`, from the same NumPy operations
+    on arrays of the same shapes and layouts, without creating the segment
+    objects: each segment's start, end and axis-aligned extrema.
+    """
+    MOVETO, LINETO = mpath.Path.MOVETO, mpath.Path.LINETO
+    CURVE3, CURVE4, CLOSEPOLY = mpath.Path.CURVE3, mpath.Path.CURVE4, mpath.Path.CLOSEPOLY
+    real_roots_in_01 = mbezier._real_roots_in_01
+    coeff_matrix = mbezier._get_coeff_matrix
+    power_outer = np.power.outer
+    out = []
+    first_vert = None
+    prev_vert = None
+    for verts, code in path.iter_segments(simplify=False):
+        # (as Path.iter_bezier)
+        if first_vert is None:
+            if code != MOVETO:
+                raise ValueError("Malformed path, must start with MOVETO.")
+        if code == MOVETO:
+            first_vert = verts
+            cpoints = np.array([first_vert])
+        elif code == LINETO:
+            cpoints = np.array([prev_vert, verts])
+        elif code == CURVE3:
+            cpoints = np.array([prev_vert, verts[:2], verts[2:]])
+        elif code == CURVE4:
+            cpoints = np.array([prev_vert, verts[:2], verts[2:4], verts[4:]])
+        elif code == CLOSEPOLY:
+            cpoints = np.array([prev_vert, first_vert])
+        elif code == mpath.Path.STOP:
+            return out
+        else:
+            raise ValueError(f"Invalid Path.code_type: {code}")
+        prev_vert = verts[-2:]
+        # (as BezierSegment.__init__, axis_aligned_extrema and __call__)
+        N = cpoints.shape[0]
+        orders, reversed_orders, coeff = _BEZIER_ORDERS[N]
+        px = (cpoints.T * coeff).T
+        n = N - 1
+        if n <= 1:
+            t = np.asarray([0, 1])
+        else:
+            dCj = _DERIVATIVE_FACTORS[n] * (coeff_matrix(n) @ cpoints)[1:]
+            roots = [r for r in map(real_roots_in_01, dCj.T) if len(r) > 0]
+            if roots:
+                t = np.asarray([0, *np.concatenate(roots), 1])
+            else:
+                t = np.asarray([0, 1])
+        out.append((power_outer(1 - t, reversed_orders) * power_outer(t, orders)) @ px)
+    return out
 
 
 def _straight_path_points(path):
@@ -2480,7 +2545,11 @@ class _AxesBase(martist.Artist):
                 collection._set_in_autoscale(True)
             # Make sure viewLim is not stale (mostly to match
             # pre-lazy-autoscale behavior, which is not really better).
-            self._unstale_viewLim()
+            # matplotlib_rs: unless nothing can tell (see
+            # _datalim_ignores_view); fill_between and violinplot add one
+            # collection after another, and each would autoscale again.
+            if not self._datalim_ignores_view(collection):
+                self._unstale_viewLim()
             self._update_collection_limits(collection)
             if autolim != "_datalim_only":
                 self._request_autoscale_view()
@@ -2629,12 +2698,12 @@ class _AxesBase(martist.Artist):
         if vertices is None:
             # Get all vertices on the path
             # Loop through each segment to get extrema for Bezier curve sections
-            vertices = []
-            for curve, code in p.iter_bezier(simplify=False):
-                # Get distance along the curve of any extrema
-                _, dzeros = curve.axis_aligned_extrema()
-                # Calculate vertices of start, end and any extrema in between
-                vertices.append(curve([0, *dzeros, 1]))
+            # matplotlib_rs: the same points as
+            #     for curve, code in p.iter_bezier(simplify=False):
+            #         _, dzeros = curve.axis_aligned_extrema()
+            #         vertices.append(curve([0, *dzeros, 1]))
+            # without creating a BezierSegment for each segment.
+            vertices = _curve_path_points(p)
 
             if len(vertices):
                 vertices = np.vstack(vertices)
@@ -2652,6 +2721,25 @@ class _AxesBase(martist.Artist):
         trf_to_data = patch_trf - self.transData
         xys = trf_to_data.transform(vertices)
         self.update_datalim(xys, updatex=updatex, updatey=updatey)
+
+    def _datalim_ignores_view(self, collection):
+        """
+        Whether bringing the view limits up to date before adding
+        *collection*'s data limits changes nothing that can be seen.
+
+        A `.FillBetweenPolyCollection` in data coordinates gets its data
+        limits through ``transData - transData``, the identity, so they do not
+        depend on the view limits; the limits are requested again right after,
+        and autoscaling computes them from the data limits alone.  Only
+        listeners to the ``*lim_changed`` callbacks could see the skipped
+        intermediate limits.
+        """
+        if (type(collection).get_datalim is not mcoll.FillBetweenPolyCollection.get_datalim
+                or collection.get_transform() is not self.transData):
+            return False
+        listeners = self.callbacks.callbacks
+        return not any(listeners.get(f"{name}lim_changed")
+                       for name in self._axis_names)
 
     def _update_collection_limits(self, collection):
         """Update the data limits for the given collection."""
