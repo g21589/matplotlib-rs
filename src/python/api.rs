@@ -214,6 +214,28 @@ impl PyText {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
+    /// One copy of this text per dict of *props* (applied as `set_many`),
+    /// each mirroring the Python `Text` of *owners* at the same index (a
+    /// weak reference, as `set_owner` takes it).
+    fn copy_many(&self, owners: Vec<Py<PyAny>>, props: Vec<Bound<'_, PyDict>>) -> PyResult<Vec<Self>> {
+        if owners.len() != props.len() {
+            return Err(PyValueError::new_err("copy_many: mismatched lengths"));
+        }
+        let style = self.lk().clone();
+        owners
+            .into_iter()
+            .zip(props)
+            .map(|(owner, d)| {
+                let mut t = style.clone();
+                t.owner = Some(super::foreign::owner_ref(owner));
+                for (k, v) in d.iter() {
+                    text_set(&mut t, &k.extract::<String>()?, &v)?;
+                }
+                Ok(PyText { inner: shared(t) })
+            })
+            .collect()
+    }
+
     fn ident(&self) -> usize {
         Arc::as_ptr(&self.inner) as usize
     }
@@ -535,6 +557,38 @@ impl PyPatch {
                 Self { inner: shared(patch) }
             })
             .collect())
+    }
+
+    /// A fingerprint of the patch's state, for tests (unlike a text's
+    /// ``state_hash``, `_rs_refresh` does not use it).
+    fn state_digest(&self) -> u64 {
+        super::model::state_hash(&*self.lk())
+    }
+
+    /// One `copy_with_path` per (vertices, codes) pair of *paths*, each
+    /// with the dict of *props* at the same index applied as `set_many`.
+    fn copy_many_with(
+        &self,
+        paths: Vec<(Vec<[f64; 2]>, Option<Vec<u8>>)>,
+        props: Vec<Bound<'_, PyDict>>,
+    ) -> PyResult<Vec<Self>> {
+        if paths.len() != props.len() {
+            return Err(PyValueError::new_err("copy_many_with: mismatched lengths"));
+        }
+        let style = self.lk().clone();
+        paths
+            .into_iter()
+            .zip(props)
+            .map(|((verts, codes), d)| {
+                let mut patch = style.clone();
+                patch.kind =
+                    PatchKind::Generic { path: Arc::new(path_from_parts(verts, codes)), patch_transform: None };
+                for (k, v) in d.iter() {
+                    patch_set(&mut patch, &k.extract::<String>()?, &v)?;
+                }
+                Ok(Self { inner: shared(patch) })
+            })
+            .collect()
     }
 
     /// Copy a PathPatch's style with independent replacement geometry.
