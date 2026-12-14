@@ -8,6 +8,7 @@ and against Matplotlib:
 - the clip transform artists of an Axes share;
 - path collections whose transforms are one array, drawn on several threads;
 - lines whose data, path and visible part share one buffer;
+- data limits from one pass over a path's vertices in the Rust core;
 - the worker threads after a fork and with drawing threads.
 """
 import gc
@@ -575,6 +576,76 @@ class LineTests(unittest.TestCase):
 
 def _draw_in_child(fig, queue):
     queue.put(canvas(fig).tobytes())
+
+
+class DataLimitTests(unittest.TestCase):
+    """`Bbox.update_from_path` against the NumPy reductions it replaces and
+    against Matplotlib, bit for bit."""
+
+    SPECIALS = np.array([0.0, -0.0, np.nan, -np.nan, np.inf, -np.inf,
+                         5e-324, -5e-324, 1e308, -1e308])
+
+    @staticmethod
+    def numpy_result(bbox, path, ignore, updatex, updatey):
+        if ignore:
+            points = np.array([[np.inf, np.inf], [-np.inf, -np.inf]])
+            minpos = np.array([np.inf, np.inf])
+        else:
+            points, minpos = bbox._points.copy(), bbox._minpos.copy()
+        rs.transforms.Bbox._update_extents_numpy(path, points, minpos, updatex, updatey)
+        out_points, out_minpos = bbox._points.copy(), bbox._minpos.copy()
+        if np.any(points != bbox._points) or np.any(minpos != bbox._minpos):
+            if updatex:
+                out_points[:, 0], out_minpos[0] = points[:, 0], minpos[0]
+            if updatey:
+                out_points[:, 1], out_minpos[1] = points[:, 1], minpos[1]
+        return out_points, out_minpos
+
+    def test_same_bits_as_numpy(self):
+        rng = np.random.default_rng(7)
+        fallbacks = 0
+        for _ in range(3000):
+            n = int(rng.integers(1, 40))
+            v = rng.normal(scale=10.0 ** rng.integers(-3, 4), size=(n, 2))
+            if rng.random() < 0.7:
+                k = int(rng.integers(1, n + 1))
+                v.flat[rng.integers(0, 2 * n, size=k)] = rng.choice(self.SPECIALS, size=k)
+            if rng.random() < 0.3:
+                v = np.abs(v)
+            if rng.random() < 0.2:
+                v = np.asfortranarray(v)
+            bbox = rs.transforms.Bbox([[rng.normal(), rng.normal()],
+                                       [rng.normal() + 3, rng.normal() + 3]])
+            bbox._minpos[:] = rng.choice([np.inf, 0.5, 2.0], size=2)
+            ignore, updatex, updatey = (bool(rng.random() < p) for p in (0.5, 0.85, 0.85))
+            if not (updatex or updatey):
+                continue
+            path = rs.path.Path(v)
+            fallbacks += _path.vertex_extents(v) is None
+            want = self.numpy_result(bbox, path, ignore, updatex, updatey)
+            bbox.update_from_path(path, ignore=ignore, updatex=updatex, updatey=updatey)
+            self.assertEqual(want[0].tobytes(), bbox._points.tobytes(), v)
+            self.assertEqual(want[1].tobytes(), bbox._minpos.tobytes(), v)
+        self.assertGreater(fallbacks, 0)  # both zero signs took the NumPy path
+
+    def test_same_limits_as_matplotlib(self):
+        rng = np.random.default_rng(3)
+        x = np.linspace(-0.0, 5.0, 1000)
+        y = rng.normal(size=1000)
+        y[::97] = np.nan
+        y[5] = np.inf
+        limits = []
+        for mod, plt in SIDES:
+            mod.rc_file(RC)
+            fig, ax = plt.subplots()
+            ax.plot(x, y)
+            ax.step(x, y + 1)
+            ax.fill_between(x, 0, np.abs(y))
+            ax.set_yscale("log")
+            limits.append((ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes(),
+                           ax.get_xlim(), ax.get_ylim()))
+            plt.close(fig)
+        self.assertEqual(limits[0], limits[1])
 
 
 class WorkerTests(unittest.TestCase):

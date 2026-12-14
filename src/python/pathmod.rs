@@ -208,6 +208,82 @@ fn is_sorted_and_has_non_nan(array: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(sorted_and_has_non_nan(a.as_array()))
 }
 
+/// Extents of one column of vertices, over the rows where both coordinates
+/// are finite: `(min, max, smallest positive)`, with `inf`, `-inf` and `inf`
+/// when there is no such value.
+#[derive(Clone, Copy)]
+struct Extent {
+    min: f64,
+    max: f64,
+    minpos: f64,
+    pos_zero: bool,
+    neg_zero: bool,
+}
+
+impl Extent {
+    const EMPTY: Extent = Extent { min: f64::INFINITY, max: f64::NEG_INFINITY, minpos: f64::INFINITY, pos_zero: false, neg_zero: false };
+
+    #[inline]
+    fn add(&mut self, v: f64) {
+        if v < self.min {
+            self.min = v;
+        }
+        if v > self.max {
+            self.max = v;
+        }
+        if v > 0.0 {
+            if v < self.minpos {
+                self.minpos = v;
+            }
+        } else if v == 0.0 {
+            if v.is_sign_negative() {
+                self.neg_zero = true;
+            } else {
+                self.pos_zero = true;
+            }
+        }
+    }
+
+    /// NumPy's minimum and maximum may return either zero when a column
+    /// holds both `0.0` and `-0.0`; only then do the results depend on how
+    /// the reduction is done.
+    fn ambiguous(&self) -> bool {
+        self.pos_zero && self.neg_zero
+    }
+}
+
+/// The extents that `Bbox.update_from_path` computes with NumPy, for rows of
+/// `vertices` whose two coordinates are both finite.
+fn extents(vertices: numpy::ndarray::ArrayView2<'_, f64>) -> (Extent, Extent) {
+    let (mut x, mut y) = (Extent::EMPTY, Extent::EMPTY);
+    for row in vertices.rows() {
+        let (vx, vy) = (row[0], row[1]);
+        if vx.is_finite() && vy.is_finite() {
+            x.add(vx);
+            y.add(vy);
+        }
+    }
+    (x, y)
+}
+
+/// `vertex_extents(vertices)`: for a float64 array of shape ``(N, 2)``,
+/// return ``(minx, maxx, minposx, miny, maxy, minposy)`` over the rows whose
+/// coordinates are both finite, as ``Bbox.update_from_path`` computes them,
+/// or ``None`` when a column holds both signs of zero.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn vertex_extents(py: Python<'_>, vertices: PyReadonlyArray2<'_, f64>) -> PyResult<Option<(f64, f64, f64, f64, f64, f64)>> {
+    let view = vertices.as_array();
+    if view.ncols() != 2 {
+        return Err(PyValueError::new_err("vertex_extents: vertices must have shape (N, 2)"));
+    }
+    let (x, y) = if view.nrows() > 4096 { py.detach(|| extents(view)) } else { extents(view) };
+    if x.ambiguous() || y.ambiguous() {
+        return Ok(None);
+    }
+    Ok(Some((x.min, x.max, x.minpos, y.min, y.max, y.minpos)))
+}
+
 fn snap_mode_from(obj: &Bound<'_, PyAny>) -> PyResult<SnapMode> {
     if obj.is_none() {
         return Ok(SnapMode::Auto);
@@ -684,6 +760,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_function(wrap_pyfunction!(count_bboxes_overlapping_bbox, &sub)?)?;
     sub.add_function(wrap_pyfunction!(legend_badness, &sub)?)?;
     sub.add_function(wrap_pyfunction!(is_sorted_and_has_non_nan, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(vertex_extents, &sub)?)?;
     sub.add_function(wrap_pyfunction!(cleanup_path, &sub)?)?;
     sub.add_function(wrap_pyfunction!(convert_path_to_polygons, &sub)?)?;
     sub.add_function(wrap_pyfunction!(get_path_collection_extents, &sub)?)?;
@@ -697,4 +774,57 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_function(wrap_pyfunction!(convert_to_string, &sub)?)?;
     m.add_submodule(&sub)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extents;
+    use numpy::ndarray::Array2;
+
+    fn reference(col: &[f64]) -> (f64, f64, f64) {
+        let min = col.iter().copied().fold(f64::INFINITY, |a, v| if v < a { v } else { a });
+        let max = col.iter().copied().fold(f64::NEG_INFINITY, |a, v| if v > a { v } else { a });
+        let minpos = col.iter().copied().filter(|&v| v > 0.0).fold(f64::INFINITY, |a, v| if v < a { v } else { a });
+        (min, max, minpos)
+    }
+
+    #[test]
+    fn extents_skip_rows_with_a_non_finite_coordinate() {
+        let rows = [
+            [1.5, -2.0],
+            [f64::NAN, 100.0],
+            [-3.0, f64::INFINITY],
+            [7.25e-300, 4.0],
+            [2.0, 0.0],
+            [f64::NEG_INFINITY, -50.0],
+            [-0.0, 3.0],
+        ];
+        let a = Array2::from_shape_vec((rows.len(), 2), rows.iter().flatten().copied().collect()).unwrap();
+        let (x, y) = extents(a.view());
+        let keep: Vec<[f64; 2]> = rows.iter().copied().filter(|r| r[0].is_finite() && r[1].is_finite()).collect();
+        let xs: Vec<f64> = keep.iter().map(|r| r[0]).collect();
+        let ys: Vec<f64> = keep.iter().map(|r| r[1]).collect();
+        let (rx, ry) = (reference(&xs), reference(&ys));
+        for (got, want) in [(x.min, rx.0), (x.max, rx.1), (x.minpos, rx.2), (y.min, ry.0), (y.max, ry.1), (y.minpos, ry.2)] {
+            assert_eq!(got.to_bits(), want.to_bits());
+        }
+        assert!(!x.ambiguous() && !y.ambiguous());
+    }
+
+    #[test]
+    fn both_zero_signs_are_reported() {
+        let a = Array2::from_shape_vec((3, 2), vec![0.0, 1.0, -0.0, 2.0, 1.0, 0.0]).unwrap();
+        let (x, y) = extents(a.view());
+        assert!(x.ambiguous());
+        assert!(!y.ambiguous());
+    }
+
+    #[test]
+    fn empty_and_all_non_finite() {
+        let a = Array2::from_shape_vec((2, 2), vec![f64::NAN, 1.0, 2.0, f64::NAN]).unwrap();
+        let (x, y) = extents(a.view());
+        for e in [x, y] {
+            assert_eq!((e.min, e.max, e.minpos), (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY));
+        }
+    }
 }
