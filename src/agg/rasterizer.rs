@@ -126,6 +126,77 @@ pub struct CellsAa {
     npending: usize,
     deferring: bool,
     rect: Option<Rectilinear>,
+    /// Scratch space of `sort_cells` for rows with many cells.
+    acc: RowAccumulator,
+}
+
+/// Rows with at least this many cells are merged by `RowAccumulator`
+/// instead of being sorted by comparison.
+const MERGE_MIN_CELLS: usize = 32;
+
+/// Sums the cells of one scanline by x in a dense table, as the sweep would
+/// sum them, and writes back one cell per x that had cells, in order of x.
+///
+/// `sweep_cells` adds up consecutive cells of equal x before acting on them,
+/// and the order in which they are added does not matter (wrapping integer
+/// additions), so a row of such merged cells gives the same spans and covers
+/// as the row sorted by x: every x that had a cell keeps one (also when its
+/// contributions cancel), with the same sums.  The table is indexed by
+/// x - (the row's smallest x), so it is used only when the row's cells are
+/// dense enough in x; then this is linear in the number of cells where
+/// sorting is not.
+#[derive(Default)]
+struct RowAccumulator {
+    /// (stamp, cover, area) for each x of the row: the entry belongs to the
+    /// current row only if its stamp is `stamp`, so the table is never
+    /// cleared between rows.
+    table: Vec<(u32, i32, i32)>,
+    stamp: u32,
+}
+
+impl RowAccumulator {
+    /// Merge *row* in place; returns the number of cells it now has, or
+    /// None (row unchanged) if its x range is too wide for the table.
+    fn merge_row(&mut self, row: &mut [Cell]) -> Option<usize> {
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for c in row.iter() {
+            lo = lo.min(c.x);
+            hi = hi.max(c.x);
+        }
+        let range = (hi as i64 - lo as i64 + 1) as usize;
+        if range > row.len().saturating_mul(4) {
+            return None;
+        }
+        if self.table.len() < range {
+            self.table.resize(range, (0, 0, 0));
+        }
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            // (stamps wrapped around: forget the old ones)
+            self.table.iter_mut().for_each(|e| e.0 = 0);
+            self.stamp = 1;
+        }
+        let stamp = self.stamp;
+        let table = &mut self.table[..range];
+        for c in row.iter() {
+            let e = &mut table[(c.x - lo) as usize];
+            if e.0 == stamp {
+                e.1 = e.1.wrapping_add(c.cover);
+                e.2 = e.2.wrapping_add(c.area);
+            } else {
+                *e = (stamp, c.cover, c.area);
+            }
+        }
+        let y = row[0].y;
+        let mut m = 0;
+        for (i, e) in table.iter().enumerate() {
+            if e.0 == stamp {
+                row[m] = Cell { x: lo + i as i32, y, cover: e.1, area: e.2 };
+                m += 1;
+            }
+        }
+        Some(m)
+    }
 }
 
 impl Default for CellsAa {
@@ -150,6 +221,7 @@ impl CellsAa {
             npending: 0,
             deferring: true,
             rect: None,
+            acc: RowAccumulator::default(),
         }
     }
 
@@ -583,10 +655,19 @@ impl CellsAa {
             self.sorted_cells[(sy.0 + sy.1) as usize] = *c;
             sy.1 += 1;
         }
-        for &(s, n) in &self.sorted_y {
-            if n > 1 {
-                self.sorted_cells[s as usize..(s + n) as usize].sort_unstable_by_key(|c| c.x);
+        for sy in self.sorted_y.iter_mut() {
+            let (s, n) = (sy.0 as usize, sy.1 as usize);
+            if n <= 1 {
+                continue;
             }
+            let row = &mut self.sorted_cells[s..s + n];
+            if n >= MERGE_MIN_CELLS {
+                if let Some(m) = self.acc.merge_row(row) {
+                    sy.1 = m as u32;
+                    continue;
+                }
+            }
+            row.sort_unstable_by_key(|c| c.x);
         }
         self.sorted = true;
     }
@@ -1232,6 +1313,131 @@ mod tests {
             p.close_polygon();
         }
         p
+    }
+
+    /// Cells summed by x, in order of x: what `sweep_cells` acts on.
+    fn summed(cells: &[Cell]) -> Vec<(i32, i32, i32)> {
+        let mut v: Vec<Cell> = cells.to_vec();
+        v.sort_by_key(|c| c.x);
+        let mut out: Vec<(i32, i32, i32)> = Vec::new();
+        for c in v {
+            match out.last_mut() {
+                Some(l) if l.0 == c.x => {
+                    l.1 = l.1.wrapping_add(c.cover);
+                    l.2 = l.2.wrapping_add(c.area);
+                }
+                _ => out.push((c.x, c.cover, c.area)),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn row_merge_matches_sort() {
+        let mut rng = Lcg(20261213);
+        let mut acc = RowAccumulator::default();
+        let (mut merged, mut declined) = (0, 0);
+        for _ in 0..20000 {
+            let n = 1 + (rng.next() * 300.0) as usize;
+            let lo = rng.range(-1000.0, 1000.0) as i32;
+            let width = 1 + (rng.next() * n as f64 * 6.0) as i32;
+            let mut row: Vec<Cell> = (0..n)
+                .map(|_| {
+                    let x = lo + (rng.next() * width as f64) as i32;
+                    let cover = rng.range(-300.0, 300.0) as i32;
+                    // some contributions cancel exactly, some overflow
+                    let area = match (rng.next() * 3.0) as u32 {
+                        0 => -cover * 2,
+                        1 => (rng.next() * u32::MAX as f64) as u32 as i32,
+                        _ => rng.range(-512.0, 512.0) as i32,
+                    };
+                    Cell { x, y: 7, cover, area }
+                })
+                .collect();
+            let want = summed(&row);
+            let before: Vec<(i32, i32, i32)> = row.iter().map(|c| (c.x, c.cover, c.area)).collect();
+            match acc.merge_row(&mut row) {
+                Some(m) => {
+                    merged += 1;
+                    let got: Vec<(i32, i32, i32)> = row[..m].iter().map(|c| (c.x, c.cover, c.area)).collect();
+                    assert_eq!(got, want);
+                    assert!(row[..m].iter().all(|c| c.y == 7));
+                }
+                None => {
+                    declined += 1;
+                    let after: Vec<(i32, i32, i32)> = row.iter().map(|c| (c.x, c.cover, c.area)).collect();
+                    assert_eq!(after, before);
+                }
+            }
+        }
+        assert!(merged > 5000 && declined > 2000, "{merged} merged, {declined} declined");
+    }
+
+    #[test]
+    fn dense_rows_render_as_sorted() {
+        // Many edges crossing the same rows (merged rows) against the same
+        // path drawn per edge in random order.  A path with many short
+        // edges per row: a jagged polygon and a stroked polyline.
+        let mut rng = Lcg(77);
+        for round in 0..200 {
+            let n = 50 + (rng.next() * 400.0) as usize;
+            let pts: Vec<(f64, f64)> = (0..n)
+                .map(|k| (k as f64 * rng.range(0.05, 0.6), rng.coord(0.0, 40.0)))
+                .collect();
+            let rule = if round % 2 == 0 { FillingRule::NonZero } else { FillingRule::EvenOdd };
+            let draw = |ras: &mut RasterizerScanlineAa| {
+                if round % 3 == 0 {
+                    let mut s = conv_stroke(polygon(&pts, false));
+                    s.generator.width(1.5);
+                    ras.add_path(&mut s)
+                } else {
+                    ras.add_path(&mut polygon(&pts, true))
+                }
+            };
+            let mut ras = RasterizerScanlineAa::new();
+            ras.filling_rule(rule);
+            draw(&mut ras);
+            let rows = sweep(&mut ras, &mut ScanlineU8::new(None));
+            // reference: the same cells, each row summed after a plain sort
+            let mut ras = RasterizerScanlineAa::new();
+            ras.filling_rule(rule);
+            draw(&mut ras);
+            assert!(ras.rewind_scanlines());
+            let mut want = Vec::new();
+            let mut sl = ScanlineU8::new(None);
+            sl.reset(ras.min_x(), ras.max_x());
+            for y in ras.min_y()..=ras.max_y() {
+                // the row's raw cells, sorted by x and not merged
+                let mut cells: Vec<Cell> = ras.outline.cells.iter().copied().filter(|c| c.y == y).collect();
+                cells.sort_by_key(|c| c.x);
+                if ras.outline.scanline_cells(y).len() < cells.len() {
+                    MERGED_ROWS.with(|c| c.set(c.get() + 1));
+                }
+                sl.reset_spans();
+                ras.sweep_cells(&cells, &mut sl);
+                if sl.num_spans() > 0 {
+                    sl.finalize(y);
+                    let covers = sl.covers();
+                    let spans: Vec<(i32, i32, Vec<u8>)> = sl
+                        .spans()
+                        .iter()
+                        .map(|s| {
+                            let n = if s.len < 0 { 1 } else { s.len as usize };
+                            let c = covers.get(s.cover_idx as usize..s.cover_idx as usize + n);
+                            (s.x, s.len, c.map(|c| c.to_vec()).unwrap_or_else(|| vec![255; n]))
+                        })
+                        .collect();
+                    want.push((y, spans));
+                }
+            }
+            assert_eq!(rows[1..].to_vec(), want, "round {round}");
+        }
+        let merged = MERGED_ROWS.with(|c| c.get());
+        assert!(merged > 2000, "{merged} merged rows");
+    }
+
+    thread_local! {
+        static MERGED_ROWS: StdCell<usize> = const { StdCell::new(0) };
     }
 
     #[test]
