@@ -11,8 +11,11 @@ and against Matplotlib:
 - patch data limits without a BezierSegment per segment;
 - fill_between collections added one after another;
 - data limits from one pass over a path's vertices in the Rust core;
+- pie wedges and labels copied from a styled prototype;
+- violin bodies copied from a styled prototype;
 - the worker threads after a fork and with drawing threads.
 """
+import enum
 import gc
 import io
 import multiprocessing
@@ -760,6 +763,290 @@ class FillBetweenAutoscaleTests(unittest.TestCase):
                           ax.get_xlim(), ax.get_ylim()))
             plt.close(fig)
         self.assertEqual(sides[0], sides[1])
+
+
+def pie_cases():
+    rng = np.random.default_rng(21)
+    x = rng.uniform(1, 2, 30)
+    labels = [f"w{i}" for i in range(30)]
+    explode = np.where(np.arange(30) % 4 == 0, 0.1, 0.0)
+    return {
+        "default": lambda ax: ax.pie(x),
+        "labels": lambda ax: ax.pie(x, labels=labels, autopct="%1.0f%%", rotatelabels=True),
+        "styles": lambda ax: ax.pie(x, explode=explode, colors=["C1", (0.2, 0.4, 0.6), "#abc"],
+                                    hatch=["/", "", "x", "o"], labels=labels),
+        "donut": lambda ax: ax.pie(
+            x, labels=list(range(30)), startangle=90, counterclock=False, labeldistance=1.1,
+            wedgeprops=dict(width=0.3, edgecolor="w", lw=2, alpha=0.6),
+            textprops=dict(color="0.3", size=7), autopct=lambda p: f"{p:.1f}"),
+        "frame": lambda ax: ax.pie(x / x.sum() / 1.5, normalize=False, frame=True, center=(1, -2),
+                                   radius=2, wedgeprops=dict(fill=False, linestyle="--")),
+        "format": lambda ax: ax.pie_label(ax.pie(x, labeldistance=None), "{absval:.1f} ({frac:.0%})",
+                                          distance=0.7),
+        "half": lambda ax: ax.pie([5, 1, 1, 1, 1, 1, 1, 1, 1, 1], labels=list("abcdefghij")),
+        "few": lambda ax: ax.pie([1, 2, 3], labels=["a", "b", "c"]),
+        "facecolor": lambda ax: ax.pie(x, wedgeprops=dict(facecolor="r")),
+        "shadow": lambda ax: ax.pie(x[:12], shadow=True),
+    }
+
+
+def _same_value(test, a, b, where):
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        test.assertEqual((a.dtype, a.shape, a.tobytes()), (b.dtype, b.shape, b.tobytes()), where)
+    elif isinstance(a, rs.path.Path):
+        _same_value(test, a.vertices, b.vertices, where)
+        _same_value(test, a.codes, b.codes, where)
+    elif isinstance(a, rs.font_manager.FontProperties):
+        test.assertEqual(a, b, where)
+    elif isinstance(a, (type(None), bool, int, float, str, tuple, np.generic)):
+        test.assertEqual((type(a), repr(a)), (type(b), repr(b)), where)
+    else:
+        test.assertIs(type(a), type(b), where)
+
+
+class PieArtistTests(unittest.TestCase):
+    """Pie wedges and labels copied from a prototype (`axes._pie`), against
+    the loops creating each one and against Matplotlib."""
+
+    def run_case(self, plot, fast, change=False):
+        from matplotlib_rs.axes import _pie
+        rs.rc_file(RC)
+        saved = _pie.MIN_ARTISTS
+        _pie.MIN_ARTISTS = saved if fast else 10 ** 9
+        try:
+            fig, ax = rplt.subplots(figsize=(5, 4), dpi=60)
+            plot(ax)
+        finally:
+            _pie.MIN_ARTISTS = saved
+        children = list(ax._children)
+        limits = (ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes(),
+                  ax.ignore_existing_data_limits, ax.get_xlim(), ax.get_ylim())
+        if change:
+            wedges = [a for a in children if isinstance(a, rs.patches.Wedge)]
+            texts = [a for a in children if isinstance(a, rs.text.Text)]
+            wedges[1].set_facecolor("k")
+            wedges[2].remove()
+            if texts:
+                texts[0].set_fontsize(15)
+                texts[1].set_rotation(30)
+        return fig, ax, children, limits
+
+    def test_same_artists_as_the_loops(self):
+        for name, plot in pie_cases().items():
+            fig1, ax1, fast, lim1 = self.run_case(plot, True)
+            fig2, ax2, slow, lim2 = self.run_case(plot, False)
+            self.assertEqual(lim1, lim2, name)
+            self.assertEqual([type(a) for a in fast], [type(a) for a in slow], name)
+            for a, b in zip(fast, slow):
+                # (a copy creates its callback registry on first use)
+                self.assertEqual(set(a.__dict__) - {"_callbacks"}, set(b.__dict__) - {"_callbacks"}, name)
+                for k in set(a.__dict__) - {"_callbacks"}:
+                    _same_value(self, a.__dict__[k], b.__dict__[k], f"{name}: {k}")
+                self.assertIs(a._remove_method.__self__, ax1._children)
+                if type(a) not in (rs.patches.Wedge, rs.text.Text):
+                    continue  # (e.g. shadows, which follow their wedge when drawn)
+                # The Rust handle holds the state a full synchronisation gives.
+                h = a._h
+                before = h.state_digest() if hasattr(h, "state_digest") else h.state_hash()
+                a._rs_sync()
+                after = h.state_digest() if hasattr(h, "state_digest") else h.state_hash()
+                self.assertEqual(before, after, f"{name}: {a}")
+            # Mutable attributes are not shared by artists the loop keeps apart.
+            for kind in (rs.patches.Wedge, rs.text.Text):
+                fa = [a for a in fast if type(a) is kind]
+                sa = [a for a in slow if type(a) is kind]
+                for k in (fa[0].__dict__ if len(fa) > 1 else ()):
+                    if k in ("clipbox", "_remove_method", "_rs_switch"):
+                        continue  # (copies share these, as bar's do)
+                    if isinstance(sa[0].__dict__[k], (type(None), bool, int, float, str, tuple,
+                                                      np.generic, enum.Enum)):
+                        continue  # (immutable)
+                    self.assertEqual(fa[0].__dict__[k] is fa[1].__dict__[k],
+                                     sa[0].__dict__[k] is sa[1].__dict__[k], f"{name}: {k}")
+            self.assertTrue(np.array_equal(canvas(fig1), canvas(fig2)), name)
+            rplt.close(fig1)
+            rplt.close(fig2)
+
+    def test_changed_artists_draw_as_the_loops(self):
+        for name, plot in pie_cases().items():
+            fig1, *_ = self.run_case(plot, True, change=True)
+            fig2, *_ = self.run_case(plot, False, change=True)
+            self.assertTrue(np.array_equal(canvas(fig1), canvas(fig2)), name)
+            rplt.close(fig1)
+            rplt.close(fig2)
+
+    def test_the_copies_are_used(self):
+        from matplotlib_rs.axes import _pie
+        calls = []
+        saved = {fn: getattr(_pie, fn) for fn in ("wedges", "texts")}
+        for fn, orig in saved.items():
+            def spy(*args, _orig=orig, _fn=fn):
+                out = _orig(*args)
+                calls.append((_fn, out is not None))
+                return out
+            setattr(_pie, fn, spy)
+        try:
+            for name in ("labels", "few", "facecolor", "shadow"):
+                calls.clear()
+                fig, *_ = self.run_case(pie_cases()[name], True)
+                rplt.close(fig)
+                expected = {"labels": [("wedges", True), ("texts", True), ("texts", True)],
+                            "few": [("wedges", False), ("texts", False)],
+                            "facecolor": [("wedges", False), ("texts", True)],
+                            "shadow": [("texts", True)]}[name]
+                self.assertEqual(calls, expected, name)
+        finally:
+            for fn, orig in saved.items():
+                setattr(_pie, fn, orig)
+
+    def test_error_adds_the_wedges_before(self):
+        sides = []
+        for mod, plt in SIDES:
+            mod.rc_file(RC)
+            fig, ax = plt.subplots()
+            colors = ["r"] * 10 + ["not a color"]
+            with self.assertRaises(ValueError):
+                ax.pie(np.ones(20), colors=colors)
+            sides.append((len(ax.patches), ax.dataLim.get_points().tobytes()))
+            plt.close(fig)
+        self.assertEqual(sides[0], sides[1])
+
+    def test_same_as_matplotlib(self):
+        for name, plot in pie_cases().items():
+            sides = []
+            for mod, plt in SIDES:
+                fig, ax, _ = figure(mod, plt, plot)
+                sides.append(((ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes(),
+                               ax.get_xlim(), ax.get_ylim()), canvas(fig)))
+                plt.close(fig)
+            self.assertEqual(sides[0][0], sides[1][0], name)
+            self.assertTrue(np.array_equal(sides[0][1], sides[1][1]), name)
+
+
+def violin_cases():
+    rng = np.random.default_rng(22)
+    x = rng.normal(size=(300, 20))
+    return {
+        "default": lambda ax: ax.violinplot(x),
+        "horizontal": lambda ax: ax.violinplot(
+            x, orientation="horizontal", showmeans=True, showmedians=True,
+            quantiles=[[0.1, 0.9]] * 20, widths=np.linspace(0.3, 0.9, 20)),
+        "colors": lambda ax: ax.violinplot(
+            x, positions=np.arange(20) * 0.5 - 3, facecolor=["C1", (0.2, 0.4, 0.6, 0.5), "#abc"],
+            linecolor="k"),
+        "log": lambda ax: (ax.set_yscale("log"), ax.violinplot(np.exp(x)))[1],
+        "after": lambda ax: (ax.plot([0, 30], [-5, 1]), ax.set_xscale("symlog"),
+                             ax.violinplot(x, showmeans=True))[2],
+        "shared": lambda ax: (ax.twinx(), ax.violinplot(x))[1],
+        "low": lambda ax: ax.violinplot(x, side="low"),
+        "few": lambda ax: ax.violinplot(x[:, :3]),
+        "units": lambda ax: (ax.plot(["a", "b"], [0, 1]), ax.violinplot(x[:, :10] + 1))[1],
+    }
+
+
+class ViolinBodyTests(unittest.TestCase):
+    """Violin bodies copied from a prototype (`axes._violin`), against the
+    loop filling each one and against Matplotlib."""
+
+    def run_case(self, plot, fast, change=False):
+        from matplotlib_rs.axes import _violin
+        rs.rc_file(RC)
+        saved = _violin.MIN_BODIES
+        _violin.MIN_BODIES = saved if fast else 10 ** 9
+        try:
+            fig, ax = rplt.subplots(figsize=(5, 4), dpi=60)
+            try:
+                bodies = plot(ax)["bodies"]
+            except (TypeError, ValueError) as error:
+                bodies = error
+        finally:
+            _violin.MIN_BODIES = saved
+        children = list(ax._children)
+        limits = (ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes(),
+                  ax.ignore_existing_data_limits, ax.get_xlim(), ax.get_ylim())
+        if change and not isinstance(bodies, Exception):
+            bodies[0].set_edgecolor("r")
+            bodies[1].set_facecolor("k")
+            bodies[2].remove()
+            bodies[-1].set_alpha(1)
+            bodies[-2].set_array([0.5])
+            bodies[-2].set_clim(0, 1)
+        return fig, ax, children, limits
+
+    def test_same_artists_as_the_loop(self):
+        kind = rs.collections.FillBetweenPolyCollection
+        for name, plot in violin_cases().items():
+            fig1, ax1, fast, lim1 = self.run_case(plot, True)
+            fig2, ax2, slow, lim2 = self.run_case(plot, False)
+            self.assertEqual(lim1, lim2, name)
+            self.assertEqual([type(a) for a in fast], [type(a) for a in slow], name)
+            for a, b in zip(fast, slow):
+                if type(a) is not kind:
+                    continue
+                # (a copy creates its callback registry on first use)
+                self.assertEqual(set(a.__dict__) - {"_callbacks"}, set(b.__dict__) - {"_callbacks"}, name)
+                for k in set(a.__dict__) - {"_callbacks"}:
+                    _same_value(self, a.__dict__[k], b.__dict__[k], f"{name}: {k}")
+                self.assertIs(a._remove_method.__self__, ax1._children)
+            # Mutable attributes are not shared by bodies the loop keeps apart.
+            fa = [a for a in fast if type(a) is kind]
+            sa = [a for a in slow if type(a) is kind]
+            for k in (fa[0].__dict__ if len(fa) > 1 else ()):
+                if k in ("clipbox", "_remove_method", "_rs_switch", "_callbacks"):
+                    continue  # (copies share these, as bar's do)
+                if isinstance(sa[0].__dict__[k], (type(None), bool, int, float, str, tuple,
+                                                  np.generic, enum.Enum)):
+                    continue  # (immutable)
+                self.assertEqual(fa[0].__dict__[k] is fa[1].__dict__[k],
+                                 sa[0].__dict__[k] is sa[1].__dict__[k], f"{name}: {k}")
+            for a in fa:
+                # (each body's colorizer notifies that body)
+                bound = a._colorizer.callbacks.callbacks["changed"][a._id_colorizer]()
+                self.assertIs(bound.__self__, a, name)
+            self.assertTrue(np.array_equal(canvas(fig1), canvas(fig2)), name)
+            rplt.close(fig1)
+            rplt.close(fig2)
+
+    def test_changed_bodies_draw_as_the_loop(self):
+        for name, plot in violin_cases().items():
+            fig1, *_ = self.run_case(plot, True, change=True)
+            fig2, *_ = self.run_case(plot, False, change=True)
+            self.assertTrue(np.array_equal(canvas(fig1), canvas(fig2)), name)
+            rplt.close(fig1)
+            rplt.close(fig2)
+
+    def test_the_copies_are_used(self):
+        from matplotlib_rs.axes import _violin
+        calls = []
+        orig = _violin.bodies
+
+        def spy(*args):
+            out = orig(*args)
+            calls.append(out is not None)
+            return out
+        _violin.bodies = spy
+        try:
+            for name, expected in [("default", True), ("horizontal", True), ("colors", True),
+                                   ("log", True), ("after", True), ("shared", False),
+                                   ("low", False), ("few", False),
+                                   ("units", False)]:
+                calls.clear()
+                fig, *_ = self.run_case(violin_cases()[name], True)
+                rplt.close(fig)
+                self.assertEqual(calls, [expected], name)
+        finally:
+            _violin.bodies = orig
+
+    def test_same_as_matplotlib(self):
+        for name, plot in violin_cases().items():
+            sides = []
+            for mod, plt in SIDES:
+                fig, ax, _ = figure(mod, plt, plot)
+                sides.append(((ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes(),
+                               ax.get_xlim(), ax.get_ylim()), canvas(fig)))
+                plt.close(fig)
+            self.assertEqual(sides[0][0], sides[1][0], name)
+            self.assertTrue(np.array_equal(sides[0][1], sides[1][1]), name)
 
 
 class WorkerTests(unittest.TestCase):
