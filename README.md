@@ -154,6 +154,8 @@ The biggest gains come where Matplotlib creates one Python object per element, s
 
 **Large boxplots.** A single `boxplot` call with 50,000 boxes takes 158.5 s to build and draw in Matplotlib and 0.53 s in matplotlib-rs, 301× faster. Peak memory falls from 4,123 MiB to 211 MiB. matplotlib-rs creates the `Line2D` and `PathPatch` artists only when your code reads them, and they behave like ordinary artists. These figures come from 0.0.6, as the median of five runs; Matplotlib was run once.
 
+**Many lines and legends.** `ax.plot(Y)` with 32 or more columns of up to 1,000 points no longer creates one `Line2D` per column. The Rust core draws the lines from the arrays, and matplotlib-rs creates the `Line2D` objects when your code reads them. With 2,000 lines, building and drawing the figure takes 0.161 s, against 0.586 s in Matplotlib. A legend at `loc="best"`, the default, now finds its place from the arrays of bars, boxplots and lines that haven't been created yet: 20,000 bars with a legend take 0.098 s, against 8.595 s in Matplotlib.
+
 **PNG encoding.** matplotlib-rs encodes every PNG in Rust on multiple threads, using the same zlib level 6 that Matplotlib gets from Pillow. The resulting file doesn't depend on the number of threads. For nine typical figures, from 640 × 480 to 2400 × 1800:
 
 | Encoder | Total time | Total size |
@@ -165,6 +167,7 @@ The biggest gains come where Matplotlib creates one Python object per element, s
 The reports below give the methodology, per-round data, raw JSON and limitations. They are currently written in Traditional Chinese.
 
 - [24 chart types with large data][bench-basic]
+- [Lazy plot lines and the best place of legends][bench-lazy-lines]
 - [Lazy bars, hexbin binning and the density estimate of violin plots][bench-lazy-bars]
 - [Worker threads, shared vertices and legend layout (0.0.7)][bench-threads]
 - [Lazy boxplots and parallel drawing (0.0.6)][bench-lazy]
@@ -175,6 +178,7 @@ To reproduce the benchmarks, install the reference Matplotlib from `requirements
 ```bash
 python tests/bench/grouped_bxp.py --groups 900 --boxes 6
 python tests/bench/basic_charts.py --rounds 3
+python tests/bench/lazy_lines.py --rounds 5
 python tests/bench/legends.py --rounds 5
 python tests/bench/boxplot_lazy.py --boxes 5400 50000 --rounds 5 --mpl
 python tests/bench/png_save.py
@@ -286,6 +290,7 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 - **Image codecs.** AVIF and palette TIFF files can't be read. JPEG and AVIF use different codecs from Pillow, so their output isn't guaranteed to be identical. For images with more than 256 colors, GIF palettes differ from Pillow's, and file sizes differ by 1–25%.
 - **Pie charts and violin plots** gain less than bar charts. Pie charts still create one Python object per wedge and compute each wedge's curve extrema in NumPy, and violin plots spend most of their time in the density estimate, whose exponential and sums still come from NumPy.
 - **Idle worker threads.** After the first parallel draw, a process keeps `MPLRS_THREADS - 1` idle worker threads. Forked child processes start their own.
+- **Lazy artists and clip boxes.** Bars, boxplot artists and the lines of `plot` are created lazily only if their clip box equals the Axes box exactly, as Matplotlib's `_fully_clipped_to_axes()` checks. For roughly 8–15% of figure sizes, depending on the dpi, floating-point rounding makes the two boxes differ slightly, and these artists are created immediately, as before. The output is the same; only the speedup is lost. The default figure size isn't affected.
 
 ## Configuration
 
@@ -293,7 +298,7 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 | --- | --- | --- |
 | `MPLRS_THREADS` | Number of available cores, up to 8 | Sets the number of threads for parallel work: path collections, large batches of lines and patches, image resampling, colormapping, histograms, contours and PNG compression. `1` turns threading off. Output is the same for any thread count. |
 | `MPLRS_REDRAW_CACHE` | unset | `1` enables [frame reuse for static Agg figures](#reusing-static-agg-frames). |
-| `MPLRS_LAZY` | `1` | `0` creates all boxplot artists immediately in `boxplot` and `bxp`, and all bars immediately in `bar`, `barh` and `hist`. |
+| `MPLRS_LAZY` | `1` | `0` creates all boxplot artists immediately in `boxplot` and `bxp`, all bars immediately in `bar`, `barh` and `hist`, and all lines immediately in `plot` (calls with 32 or more lines). |
 | `MPLRS_KIWI` | unset | `kiwisolver` uses the installed kiwisolver instead of the built-in solver. |
 | `MPLRS_CONTOUR` | unset | `contourpy` uses the installed ContourPy for the `mpl2014` algorithm. |
 | `MPLRS_QHULL` | unset | `rust` uses the Rust Delaunay triangulation. It produces the same triangles, possibly in a different order. |
@@ -430,6 +435,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [bench-threads]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/threads-legends-lines.md
 [bench-lazy]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/boxplots-lazy.md
 [bench-lazy-bars]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/lazy-bars.md
+[bench-lazy-lines]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/lazy-lines-legend.md
 [bench-png]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/png-save.md
 [release-001]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.1.md
 [rn-002]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.2.md

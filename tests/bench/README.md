@@ -390,6 +390,25 @@ python tests/bench/legends.py --rounds 5 --base-source /path/to/matplotlib-rs-0.
 固定位置 152.8 → 33.0 → **23.6 毫秒**，沒有圖例 141.9 → 13.7 → 13.2 毫秒。
 作法與其他案例的數據見 [報告](../../docs/benchmarks/threads-legends-lines.md)。
 
+## 延後建立的折線與圖例的最佳位置
+
+`lazy_lines.py` 量測六種工作負載的建圖與首次繪製：`ax.plot(Y)`（2,000 條 × 100 點，以及單一顏色）、
+500 條線加上預設位置（`loc="best"`）的圖例，以及 20,000 根長條、3 次 × 5,000 根長條、1,000 箱的箱形圖
+各加上預設位置的圖例。每個版本各在全新行程執行、每輪交替順序，並記錄 Axes 中已建立的 artists 數量：
+
+```bash
+python tests/bench/lazy_lines.py --rounds 5 --base-source /path/to/matplotlib-rs/python \
+    --output tests/output/lazy-lines
+```
+
+- 版本：`mpl`（Matplotlib）、`rs`（預設）、`eager`（`MPLRS_LAZY=0`）與 `base`（`--base-source` 指定的另一份
+  `python` 目錄）。
+- 各版本的畫布必須與 Matplotlib 相同，否則以非零狀態結束。
+
+五輪中位數（Matplotlib 3.11.2 → `70a5e94` → 之後）：plot 2,000 條 0.586 → 0.378 → **0.161 秒**，
+20,000 根長條加圖例 8.595 → 0.548 → **0.098 秒**。作法與其他案例的數據見
+[報告](../../docs/benchmarks/lazy-lines-legend.md)。
+
 ## 一般四格圖
 
 `phases.py` 與 `best_of.sh` 使用較小的 2 × 2 subplot 工作負載，詳見專案根目錄 README。
