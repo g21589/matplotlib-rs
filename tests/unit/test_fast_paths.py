@@ -11,6 +11,7 @@ and against Matplotlib:
 - patch data limits without a BezierSegment per segment, and from the
   vertices of curves without extrema;
 - fill_between collections added one after another;
+- the polygons and data box of fill_between made in the Rust core;
 - data limits from one pass over a path's vertices in the Rust core;
 - pie wedges and labels copied from a styled prototype;
 - violin bodies copied from a styled prototype;
@@ -1056,6 +1057,85 @@ class FillBetweenAutoscaleTests(unittest.TestCase):
                           ax.get_xlim(), ax.get_ylim()))
             plt.close(fig)
         self.assertEqual(sides[0], sides[1])
+
+
+def fill_cases():
+    rng = np.random.default_rng(4)
+    n = 500
+    x = np.arange(n, dtype=float)
+    y = rng.normal(size=n).cumsum()
+    nan = y.copy()
+    nan[[3, 50, 51, 200]] = np.nan
+    nan[300] = np.inf
+    zeros = np.where(np.arange(n) % 7 == 0, -0.0, y)
+    zeros[::11] = 0.0
+    return {
+        "basic": ((x, y, y + 5), {}),
+        "scalar y2": ((x, y), {}),
+        "where": ((x, y, 0), {"where": y > 0}),
+        "where interpolate": ((x, y, 0), {"where": y > 0, "interpolate": True}),
+        "step": ((x, y, 0), {"step": "mid"}),
+        "step where": ((x, y, 0), {"step": "pre", "where": y < 1}),
+        "nan and inf": ((x, nan, -nan), {}),
+        "masked": ((x, np.ma.masked_array(y, mask=rng.random(n) < 0.05), 2), {}),
+        "integers": ((np.arange(n), rng.integers(-5, 5, n), 3), {}),
+        "float32": ((x.astype(np.float32), y.astype(np.float32), 1), {}),
+        "both zeros": ((x, zeros, 1), {}),  # (the extents of the points)
+        "-0.0 only": ((x - 250.0, np.where(y > 0, y, -0.0), 0.5), {}),
+        "positive": ((x + 1, np.abs(y) + 1, 1e-3), {}),
+        "single points": ((x, y, 0), {"where": np.arange(n) % 2 == 0}),
+        "one point": (([1.0], [2.0], [3.0]), {}),
+        "nowhere": ((x, y, 0), {"where": np.zeros(n, bool)}),
+        "lists": ((list(range(20)), list(y[:20]), 0.5), {}),
+    }
+
+
+class FillBetweenVertsTests(unittest.TestCase):
+    """The polygons and data box of FillBetweenPolyCollection made in the
+    Rust core where it may (the data limits without stacking the points,
+    and each closed polygon in one array), against Matplotlib."""
+
+    @staticmethod
+    def state(coll):
+        paths = [(p.vertices.tobytes(), p.vertices.shape, p.vertices.flags.c_contiguous,
+                  None if p.codes is None else p.codes.tobytes(), p.should_simplify,
+                  p.simplify_threshold, p._interpolation_steps, p.readonly)
+                 for p in coll.get_paths()]
+        return paths, coll._bbox.get_points().tobytes(), coll._bbox.minpos.tobytes()
+
+    def test_same_as_matplotlib(self):
+        for name, (args, kwargs) in fill_cases().items():
+            for direction in ("x", "y"):
+                with self.subTest(name, direction=direction):
+                    sides = []
+                    for mod, plt in SIDES:
+                        mod.rc_file(RC)
+                        fig, ax = plt.subplots()
+                        fill = ax.fill_between if direction == "x" else ax.fill_betweenx
+                        coll = fill(*args, **kwargs)
+                        made = self.state(coll)
+                        limits = (ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes())
+                        coll.set_data(args[0], args[1], 7.5)
+                        sides.append((made, limits, self.state(coll)))
+                        plt.close(fig)
+                    self.assertEqual(sides[0], sides[1])
+
+    def test_shortcuts_taken(self):
+        calls = []
+        for fn in ("fill_extents", "fill_polygon"):
+            original = getattr(_path, fn)
+
+            def spy(*args, original=original, fn=fn):
+                calls.append(fn)
+                return original(*args)
+
+            self.addCleanup(setattr, _path, fn, original)
+            setattr(_path, fn, spy)
+        fig, ax = rplt.subplots()
+        ax.stackplot(np.arange(50), np.random.default_rng(3).uniform(size=(3, 50)))
+        ax.fill_betweenx(np.linspace(0, 1, 9), 0, 1, where=[1, 1, 0, 1, 1, 1, 0, 1, 1])
+        rplt.close(fig)
+        self.assertEqual((calls.count("fill_extents"), calls.count("fill_polygon")), (4, 6))
 
 
 def pie_cases():

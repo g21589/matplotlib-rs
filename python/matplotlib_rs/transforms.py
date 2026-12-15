@@ -903,18 +903,8 @@ class Bbox(BboxBase):
         updatex, updatey : bool, default: True
             When ``True``, update the x/y values.
         """
-        if ignore is None:
-            ignore = self._ignore
-
         if path.vertices.size == 0 or not (updatex or updatey):
             return
-
-        if ignore:
-            points = np.array([[np.inf, np.inf], [-np.inf, -np.inf]])
-            minpos = np.array([np.inf, np.inf])
-        else:
-            points = self._points.copy()
-            minpos = self._minpos.copy()
 
         vertices = path.vertices
         extents = None
@@ -925,6 +915,24 @@ class Bbox(BboxBase):
             # when a column holds both 0.0 and -0.0, where NumPy's choice
             # between them depends on how it reduces.
             extents = vertex_extents(vertices)
+        self._update_from_extents(extents, path, ignore, updatex, updatey)
+
+    def _update_from_extents(self, extents, path, ignore=None, updatex=True,
+                             updatey=True):
+        """
+        `update_from_path` given the *extents* of its vertices, as
+        `._path.vertex_extents` gives them (None: *path* has them).
+        """
+        if ignore is None:
+            ignore = self._ignore
+
+        if ignore:
+            points = np.array([[np.inf, np.inf], [-np.inf, -np.inf]])
+            minpos = np.array([np.inf, np.inf])
+        else:
+            points = self._points.copy()
+            minpos = self._minpos.copy()
+
         if extents is not None:
             minx, maxx, minposx, miny, maxy, minposy = extents
             if updatex:

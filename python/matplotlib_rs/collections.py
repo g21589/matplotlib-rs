@@ -1395,6 +1395,26 @@ class PolyCollection(_CollectionWithSizes):
         self.stale = True
 
 
+def _numbers(a):
+    """
+    matplotlib_rs: whether *a* is an ndarray of integers or floats that
+    `.astype(np.float64)` converts as assigning them to a float64 array does.
+    """
+    return type(a) is np.ndarray and a.dtype.kind in "iuf" and a.dtype.itemsize <= 8
+
+
+class _ClosedRegions(list):
+    """
+    matplotlib_rs: the polygons of `FillBetweenPolyCollection._make_verts`,
+    with ``paths``, the closed paths of `.PolyCollection.set_verts` made of
+    them (see `FillBetweenPolyCollection._closed_regions`).
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.paths = []
+
+
 class FillBetweenPolyCollection(PolyCollection):
     """
     `.PolyCollection` that fills the area between two x- or y-curves.
@@ -1467,7 +1487,11 @@ class FillBetweenPolyCollection(PolyCollection):
         self._interpolate = interpolate
         self._step = step
         verts = self._make_verts(t, f1, f2, where)
-        super().__init__(verts, **kwargs)
+        if type(verts) is _ClosedRegions:  # matplotlib_rs: see _closed_regions
+            super().__init__([], **kwargs)
+            self._paths = verts.paths
+        else:
+            super().__init__(verts, **kwargs)
 
     @staticmethod
     def _f_dir_from_t(t_direction):
@@ -1517,7 +1541,11 @@ class FillBetweenPolyCollection(PolyCollection):
             self.t_direction, self._f_direction, t, f1, f2)
 
         verts = self._make_verts(t, f1, f2, where)
-        self.set_verts(verts)
+        if type(verts) is _ClosedRegions:  # matplotlib_rs: see _closed_regions
+            self.stale = True
+            self._paths = verts.paths
+        else:
+            self.set_verts(verts)
 
     def get_datalim(self, transData):
         """Calculate the data limits and return them as a `.Bbox`."""
@@ -1536,20 +1564,56 @@ class FillBetweenPolyCollection(PolyCollection):
         t, f1, f2 = np.broadcast_arrays(np.atleast_1d(t), f1, f2, subok=True)
 
         self._bbox = transforms.Bbox.null()
-        t_where = t.data[where] if np.ma.isMA(t) else t[where]
-        f1_where = f1.data[where] if np.ma.isMA(f1) else f1[where]
-        f2_where = f2.data[where] if np.ma.isMA(f2) else f2[where]
+        # matplotlib_rs: all the data (the data arrays, not copies) where all
+        # of it counts
+        every = np.all(where)
+        t_where = np.ma.getdata(t) if every else t.data[where] if np.ma.isMA(t) else t[where]
+        f1_where = np.ma.getdata(f1) if every else f1.data[where] if np.ma.isMA(f1) else f1[where]
+        f2_where = np.ma.getdata(f2) if every else f2.data[where] if np.ma.isMA(f2) else f2[where]
         n = len(t_where)
         if n > 0:
-            pts = np.empty((2 * n, 2))  # Preallocate and fill for speed
-            pts[:n, 0], pts[:n, 1] = t_where, f1_where
-            pts[n:, 0], pts[n:, 1] = t_where, f2_where
-            self._bbox.update_from_data_xy(self._fix_pts_xy_order(pts))
+            # matplotlib_rs: the extents of the points below without them
+            extents = None
+            if all(map(_numbers, (t_where, f1_where, f2_where))):
+                # (the values the points below take)
+                extents = _path.fill_extents(
+                    *(a.astype(np.float64, copy=False) for a in (t_where, f1_where, f2_where)))
+            if extents is not None:
+                if self.t_direction == "y":
+                    extents = (*extents[3:], *extents[:3])
+                self._bbox._update_from_extents(extents, None)
+            else:
+                pts = np.empty((2 * n, 2))  # Preallocate and fill for speed
+                pts[:n, 0], pts[:n, 1] = t_where, f1_where
+                pts[n:, 0], pts[n:, 1] = t_where, f2_where
+                self._bbox.update_from_data_xy(self._fix_pts_xy_order(pts))
 
+        if (type(self) is FillBetweenPolyCollection and self._step is None
+                and not self._interpolate
+                and all(_numbers(np.ma.getdata(a)) for a in (t, f1, f2))):
+            return self._closed_regions(t, f1, f2, where)
         return [
             self._make_verts_for_region(t, f1, f2, idx0, idx1)
             for idx0, idx1 in cbook.contiguous_regions(where)
         ]
+
+    def _closed_regions(self, t, f1, f2, where):
+        """
+        matplotlib_rs: the polygons of `_make_verts_for_region` (without step
+        or interpolation) for the regions of *where*, as a `_ClosedRegions`
+        that has the closed paths `.PolyCollection.set_verts` makes of them:
+        each polygon is made with its closing vertex, instead of being copied
+        again to add it.
+        """
+        # (the values that assigning them to the float64 polygon gives)
+        t, f1, f2 = (np.ma.getdata(a).astype(np.float64, copy=False) for a in (t, f1, f2))
+        swap = self.t_direction == "y"
+        regions = _ClosedRegions()
+        for idx0, idx1 in cbook.contiguous_regions(where):
+            v = _path.fill_polygon(t[idx0:idx1], f1[idx0:idx1], f2[idx0:idx1], swap)
+            regions.append(v[:-1])
+            regions.paths.append(mpath.Path(v, closed=True))
+        return regions
 
     def _get_data_mask(self, t, f1, f2, where):
         """
