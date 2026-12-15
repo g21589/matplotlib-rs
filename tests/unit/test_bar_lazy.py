@@ -95,12 +95,20 @@ class LazyEnv:
 
 
 def vector(fig, fmt):
-    """The file *fmt* of *fig*, without its varying parts."""
+    """The file *fmt* of *fig*, without its varying parts (the PS backend
+    writes the time, or SOURCE_DATE_EPOCH, as its creation date)."""
     rs.rcParams["svg.hashsalt"] = "lazy bars"
     buf = io.BytesIO()
-    fig.savefig(buf, format=fmt, metadata={"Date": None} if fmt != "eps" else None)
-    data = buf.getvalue()
-    return data
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    os.environ["SOURCE_DATE_EPOCH"] = "0"
+    try:
+        fig.savefig(buf, format=fmt, metadata={"Date": None} if fmt != "eps" else None)
+    finally:
+        if epoch is None:
+            del os.environ["SOURCE_DATE_EPOCH"]
+        else:
+            os.environ["SOURCE_DATE_EPOCH"] = epoch
+    return buf.getvalue()
 
 
 class LazyBarTests(unittest.TestCase):
