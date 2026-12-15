@@ -868,10 +868,14 @@ class Legend(Artist):
         method-resolution-order. If no matching key is found, it
         returns ``None``.
         """
-        try:
-            return legend_handler_map[orig_handle]
-        except (TypeError, KeyError):  # TypeError if unhashable.
-            pass
+        # matplotlib_rs: hashing a container of bars not created yet would
+        # create them (see axes/_bar.py); a map of types does not have it.
+        if (not getattr(orig_handle, "_rs_bars", None)
+                or not all(isinstance(key, type) for key in legend_handler_map)):
+            try:
+                return legend_handler_map[orig_handle]
+            except (TypeError, KeyError):  # TypeError if unhashable.
+                pass
         for handle_type in type(orig_handle).mro():
             try:
                 return legend_handler_map[handle_type]

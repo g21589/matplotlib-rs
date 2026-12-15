@@ -34,7 +34,7 @@ import matplotlib_rs.ticker as mticker
 import matplotlib_rs.transforms as mtransforms
 import matplotlib_rs.tri as mtri
 import matplotlib_rs.units as munits
-from matplotlib_rs import _api, _docstring, _preprocess_data, _style_helpers
+from matplotlib_rs import _api, _docstring, _mplrs, _preprocess_data, _style_helpers
 from matplotlib_rs.axes._base import (
     _AxesBase, _TransformedBoundsLocator, _process_plot_format)
 from matplotlib_rs.axes._secondary_axes import SecondaryAxis
@@ -2669,9 +2669,11 @@ class Axes(_AxesBase):
         else:  # horizontal
             datavalues = width
 
-        bar_container = BarContainer(patches, errorbar, datavalues=datavalues,
-                                     orientation=orientation,
-                                     label=bar_container_label)
+        # matplotlib_rs: a container whose bars are created when it is read
+        # (see _bar.py)
+        bar_container = _bar.container(patches, errorbar, datavalues=datavalues,
+                                       orientation=orientation,
+                                       label=bar_container_label)
         self.add_container(bar_container)
 
         if tick_labels is not None:
@@ -5846,24 +5848,57 @@ or pandas.DataFrame
         xmax += padding
         sx = (xmax - xmin) / nx
         sy = (ymax - ymin) / ny
-        # Positions in hexagon index coordinates.
-        ix = (tx - xmin) / sx
-        iy = (ty - ymin) / sy
-        ix1 = np.round(ix).astype(int)
-        iy1 = np.round(iy).astype(int)
-        ix2 = np.floor(ix).astype(int)
-        iy2 = np.floor(iy).astype(int)
-        # flat indices, plus one so that out-of-range points go to position 0.
-        i1 = np.where((0 <= ix1) & (ix1 < nx1) & (0 <= iy1) & (iy1 < ny1),
-                      ix1 * ny1 + iy1 + 1, 0)
-        i2 = np.where((0 <= ix2) & (ix2 < nx2) & (0 <= iy2) & (iy2 < ny2),
-                      ix2 * ny2 + iy2 + 1, 0)
+        # matplotlib_rs: the hexagon of each point (or the count of points
+        # of each hexagon) in one pass in Rust, computed as below.
+        grid = (float(xmin), float(ymin), float(sx), float(sy), nx1, ny1, nx2, ny2)
+        native = (all(type(v) is np.ndarray and v.dtype == np.float64 and v.ndim == 1
+                      for v in (tx, ty))
+                  and all(math.isfinite(v) for v in grid[:4]))
+        if native and C is None:
+            accum = _mplrs.hexbin_bins(np.ascontiguousarray(tx), np.ascontiguousarray(ty),
+                                       *grid, True)
+            if mincnt is not None:
+                accum[accum < mincnt] = np.nan
+            C = np.ones(len(x))
+        elif native and type(C) is np.ndarray and C.ndim == 1:
+            # The values of C of each hexagon, in the order of the points
+            # (a stable sort of their hexagons), as the loop below makes them.
+            flat = _mplrs.hexbin_bins(np.ascontiguousarray(tx), np.ascontiguousarray(ty),
+                                      *grid, False)
+            nbins = 2 + nx1 * ny1 + nx2 * ny2
+            sizes = np.bincount(flat, minlength=nbins)
+            ends = np.cumsum(sizes).tolist()
+            values = list(C[np.argsort(flat, kind="stable")])
+            if mincnt is None:
+                mincnt = 1
+            first2 = 1 + nx1 * ny1  # (bin 0 of each lattice: points outside)
+            accum = np.array(
+                [reduce_C_function(values[ends[b] - size:ends[b]])
+                 if size >= mincnt else np.nan
+                 for b, size in enumerate(sizes.tolist()) if b and b != first2],
+                float)
+        else:
+            native = False
+            # Positions in hexagon index coordinates.
+            ix = (tx - xmin) / sx
+            iy = (ty - ymin) / sy
+            ix1 = np.round(ix).astype(int)
+            iy1 = np.round(iy).astype(int)
+            ix2 = np.floor(ix).astype(int)
+            iy2 = np.floor(iy).astype(int)
+            # flat indices, plus one so that out-of-range points go to position 0.
+            i1 = np.where((0 <= ix1) & (ix1 < nx1) & (0 <= iy1) & (iy1 < ny1),
+                          ix1 * ny1 + iy1 + 1, 0)
+            i2 = np.where((0 <= ix2) & (ix2 < nx2) & (0 <= iy2) & (iy2 < ny2),
+                          ix2 * ny2 + iy2 + 1, 0)
 
-        d1 = (ix - ix1) ** 2 + 3.0 * (iy - iy1) ** 2
-        d2 = (ix - ix2 - 0.5) ** 2 + 3.0 * (iy - iy2 - 0.5) ** 2
-        bdist = (d1 < d2)
+            d1 = (ix - ix1) ** 2 + 3.0 * (iy - iy1) ** 2
+            d2 = (ix - ix2 - 0.5) ** 2 + 3.0 * (iy - iy2 - 0.5) ** 2
+            bdist = (d1 < d2)
 
-        if C is None:  # [1:] drops out-of-range points.
+        if native:
+            pass
+        elif C is None:  # [1:] drops out-of-range points.
             counts1 = np.bincount(i1[bdist], minlength=1 + nx1 * ny1)[1:]
             counts2 = np.bincount(i2[~bdist], minlength=1 + nx2 * ny2)[1:]
             accum = np.concatenate([counts1, counts2]).astype(float)
@@ -7742,6 +7777,8 @@ such objects
             # margin expansion would be unable to cross the stickies in the
             # middle of the bars.
             for bars in patches[1:]:
+                if _bar.clear_sticky(bars):  # matplotlib_rs: bars not created yet
+                    continue
                 for patch in bars:
                     patch.sticky_edges.x[:] = patch.sticky_edges.y[:] = []
 
@@ -7830,8 +7867,11 @@ such objects
         for patch, lbl in itertools.zip_longest(patches, labels):
             if not patch:
                 continue
-            p = patch[0]
             kwargs.update(next(style_gen))
+            # matplotlib_rs: bars not created yet keep their unchanged style
+            if _bar.style_unchanged(patch, kwargs, lbl):
+                continue
+            p = patch[0]
             p._internal_update(kwargs)
             if lbl is not None:
                 p.set_label(lbl)

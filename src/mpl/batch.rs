@@ -19,7 +19,7 @@ use super::lines::{simplify_params, Line2D};
 use super::patches::{Patch, PatchKind};
 use super::path::{new_path, Path, SimplifyParams, LINETO};
 use super::renderer::Renderer;
-use super::transforms::Mat;
+use super::transforms::{Mat, Transform};
 use crate::agg::pixfmt::Rgba;
 use crate::agg::TransAffine;
 use crate::backend::renderer_agg::{ArtistOp, ArtistOps, Gc, MarkerStamp, MarkersOp, PathOp, RendererAgg};
@@ -34,6 +34,25 @@ pub enum SlotKind {
     /// Path patches with the path codes `codes`, created when `simplify`
     /// were the simplification settings.
     Patches { style: Patch, m: usize, codes: Vec<u8>, simplify: SimplifyParams, facecolors: Vec<Rgba> },
+    /// The bars of `bar`: copies of the generic patch `style` (whose path is
+    /// `path`, the unit rectangle) with the patch transform of the bounds
+    /// (x0, y0), (x1, y1) of their two points (as `Patch.copy_many_rects`),
+    /// the face `facecolors[i]` (if any) and the sticky edge `sticky[i]` on
+    /// the axis `sticky_axis` (0: x, 1: y, None: no sticky edges).
+    Rects { style: Patch, path: Arc<Path>, facecolors: Vec<Rgba>, sticky_axis: Option<usize>, sticky: Vec<f64> },
+}
+
+/// The patch transform of a bar with the bounds *b* (see `SlotKind::Rects`).
+pub fn rect_matrix(b: &[[f64; 2]]) -> Mat {
+    let ([x0, y0], [x1, y1]) = (b[0], b[1]);
+    [[x1 - x0, 0.0, x0], [0.0, y1 - y0, y0], [0.0, 0.0, 1.0]]
+}
+
+/// `get_transform().get_affine()` of a bar with the bounds *b*, drawn with
+/// the (affine) artist transform *at*: as `Patch::get_transform`, the patch
+/// transform then *at*.
+fn rect_affine(at: &Transform, b: &[[f64; 2]]) -> Mat {
+    Transform::Affine(rect_matrix(b)).then(at).get_affine()
 }
 
 /// One artist per box of a batch: e.g. the lower whiskers.
@@ -54,9 +73,21 @@ impl Slot {
 
     /// Per-box fill for a grouped plot. Install it before any handle is read.
     pub fn set_facecolors(&mut self, colors: Vec<Rgba>) -> bool {
-        if let SlotKind::Patches { facecolors, .. } = &mut self.kind {
+        if let SlotKind::Patches { facecolors, .. } | SlotKind::Rects { facecolors, .. } = &mut self.kind {
             if self.handles.is_none() {
                 *facecolors = colors;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Drop the sticky edges of the bars of the slot (before any handle
+    /// is read).
+    pub fn clear_sticky(&mut self) -> bool {
+        if let SlotKind::Rects { sticky_axis, .. } = &mut self.kind {
+            if self.handles.is_none() {
+                *sticky_axis = None;
                 return true;
             }
         }
@@ -66,7 +97,7 @@ impl Slot {
     fn zorder(&self) -> f64 {
         match &self.kind {
             SlotKind::Lines { style, .. } | SlotKind::Ragged { style, .. } => style.base.zorder,
-            SlotKind::Patches { style, .. } => style.base.zorder,
+            SlotKind::Patches { style, .. } | SlotKind::Rects { style, .. } => style.base.zorder,
         }
     }
 
@@ -74,7 +105,32 @@ impl Slot {
         match &self.kind {
             SlotKind::Lines { m, .. } | SlotKind::Patches { m, .. } => &self.xy[i * m..(i + 1) * m],
             SlotKind::Ragged { offsets, .. } => &self.xy[offsets[i]..offsets[i + 1]],
+            SlotKind::Rects { .. } => &self.xy[2 * i..2 * i + 2],
         }
+    }
+
+    /// The patch of artist *i* of a slot of patches or bars (*style* with
+    /// the geometry and fill of that artist).
+    fn patch_at(&self, i: usize, mut patch: Patch) -> Patch {
+        match &self.kind {
+            SlotKind::Patches { codes, simplify, facecolors, .. } => {
+                if let Some(&face) = facecolors.get(i) {
+                    patch.facecolor = face;
+                }
+                patch.kind = PatchKind::Generic {
+                    path: Arc::new(new_path(self.points(i).to_vec(), Some(codes.clone()), *simplify)),
+                    patch_transform: None,
+                };
+            }
+            SlotKind::Rects { path, facecolors, .. } => {
+                if let Some(&face) = facecolors.get(i) {
+                    patch.facecolor = face;
+                }
+                patch.kind = PatchKind::Generic { path: path.clone(), patch_transform: Some(rect_matrix(self.points(i))) };
+            }
+            _ => unreachable!("not a slot of patches"),
+        }
+        patch
     }
 
     /// The most points an artist has.
@@ -82,6 +138,7 @@ impl Slot {
         match &self.kind {
             SlotKind::Lines { m, .. } | SlotKind::Patches { m, .. } => *m,
             SlotKind::Ragged { offsets, .. } => (0..n).map(|i| offsets[i + 1] - offsets[i]).max().unwrap_or(0),
+            SlotKind::Rects { .. } => 2,
         }
     }
 }
@@ -137,15 +194,16 @@ impl ArtistBatch {
                             }
                             Child::Line(shared(line))
                         }
-                        SlotKind::Patches { style, codes, simplify, facecolors, .. } => {
-                            let mut patch = style.clone();
-                            if let Some(&face) = facecolors.get(i) {
-                                patch.facecolor = face;
+                        SlotKind::Patches { style, .. } => Child::Patch(shared(slot.patch_at(i, style.clone()))),
+                        SlotKind::Rects { style, sticky_axis, sticky, .. } => {
+                            let mut patch = slot.patch_at(i, style.clone());
+                            patch.sticky_x.clear();
+                            patch.sticky_y.clear();
+                            match sticky_axis {
+                                Some(0) => patch.sticky_x.push(sticky[i]),
+                                Some(_) => patch.sticky_y.push(sticky[i]),
+                                None => {}
                             }
-                            patch.kind = PatchKind::Generic {
-                                path: Arc::new(new_path(pts.to_vec(), Some(codes.clone()), *simplify)),
-                                patch_transform: None,
-                            };
                             Child::Patch(shared(patch))
                         }
                     }
@@ -192,6 +250,34 @@ impl ArtistBatch {
             .collect()
     }
 
+    /// The patches of the bars of the slots of bars (of visible bars if
+    /// *visible_only*), for the data limits.
+    pub fn rect_patches(&self, visible_only: bool) -> Vec<Patch> {
+        let mut out = Vec::new();
+        for slot in &self.slots {
+            if let SlotKind::Rects { style, .. } = &slot.kind {
+                if !visible_only || style.base.visible {
+                    out.extend((0..self.n).map(|i| slot.patch_at(i, style.clone())));
+                }
+            }
+        }
+        out
+    }
+
+    /// The sticky edges (x, y) of the artists of the batch.
+    pub fn sticky_edges(&self) -> (Vec<f64>, Vec<f64>) {
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        if self.exploded {
+            return (x, y);
+        }
+        for slot in &self.slots {
+            if let SlotKind::Rects { sticky_axis: Some(axis), sticky, .. } = &slot.kind {
+                if *axis == 0 { x.extend_from_slice(sticky) } else { y.extend_from_slice(sticky) }
+            }
+        }
+        (x, y)
+    }
+
     /// Each artist of the layer *z* drawing itself, in child order.
     fn draw_layer(
         &self,
@@ -209,7 +295,7 @@ impl ArtistBatch {
         // one artist per slot, given the data of each box in turn
         enum Scratch<'a> {
             Line(Line2D, &'a Slot),
-            Patch(Patch, &'a Slot),
+            Patch(&'a Patch, &'a Slot),
         }
         let mut scratch: Vec<Scratch> = self
             .slots
@@ -217,7 +303,7 @@ impl ArtistBatch {
             .filter(|s| s.zorder().to_bits() == z.to_bits())
             .map(|s| match &s.kind {
                 SlotKind::Lines { style, .. } | SlotKind::Ragged { style, .. } => Scratch::Line(style.clone(), s),
-                SlotKind::Patches { style, .. } => Scratch::Patch(style.clone(), s),
+                SlotKind::Patches { style, .. } | SlotKind::Rects { style, .. } => Scratch::Patch(style, s),
             })
             .collect();
         for i in 0..self.n {
@@ -230,15 +316,8 @@ impl ArtistBatch {
                         let ok = subslice_ok && line.base.transform == TSpec::Data;
                         line.draw(renderer, tc, clip, xbound, ok);
                     }
-                    Scratch::Patch(patch, slot) => {
-                        let SlotKind::Patches { codes, simplify, facecolors, .. } = &slot.kind else { unreachable!() };
-                        if let Some(&face) = facecolors.get(i) {
-                            patch.facecolor = face;
-                        }
-                        patch.kind = PatchKind::Generic {
-                            path: Arc::new(new_path(slot.points(i).to_vec(), Some(codes.clone()), *simplify)),
-                            patch_transform: None,
-                        };
+                    Scratch::Patch(style, slot) => {
+                        let mut patch = slot.patch_at(i, (*style).clone());
                         patch.base.clip_ident = next_clip_ident();
                         patch.draw(renderer, tc, clip);
                     }
@@ -399,6 +478,10 @@ struct SlotPlan {
     simplify: SimplifyParams,
     /// whether the paths have only MOVETO and LINETO codes
     plain_codes: bool,
+    /// bars: the transform of each bar (see `rect_affine`)
+    affines: Vec<TransAffine>,
+    /// bars of their own fills: the face of each bar's `draw_path` call
+    faces: Vec<Option<Rgba>>,
 }
 
 /// How an item of a run is drawn (the indices are those of its lock in `Locked`).
@@ -480,7 +563,7 @@ impl Stamps {
                     }
                     let plan = style.plan(renderer, tc, clip)?;
                     let (path, markers) = self.line_plans(style, &plan, renderer)?;
-                    out.push(SlotPlan { slot: s, path, markers, simplify: params, plain_codes: true });
+                    out.push(SlotPlan { slot: s, path, markers, simplify: params, plain_codes: true, affines: Vec::new(), faces: Vec::new() });
                 }
                 SlotKind::Patches { style, codes, simplify, .. } => {
                     let plan = style.plan(tc, clip)?;
@@ -489,7 +572,24 @@ impl Stamps {
                         None => None,
                     };
                     let plain_codes = codes.iter().all(|&c| c <= LINETO);
-                    out.push(SlotPlan { slot: s, path, markers: None, simplify: *simplify, plain_codes });
+                    out.push(SlotPlan { slot: s, path, markers: None, simplify: *simplify, plain_codes, affines: Vec::new(), faces: Vec::new() });
+                }
+                SlotKind::Rects { style, facecolors, .. } => {
+                    // (the gc and face of every bar; `Patch::plan` returns
+                    // None for a non-affine transform)
+                    let plan = style.plan(tc, clip)?;
+                    let (path, affines, faces) = match &plan.gc {
+                        Some(gc) => {
+                            let path = path_plan(gc, plan.face, &plan.affine)?;
+                            let at = tc.resolve(&style.base.transform);
+                            let affines = (0..batch.n).map(|i| TransAffine::from_matrix(&rect_affine(&at, slot.points(i)))).collect();
+                            // (as `Patch::plan` and `path_plan` for each bar)
+                            let faces = facecolors.iter().map(|&f| if f.a != 0.0 { gc.face(Some(f), false) } else { None }).collect();
+                            (Some(path), affines, faces)
+                        }
+                        None => (None, Vec::new(), Vec::new()),
+                    };
+                    out.push(SlotPlan { slot: s, path, markers: None, simplify: params, plain_codes: false, affines, faces });
                 }
             }
         }
@@ -624,6 +724,20 @@ impl ArtistOps for Run<'_> {
                 let plan = &slots[j % slots.len()];
                 let slot = &batch.slots[plan.slot];
                 let row = j / slots.len();
+                if let SlotKind::Rects { path: p, .. } = &slot.kind {
+                    // (as `Planned::Patch`: the stored unit rectangle)
+                    return ArtistOp {
+                        path: plan.path.as_ref().map(|pp| {
+                            let mut op = Self::path_op(pp, &p.vertices, p.codes.as_deref(), p.should_simplify, p.simplify_threshold);
+                            op.trans = &plan.affines[row];
+                            if let Some(&face) = plan.faces.get(row) {
+                                op.face = face;
+                            }
+                            op
+                        }),
+                        markers: None,
+                    };
+                }
                 let pts = slot.points(row);
                 let (codes, fill) = match &slot.kind {
                     SlotKind::Patches { codes, facecolors, .. } => (Some(&codes[..]), facecolors.get(row)),

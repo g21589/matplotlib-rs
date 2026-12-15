@@ -1712,7 +1712,12 @@ impl PyArtistBatch {
     /// - ``("ragged", line, x, y, offsets, auto_label)``: copies (as
     ///   `Line2D.copy_many_ragged`) with ``x[offsets[i]:offsets[i + 1]]``;
     /// - ``("patches", patch, verts, codes)``: the copies of the handle
-    ///   *patch* (as `Patch.copy_many_paths`) with the (n, m, 2) vertices.
+    ///   *patch* (as `Patch.copy_many_paths`) with the (n, m, 2) vertices;
+    /// - ``("rects", patch, x0, y0, x1, y1, faces, sticky_axis, sticky)``:
+    ///   the copies of the generic patch *patch* (as `Patch.copy_many_rects`)
+    ///   with the bounds of the arrays of length n, the (n, 4) RGBA faces (or
+    ///   None: the face of *patch*) and sticky edge ``sticky[i]`` on the
+    ///   axis *sticky_axis* (0, 1 or None).
     ///
     /// With *auto_label*, lines are labelled ``_child{index}`` by their index
     /// among the children.
@@ -1764,10 +1769,56 @@ impl PyArtistBatch {
                     let simplify = crate::mpl::lines::simplify_params();
                     Slot::new(SlotKind::Patches { style, m: codes.len(), codes, simplify, facecolors: Vec::new() }, xy, false)
                 }
+                "rects" => {
+                    let style = t.get_item(1)?.cast::<PyPatch>()?.borrow().lk().clone();
+                    let PatchKind::Generic { path, .. } = &style.kind else {
+                        return err("ArtistBatch: bars need a generic patch");
+                    };
+                    let path = path.clone();
+                    let bounds: Vec<PyReadonlyArray1<'_, f64>> =
+                        (2..6).map(|k| t.get_item(k)?.extract()).collect::<PyResult<_>>()?;
+                    let [x0, y0, x1, y1] = [0, 1, 2, 3].map(|k| bounds[k].as_array());
+                    let faces: Option<PyReadonlyArray2<'_, f64>> = t.get_item(6)?.extract()?;
+                    let sticky_axis: Option<usize> = t.get_item(7)?.extract()?;
+                    let sticky: PyReadonlyArray1<'_, f64> = t.get_item(8)?.extract()?;
+                    let sticky = sticky.as_array();
+                    if [x0.len(), y0.len(), x1.len(), y1.len(), sticky.len()].iter().any(|&m| m != n)
+                        || sticky_axis.is_some_and(|a| a > 1)
+                    {
+                        return Err(bad());
+                    }
+                    let facecolors = match &faces {
+                        Some(f) => {
+                            let f = f.as_array();
+                            if f.nrows() != n || f.ncols() != 4 {
+                                return Err(bad());
+                            }
+                            f.rows().into_iter().map(|r| crate::agg::pixfmt::Rgba::new(r[0], r[1], r[2], r[3])).collect()
+                        }
+                        None => Vec::new(),
+                    };
+                    let mut xy = Vec::with_capacity(2 * n);
+                    for i in 0..n {
+                        xy.push([x0[i], y0[i]]);
+                        xy.push([x1[i], y1[i]]);
+                    }
+                    let kind = SlotKind::Rects { style, path, facecolors, sticky_axis, sticky: sticky.to_vec() };
+                    Slot::new(kind, xy, false)
+                }
                 _ => return err(format!("unknown slot kind {kind}")),
             });
         }
         Ok(PyArtistBatch { inner: shared(ArtistBatch { n, base, slots: out, exploded: false }) })
+    }
+
+    /// Drop the sticky edges of the bars of slot *slot* (False: their
+    /// handles were read, they have their own).
+    fn clear_sticky(&self, slot: usize) -> PyResult<bool> {
+        let mut batch = self.inner.lk();
+        if slot >= batch.slots.len() {
+            return err("no such slot");
+        }
+        Ok(batch.slots[slot].clear_sticky())
     }
 
     /// Resolved RGBA fills, in the same order as the paths in a patch slot.

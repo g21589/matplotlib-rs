@@ -157,8 +157,140 @@ fn histogram2d_counts<'py>(
     PyArray1::from_vec(py, h).reshape([nx, ny])
 }
 
+/// The grid of hexagons of `Axes.hexbin`, which finds the hexagon a point
+/// falls in from its position in hexagon index coordinates
+/// (``ix = (tx - xmin) / sx``, same for y) as ``bdist``, ``i1`` and ``i2``
+/// there: ``(true, i1)`` for a hexagon of the first lattice and
+/// ``(false, i2)`` for the second, where index 0 stands for points outside
+/// of the grid, which hexbin drops. (For positions out of the range of
+/// int64, NumPy's lattice of such a point is platform-dependent; it is
+/// outside either way.)
+#[derive(Clone, Copy)]
+struct HexGrid {
+    xmin: f64,
+    ymin: f64,
+    sx: f64,
+    sy: f64,
+    nx1: i64,
+    ny1: i64,
+    nx2: i64,
+    ny2: i64,
+}
+
+impl HexGrid {
+    /// (bdist, i1 or i2) of `hexbin`.
+    #[inline]
+    fn bin(&self, x: f64, y: f64) -> (bool, usize) {
+        let ix = (x - self.xmin) / self.sx;
+        let iy = (y - self.ymin) / self.sy;
+        // (np.round rounds half to even; the floats are whole numbers, and
+        // out of range of the grid when they are out of range of int64)
+        let (ix1, iy1) = (ix.round_ties_even(), iy.round_ties_even());
+        let (ix2, iy2) = (ix.floor(), iy.floor());
+        let inside = |i: f64, n: i64| i >= 0.0 && i < n as f64;
+        let d1 = {
+            let (a, b) = (ix - ix1, iy - iy1);
+            a * a + 3.0 * (b * b)
+        };
+        let d2 = {
+            let (a, b) = (ix - ix2 - 0.5, iy - iy2 - 0.5);
+            a * a + 3.0 * (b * b)
+        };
+        if d1 < d2 {
+            let i1 = if inside(ix1, self.nx1) && inside(iy1, self.ny1) {
+                (ix1 as i64 * self.ny1 + iy1 as i64 + 1) as usize
+            } else {
+                0
+            };
+            (true, i1)
+        } else {
+            let i2 = if inside(ix2, self.nx2) && inside(iy2, self.ny2) {
+                (ix2 as i64 * self.ny2 + iy2 as i64 + 1) as usize
+            } else {
+                0
+            };
+            (false, i2)
+        }
+    }
+
+    /// The index of the bin of (bdist, i) among ``1 + nx1 * ny1`` bins of
+    /// the first lattice followed by ``1 + nx2 * ny2`` of the second.
+    #[inline]
+    fn flat(&self, (first, i): (bool, usize)) -> usize {
+        if first { i } else { (1 + self.nx1 * self.ny1) as usize + i }
+    }
+}
+
+/// `hexbin_bins(tx, ty, xmin, ymin, sx, sy, nx1, ny1, nx2, ny2, counts)`:
+/// the hexagons of the points (*tx*, *ty*) as `Axes.hexbin` computes them,
+/// as a flat index (see `HexGrid::flat`) per point, or, with *counts*, the
+/// number of points per hexagon of the grid as hexbin's float64 ``accum``
+/// (``nx1 * ny1`` then ``nx2 * ny2`` values: points outside are dropped).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn hexbin_bins<'py>(
+    py: Python<'py>,
+    tx: PyReadonlyArray1<'py, f64>,
+    ty: PyReadonlyArray1<'py, f64>,
+    xmin: f64,
+    ymin: f64,
+    sx: f64,
+    sy: f64,
+    nx1: i64,
+    ny1: i64,
+    nx2: i64,
+    ny2: i64,
+    counts: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (x, y) = (tx.as_slice()?, ty.as_slice()?);
+    if x.len() != y.len() || [nx1, ny1, nx2, ny2].iter().any(|&v| v < 0) {
+        return Err(PyValueError::new_err("hexbin_bins: invalid arguments"));
+    }
+    let grid = HexGrid { xmin, ymin, sx, sy, nx1, ny1, nx2, ny2 };
+    let (n1, n2) = ((nx1 * ny1) as usize, (nx2 * ny2) as usize);
+    let threads = crate::pool::threads();
+    let parallel = threads >= 2 && x.len() >= 1 << 17;
+    let size = x.len().div_ceil(threads).max(1);
+    if counts {
+        let total = 2 + n1 + n2;
+        let count = |(xs, ys): (&[f64], &[f64])| {
+            let mut c = vec![0i64; total];
+            for (&a, &b) in xs.iter().zip(ys) {
+                c[grid.flat(grid.bin(a, b))] += 1;
+            }
+            c
+        };
+        let c = py.detach(|| {
+            if parallel {
+                sum_counts(threads, x.chunks(size).zip(y.chunks(size)).collect(), total, count)
+            } else {
+                count((x, y))
+            }
+        });
+        // (counts1[1:], counts2[1:], as float)
+        let accum: Vec<f64> = c[1..1 + n1].iter().chain(&c[2 + n1..]).map(|&v| v as f64).collect();
+        return Ok(PyArray1::from_vec(py, accum).into_any());
+    }
+    let mut out = vec![0i64; x.len()];
+    py.detach(|| {
+        let fill = |(o, (xs, ys)): (&mut [i64], (&[f64], &[f64]))| {
+            for ((o, &a), &b) in o.iter_mut().zip(xs).zip(ys) {
+                *o = grid.flat(grid.bin(a, b)) as i64;
+            }
+        };
+        if parallel {
+            let pieces = out.chunks_mut(size).zip(x.chunks(size).zip(y.chunks(size))).collect();
+            crate::pool::for_each(threads, pieces, fill);
+        } else {
+            fill((&mut out[..], (x, y)));
+        }
+    });
+    Ok(PyArray1::from_vec(py, out).into_any())
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(histogram_counts, m)?)?;
     m.add_function(wrap_pyfunction!(histogram2d_counts, m)?)?;
+    m.add_function(wrap_pyfunction!(hexbin_bins, m)?)?;
     Ok(())
 }

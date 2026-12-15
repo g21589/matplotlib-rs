@@ -84,6 +84,7 @@ impl Child {
                 (i.sticky_x.clone(), i.sticky_y.clone())
             }
             Child::Ext(e) => e.sticky_edges(),
+            Child::Batch(b) => b.lk().sticky_edges(),
             _ => (Vec::new(), Vec::new()),
         }
     }
@@ -1168,6 +1169,9 @@ impl Axes {
                 }
                 Child::Batch(b) => {
                     let b = b.lk();
+                    for p in b.rect_patches(visible_only) {
+                        self.update_patch_limits(&super::artist::shared(p));
+                    }
                     for (xy, t) in b.limit_points(visible_only) {
                         if let Some((ux, uy)) = Self::branch_flags(t) {
                             if !xy.is_empty() && (ux || uy) {
