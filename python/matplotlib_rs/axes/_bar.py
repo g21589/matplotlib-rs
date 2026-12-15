@@ -12,15 +12,28 @@ attribute dict is copied with the bar's ``_x0``, ``_y0``, ``_width``,
 ``_height`` and sticky edges.  The data limits receive the transformed
 corners of all bars at once (min/max and minpos do not depend on the order).
 The returned objects are ordinary, independently mutable Rectangles.
+
+When the bars differ by no more than their face color, they are not created
+at all (unless ``MPLRS_LAZY=0``): the Rust axes draws them from their bounds
+as one `_mplrs.ArtistBatch` (see `_base_rs._Pending`), and `bar` returns a
+`_PendingBarContainer` whose bars are created, all at once, when the
+container (or its ``patches``) is first read, or when ``Axes._children`` is.
+The data limits and sticky edges of bars not created yet come from the same
+arrays.  A bar that is changed (or removed) makes the Rust axes draw the bars
+from their own handles, as if they had always existed.
 """
+import copyreg
 import functools
+import os
 import weakref
 
 import numpy as np
 
 from .. import _mplrs, artist, cbook, patches
+from ..container import BarContainer
 from ..path import Path
-from ._base_rs import _RsChildren, _rs_native, _rs_py_drawn, _rs_switch_child
+from ._base_rs import (
+    _Pending, _PendingList, _RsChildren, _rs_native, _rs_py_drawn, _rs_switch_child)
 
 # Below this many bars the ordinary loop is used.
 MIN_BARS = 32
@@ -115,6 +128,7 @@ def rectangles(ax, left, bottom, width, height, facecolor, edgecolor,
 
     switch = functools.partial(_rs_switch_child, weakref.ref(ax))
     remove = ax._children.remove
+    vertical = orientation == "vertical"
     prototypes = {}
     for key in styles.tolist():
         i = int(np.argmax(keys == key))
@@ -136,9 +150,27 @@ def rectangles(ax, left, bottom, width, height, facecolor, edgecolor,
         prototypes[key] = r
     Path.unit_rectangle()._interpolation_steps = 100
 
-    vertical = orientation == "vertical"
     sticky_values = bottom if vertical else left
     sticky = sticky_values.astype(float)
+    # The data limits: the corners of the patch transform [[x1 - x0, 0, x0],
+    # [0, y1 - y0, y0]] applied to the unit rectangle, skipping bars with
+    # neither width nor height (as _update_patch_limits does).
+    keep = ~((width == 0) & (height == 0))
+    corners = None
+    if keep.any():
+        xa, ya = x0[keep], y0[keep]
+        xb = (x1[keep] - xa) + xa
+        yb = (y1[keep] - ya) + ya
+        corners = np.column_stack([np.concatenate([xa, xb, xb, xa]),
+                                   np.concatenate([ya, ya, yb, yb])])
+
+    pending = _pending_bars(ax, prototypes, keys, styles, x0, y0, x1, y1, left, bottom,
+                            width, height, sticky_values, sticky, corners, vertical,
+                            switch, remove)
+    if pending is not None:
+        if corners is not None:
+            ax.update_datalim(corners)
+        return pending
     cols = {"_x0": _scalars(left), "_y0": _scalars(bottom), "_width": _scalars(width),
             "_height": _scalars(height)}
     XYPair = artist._XYPair
@@ -171,15 +203,210 @@ def rectangles(ax, left, bottom, width, height, facecolor, edgecolor,
 
     list.extend(ax._children, out)
     ax._rs.add_children_raw([a._h for a in out])
-
-    # Data limits: the corners of the patch transform [[x1 - x0, 0, x0],
-    # [0, y1 - y0, y0]] applied to the unit rectangle, skipping bars with
-    # neither width nor height (as _update_patch_limits does).
-    keep = ~((width == 0) & (height == 0))
-    if keep.any():
-        xa, ya = x0[keep], y0[keep]
-        xb = (x1[keep] - xa) + xa
-        yb = (y1[keep] - ya) + ya
-        ax.update_datalim(np.column_stack([np.concatenate([xa, xb, xb, xa]),
-                                           np.concatenate([ya, ya, yb, yb])]))
+    if corners is not None:
+        ax.update_datalim(corners)
     return out
+
+
+# Attributes of the prototypes of the bars' styles that may differ between
+# styles that differ by their face color only (those set below per bar, and
+# objects that are equivalent: the clip box and path follow the same Axes
+# patch).
+_PER_BAR = frozenset({
+    "_h", "_callbacks", "_x0", "_y0", "_width", "_height", "_sticky_edges",
+    "_original_facecolor", "_facecolor", "clipbox", "_clippath"})
+
+
+def _face_only(prototypes):
+    """Whether the prototypes differ by their face color only."""
+    first, *others = prototypes
+    d0 = first.__dict__
+    for p in others:
+        d = p.__dict__
+        if d.keys() != d0.keys():
+            return False
+        for k, v in d.items():
+            if k not in _PER_BAR and not artist._rs_same(d0[k], v):
+                return False
+    return True
+
+
+def _pending_bars(ax, prototypes, keys, styles, x0, y0, x1, y1, left, bottom, width,
+                  height, sticky_values, sticky, corners, vertical, switch, remove):
+    """
+    The bars of `rectangles` as a `_PendingList` of a `_Pending` drawn by the
+    Rust axes as one batch, or None (nothing done) if they are created now:
+    ``MPLRS_LAZY=0``, bars of several edge colors or other styles, animated
+    bars or bars not clipped to the Axes (which layouts and blitting see).
+    """
+    if os.environ.get("MPLRS_LAZY", "1") == "0" or patches.Rectangle.__new__ is not object.__new__:
+        return None
+    protos = [prototypes[k] for k in styles.tolist()]
+    proto = protos[0]
+    if (any(p.get_animated() or not p._fully_clipped_to_axes() for p in protos)
+            or len(protos) > 1 and not _face_only(protos)):
+        return None
+    n = len(x0)
+    faces = None
+    face_cols = None
+    if len(protos) > 1:
+        which = np.searchsorted(styles, keys)
+        faces = np.array([p._facecolor for p in protos], np.float64)[which]
+        originals = [p._original_facecolor for p in protos]
+        facecolors = [p._facecolor for p in protos]
+        face_cols = ([originals[i] for i in which.tolist()],
+                     [facecolors[i] for i in which.tolist()])
+    children = ax._children
+    base = len(children)
+    spec = ("rects", proto._h, x0, y0, x1, y1, faces, 1 if vertical else 0, sticky)
+    # (the arrays may be the caller's: the bars keep the values given now)
+    left, bottom, width, height = left.copy(), bottom.copy(), width.copy(), height.copy()
+
+    def make(handles, switch, dead):
+        cols = {"_x0": _scalars(left), "_y0": _scalars(bottom), "_width": _scalars(width),
+                "_height": _scalars(height)}
+        template = proto.__dict__.copy()
+        del template["_callbacks"]  # (each copy creates its own on first use)
+        template["_remove_method"] = remove
+        template["_rs_native_in"] = True
+        template["_rs_switch"] = switch
+        if dead:  # (as Axes.clear leaves its children)
+            template["_axes"] = template["_parent_figure"] = None
+        names = list(cols)
+        columns = [cols[name] for name in names]
+        if face_cols is not None:
+            names += ["_original_facecolor", "_facecolor"]
+            columns += face_cols
+        return _mplrs.clone_instances(patches.Rectangle, template, handles, names, columns)
+
+    slot = {"prototype": proto, "make": make, "finite": True, "points": corners}
+    pending = _Pending(ax, _mplrs.ArtistBatch(n, base, [spec]), n, [slot])
+    pending.set_sticky_columns(0, "y" if vertical else "x", [sticky_values.copy()])
+    children._add_pending(pending)
+    return _PendingList(pending, [0])
+
+
+class _PendingBarContainer(BarContainer):
+    """
+    The `.BarContainer` of a `bar` call whose bars are not created yet (see
+    `_pending_bars`): the tuple of the bars of its ``patches`` (a
+    `_PendingList`), made when it is first read.  ``len`` does not create the
+    bars, nor do the attributes of the container.
+    """
+
+    def __new__(cls, patches, *args, **kwargs):
+        return tuple.__new__(cls, ())
+
+    def __init__(self, patches, errorbar=None, **kwargs):
+        self._rs_bars = patches
+        self._rs_items = None
+        super().__init__(patches, errorbar, **kwargs)
+
+    def _items(self):
+        items = self._rs_items
+        if items is None:
+            items = self._rs_items = tuple(self._rs_bars)
+        return items
+
+    def __len__(self):
+        if self._rs_items is None:
+            return len(self._rs_bars)
+        return len(self._rs_items)
+
+    def __iter__(self):
+        return iter(self._items())
+
+    def __reversed__(self):
+        return reversed(self._items())
+
+    def __getitem__(self, key):
+        return self._items()[key]
+
+    def __contains__(self, item):
+        return item in self._items()
+
+    def index(self, *args):
+        return self._items().index(*args)
+
+    def count(self, value):
+        return self._items().count(value)
+
+    def __hash__(self):
+        return hash(self._items())
+
+    def __add__(self, other):
+        return self._items() + _plain(other)
+
+    def __radd__(self, other):
+        if not isinstance(other, tuple):
+            return NotImplemented
+        return _plain(other) + self._items()
+
+    def __mul__(self, n):
+        return self._items() * n
+
+    __rmul__ = __mul__
+
+    def __getnewargs__(self):
+        return (self._items(),)
+
+    def __reduce_ex__(self, protocol):
+        # (an ordinary BarContainer of the created bars)
+        state = self.__dict__.copy()
+        del state["_rs_bars"], state["_rs_items"]
+        if type(state.get("patches")) is _PendingList:
+            state["patches"] = list(state["patches"])
+        return copyreg._reconstructor, (BarContainer, tuple, self._items()), state
+
+    def __copy__(self):
+        func, args, state = self.__reduce_ex__(4)
+        new = func(*args)
+        new.__dict__.update(state)
+        return new
+
+
+def _plain(t):
+    return t._items() if isinstance(t, _PendingBarContainer) else t
+
+
+for _name in ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"):
+    def _compare(self, other, _op=getattr(tuple, _name)):
+        if not isinstance(other, tuple):
+            return NotImplemented
+        return _op(self._items(), _plain(other))
+    _compare.__name__ = _name
+    setattr(_PendingBarContainer, _name, _compare)
+del _name, _compare
+# (as printed and pickled: an ordinary BarContainer)
+_PendingBarContainer.__name__ = _PendingBarContainer.__qualname__ = "BarContainer"
+
+
+def container(patches, errorbar, **kwargs):
+    """The BarContainer of `Axes.bar` for the bars *patches*."""
+    if type(patches) is _PendingList and patches._pending is not None:
+        return _PendingBarContainer(patches, errorbar, **kwargs)
+    return BarContainer(patches, errorbar, **kwargs)
+
+
+def clear_sticky(bars):
+    """``patch.sticky_edges.x[:] = patch.sticky_edges.y[:] = []`` for the bars
+    of the BarContainer *bars* not created yet; False (nothing done) if they
+    were created."""
+    if not isinstance(bars, _PendingBarContainer) or bars._rs_items is not None:
+        return False
+    return bars._rs_bars._clear_sticky()
+
+
+def style_unchanged(bars, kwargs, label):
+    """
+    What ``hist`` does to the bars of *bars* (a BarContainer) with its style
+    *kwargs* and *label* when the bars are not created yet and *kwargs* is
+    empty: ``bars[0].set_label(label)`` if *label* is not None (the other
+    bars keep their label '_nolegend_').  False (nothing done) otherwise.
+    """
+    if (kwargs or not isinstance(bars, _PendingBarContainer)
+            or bars._rs_items is not None or bars._rs_bars._pending is None):
+        return False
+    if label is not None:
+        return bars._rs_bars._set_labels([label])
+    return True

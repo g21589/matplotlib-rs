@@ -165,6 +165,7 @@ The biggest gains come where Matplotlib creates one Python object per element, s
 The reports below give the methodology, per-round data, raw JSON and limitations. They are currently written in Traditional Chinese.
 
 - [24 chart types with large data][bench-basic]
+- [Lazy bars, hexbin binning and the density estimate of violin plots][bench-lazy-bars]
 - [Worker threads, shared vertices and legend layout (0.0.7)][bench-threads]
 - [Lazy boxplots and parallel drawing (0.0.6)][bench-lazy]
 - [PNG encoding][bench-png]
@@ -283,7 +284,7 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 - **Fonts with embedded bitmaps.** Many Windows fonts (such as Calibri and Courier New) and CJK fonts contain bitmaps for some pixel sizes. At those sizes FreeType loads bitmap glyphs, and Matplotlib 3.11.2 loses that text in Agg output, because it moves each glyph with a transform that FreeType applies to outlines only. matplotlib-rs draws the outlines there. The `FT2Font` API (`set_size`, `load_glyph`, `set_text`, `_layout`) uses the bitmaps as FreeType does.
 - **Embedded images.** Images embedded in SVG and PDF files are compressed by matplotlib-rs rather than Pillow. Their bytes differ from Matplotlib's files, but they decode to the same pixels.
 - **Image codecs.** AVIF and palette TIFF files can't be read. JPEG and AVIF use different codecs from Pillow, so their output isn't guaranteed to be identical. For images with more than 256 colors, GIF palettes differ from Pillow's, and file sizes differ by 1–25%.
-- **Pie charts and violin plots** run at about Matplotlib's speed. Pie charts still create one Python object per wedge, and violin plots spend most of their time in the NumPy density estimate.
+- **Pie charts and violin plots** gain less than bar charts. Pie charts still create one Python object per wedge and compute each wedge's curve extrema in NumPy, and violin plots spend most of their time in the density estimate, whose exponential and sums still come from NumPy.
 - **Idle worker threads.** After the first parallel draw, a process keeps `MPLRS_THREADS - 1` idle worker threads. Forked child processes start their own.
 
 ## Configuration
@@ -292,7 +293,7 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 | --- | --- | --- |
 | `MPLRS_THREADS` | Number of available cores, up to 8 | Sets the number of threads for parallel work: path collections, large batches of lines and patches, image resampling, colormapping, histograms, contours and PNG compression. `1` turns threading off. Output is the same for any thread count. |
 | `MPLRS_REDRAW_CACHE` | unset | `1` enables [frame reuse for static Agg figures](#reusing-static-agg-frames). |
-| `MPLRS_LAZY` | `1` | `0` creates all boxplot artists immediately in `boxplot` and `bxp`. |
+| `MPLRS_LAZY` | `1` | `0` creates all boxplot artists immediately in `boxplot` and `bxp`, and all bars immediately in `bar`, `barh` and `hist`. |
 | `MPLRS_KIWI` | unset | `kiwisolver` uses the installed kiwisolver instead of the built-in solver. |
 | `MPLRS_CONTOUR` | unset | `contourpy` uses the installed ContourPy for the `mpl2014` algorithm. |
 | `MPLRS_QHULL` | unset | `rust` uses the Rust Delaunay triangulation. It produces the same triangles, possibly in a different order. |
@@ -428,6 +429,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [bench-basic]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/basic-charts.md
 [bench-threads]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/threads-legends-lines.md
 [bench-lazy]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/boxplots-lazy.md
+[bench-lazy-bars]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/lazy-bars.md
 [bench-png]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/png-save.md
 [release-001]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.1.md
 [rn-002]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.2.md

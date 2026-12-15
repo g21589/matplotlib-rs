@@ -137,8 +137,9 @@ class _Pending:
         self.made = [None] * len(slots)
         self.exploded = False
         self.dead = False
-        #: (axis name, lower edges, upper edges, slot): the sticky edges
-        #: of the artists of a slot (see `set_sticky`)
+        #: (axis name, columns, slot): the sticky edges of the artists of
+        #: a slot, ``[c[i] for c in columns]`` for artist *i* (see
+        #: `set_sticky`, `set_sticky_columns`)
         self.sticky = None
         #: (slot, labels): the labels of the first artists of a slot (see
         #: `set_labels`)
@@ -179,16 +180,17 @@ class _Pending:
                 for patch, rgba in zip(made, facecolors):
                     patch._original_facecolor = patch._facecolor = rgba
             sticky = self.sticky
-            if sticky is not None and sticky[3] == s:
-                name, lower, upper, _ = sticky
+            if sticky is not None and sticky[2] == s:
+                name, columns, _ = sticky
                 self.sticky = None
                 pair = martist._XYPair
+                rows = zip(*columns) if columns else ([] for _ in made)
                 if name == "x":
-                    for a, lo, hi in zip(made, lower, upper):
-                        a._sticky_edges = pair([lo, hi], [])
+                    for a, edges in zip(made, rows):
+                        a._sticky_edges = pair([*edges], [])
                 else:
-                    for a, lo, hi in zip(made, lower, upper):
-                        a._sticky_edges = pair([], [lo, hi])
+                    for a, edges in zip(made, rows):
+                        a._sticky_edges = pair([], [*edges])
             labels = self.labels
             if labels is not None and labels[0] == s:
                 self.labels = None
@@ -219,10 +221,31 @@ class _Pending:
         """Give artist *i* of slot *s* the sticky edges ``[lower[i], upper[i]]``
         on the *name* axis (and no others)."""
         if self.made[s] is None and self.sticky is None:
-            self.sticky = (name, lower, upper, s)
+            self.sticky = (name, [lower, upper], s)
             return
         for a, lo, hi in zip(self.slot_artists(s), lower, upper):
             getattr(a.sticky_edges, name).extend([lo, hi])
+
+    def set_sticky_columns(self, s, name, columns):
+        """Before the artists of slot *s* are created: give artist *i* the
+        sticky edges ``[c[i] for c in columns]`` on the *name* axis (and no
+        others)."""
+        assert self.made[s] is None and self.sticky is None
+        self.sticky = (name, columns, s)
+
+    def clear_sticky(self, s):
+        """``a.sticky_edges.x[:] = a.sticky_edges.y[:] = []`` for the
+        artists of slot *s*; False (nothing done) if they were created."""
+        if self.made[s] is not None:
+            return False
+        sticky = self.sticky
+        if sticky is not None and sticky[2] != s:
+            return False
+        self.sticky = ("x", [], s)
+        clear = getattr(self.batch, "clear_sticky", None)
+        if clear is not None:
+            clear(s)
+        return True
 
     def set_labels(self, s, labels):
         """``artist.set_label(label)`` for the first artists of slot *s*."""
@@ -235,8 +258,10 @@ class _Pending:
     def pending_sticky(self, name):
         """The sticky edges on the *name* axis of the artists not created."""
         sticky = self.sticky
-        if sticky is not None and sticky[0] == name:
-            return [*sticky[1], *sticky[2]]
+        if sticky is not None and sticky[0] == name and sticky[1]:
+            if len(sticky[1]) == 1:
+                return sticky[1][0]
+            return [v for column in sticky[1] for v in column]
         return ()
 
     def limit_points(self, visible_only):
@@ -320,6 +345,13 @@ class _PendingList(list):
             return False
         self._pending.set_sticky(self._pending_slots[0], name, lower, upper)
         return True
+
+    def _clear_sticky(self):
+        """`_Pending.clear_sticky` for the artists of this (one-slot) list;
+        False if the artists were already created."""
+        if self._pending is None or len(self._pending_slots) != 1:
+            return False
+        return self._pending.clear_sticky(self._pending_slots[0])
 
     def __len__(self):
         pending = self._pending

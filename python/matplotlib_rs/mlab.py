@@ -799,6 +799,12 @@ def _rs_kde_1d_arrays(dataset, points, inv_cov):
             and np.isfinite(inv_cov[0, 0]))
 
 
+@functools.cache
+def _rs_kde_kernel():
+    """Whether the Rust core can call NumPy's float64 loop of np.exp."""
+    return _mplrs.kde_kernel(np.zeros(1), np.zeros(0), 1.0, np.zeros((0, 1)))
+
+
 class GaussianKDE:
     """
     Representation of a kernel-density estimate using Gaussian kernels.
@@ -944,15 +950,25 @@ class GaussianKDE:
             data = np.ascontiguousarray(self.dataset[0])
             pts = np.ascontiguousarray(points[0])
             inv_cov = float(self.inv_cov[0, 0])
-            # (about 8,000 elements at a time: larger blocks do not fit the
-            # processor's caches and take longer)
-            step = max(1, (1 << 13) // self.num_dp)
+            # The Rust core also negates and calls NumPy's own float64 loop
+            # of np.exp on each row (kde_kernel), when NumPy would report no
+            # floating-point error: it reports only underflow here (ignored
+            # by default), and overflow for a negative inverse covariance.
+            kernel = (inv_cov >= 0 and np.geterr()["under"] == "ignore"
+                      and _rs_kde_kernel())
+            # (about 32,000 elements at a time, or 8,000 with NumPy's
+            # operations: larger blocks do not fit the processor's caches
+            # and take longer; NumPy sums the rows of a block one by one)
+            step = max(1, (1 << (15 if kernel else 13)) // self.num_dp)
             buf = np.empty((min(step, num_m), self.num_dp))
             for i in range(0, num_m, step):
                 block = buf[:min(step, num_m - i)]
-                _mplrs.kde_energy(data, pts[i:i + step], inv_cov, block)
-                np.negative(block, out=block)
-                np.exp(block, out=block)
+                if kernel:
+                    _mplrs.kde_kernel(data, pts[i:i + step], inv_cov, block)
+                else:
+                    _mplrs.kde_energy(data, pts[i:i + step], inv_cov, block)
+                    np.negative(block, out=block)
+                    np.exp(block, out=block)
                 result[i:i + step] = np.sum(block, axis=1)
         else:
             # loop over points

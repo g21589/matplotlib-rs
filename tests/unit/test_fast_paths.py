@@ -30,8 +30,10 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
 import matplotlib as mpl
+import matplotlib.mlab
 import matplotlib.pyplot as mplt
 import matplotlib_rs as rs
+import matplotlib_rs.mlab
 import matplotlib_rs.pyplot as rplt
 from matplotlib_rs import _path, legend as rlegend, offsetbox as roffsetbox, text as rtext
 
@@ -396,6 +398,23 @@ class KdeTests(unittest.TestCase):
             got = rs.mlab.GaussianKDE(d).evaluate(p)
             expected = mpl.mlab.GaussianKDE(d).evaluate(p)
             self.assertEqual(np.asarray(got).tobytes(), np.asarray(expected).tobytes())
+
+    def test_floating_point_errors_as_matplotlib(self):
+        # (NumPy's exponential runs in the Rust core only where NumPy would
+        # report no error: underflow ignored, a non-negative inv_cov)
+        rng = np.random.default_rng(14)
+        data = rng.normal(size=3000)
+        points = np.linspace(-60, 60, 64)
+        for mlab in (rs.mlab, mpl.mlab):
+            with np.errstate(under="raise"), self.assertRaises(FloatingPointError):
+                mlab.GaussianKDE(data).evaluate(points)
+        kdes = [rs.mlab.GaussianKDE(data), mpl.mlab.GaussianKDE(data)]
+        results = []
+        for kde in kdes:
+            kde.inv_cov = -kde.inv_cov
+            with self.assertWarnsRegex(RuntimeWarning, "overflow"):
+                results.append(kde.evaluate(points[:10]))
+        self.assertEqual(results[0].tobytes(), results[1].tobytes())
 
     def test_violin_statistics_and_canvas(self):
         rng = np.random.default_rng(13)
