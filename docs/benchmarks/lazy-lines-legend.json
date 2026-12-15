@@ -1,0 +1,1260 @@
+{
+ "description": "Lines of plot created when they are read, and legends at loc='best' that create no artist not created yet: tests/bench/lazy_lines.py, six workloads, five rounds of fresh processes, for Matplotlib 3.11.2 (mpl), matplotlib-rs at commit 70a5e94 (base, the merge of #25, with the same extension), this code (rs) and this code with MPLRS_LAZY=0 (eager); see lazy-lines-legend.md. Times in seconds: build (plt.subplots and the plotting calls), draw (the first canvas.draw()) and total.",
+ "environment": {
+  "python": "3.13.18",
+  "numpy": "2.3.5",
+  "matplotlib": "3.11.2",
+  "machine": "x86_64",
+  "cpus": 4,
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "MPLRS_THREADS": 4,
+  "rounds": 5,
+  "base_commit": "70a5e94"
+ },
+ "summary": {
+  "plot": {
+   "median_seconds": {
+    "mpl": {
+     "build": 0.24142775300060748,
+     "draw": 0.3393326610002987,
+     "total": 0.5862061500001801
+    },
+    "rs": {
+     "build": 0.09585712199987029,
+     "draw": 0.07108422500004963,
+     "total": 0.16145374400002765
+    },
+    "eager": {
+     "build": 0.2863325739999709,
+     "draw": 0.07668565800031502,
+     "total": 0.3585182470005748
+    },
+    "base": {
+     "build": 0.30120311900009256,
+     "draw": 0.07606878000024153,
+     "total": 0.37752474100034306
+    }
+   },
+   "existing_artists": {
+    "mpl": 2000,
+    "rs": 0,
+    "eager": 2000,
+    "base": 2000
+   },
+   "children": {
+    "mpl": 2000,
+    "rs": 2000,
+    "eager": 2000,
+    "base": 2000
+   },
+   "identical_to_matplotlib": true
+  },
+  "plot_color": {
+   "median_seconds": {
+    "mpl": {
+     "build": 0.24106826199931675,
+     "draw": 0.3321058810006434,
+     "total": 0.5694170679998933
+    },
+    "rs": {
+     "build": 0.08781720499973744,
+     "draw": 0.06890059099987411,
+     "total": 0.15357256500010408
+    },
+    "eager": {
+     "build": 0.28647458999967057,
+     "draw": 0.07644754099965212,
+     "total": 0.3651150890000281
+    },
+    "base": {
+     "build": 0.3029313830002138,
+     "draw": 0.07827558200006024,
+     "total": 0.3851282010000432
+    }
+   },
+   "existing_artists": {
+    "mpl": 2000,
+    "rs": 0,
+    "eager": 2000,
+    "base": 2000
+   },
+   "children": {
+    "mpl": 2000,
+    "rs": 2000,
+    "eager": 2000,
+    "base": 2000
+   },
+   "identical_to_matplotlib": true
+  },
+  "plot_legend": {
+   "median_seconds": {
+    "mpl": {
+     "build": 0.07326005800041457,
+     "draw": 0.14013523299945518,
+     "total": 0.21567791200050124
+    },
+    "rs": {
+     "build": 0.08551835000071151,
+     "draw": 0.03643497299981391,
+     "total": 0.11954983300074673
+    },
+    "eager": {
+     "build": 0.1343506620005428,
+     "draw": 0.041826953000054345,
+     "total": 0.17617761500059714
+    },
+    "base": {
+     "build": 0.1283468850006102,
+     "draw": 0.04018138999981602,
+     "total": 0.16782568500002526
+    }
+   },
+   "existing_artists": {
+    "mpl": 501,
+    "rs": 1,
+    "eager": 501,
+    "base": 501
+   },
+   "children": {
+    "mpl": 501,
+    "rs": 501,
+    "eager": 501,
+    "base": 501
+   },
+   "identical_to_matplotlib": true
+  },
+  "bar_legend": {
+   "median_seconds": {
+    "mpl": {
+     "build": 5.775542542999574,
+     "draw": 2.7438540579996697,
+     "total": 8.594970983000167
+    },
+    "rs": {
+     "build": 0.08446862799974042,
+     "draw": 0.013599945999885676,
+     "total": 0.09792756699971505
+    },
+    "eager": {
+     "build": 0.14935642599994026,
+     "draw": 0.04881990699959715,
+     "total": 0.1981763329995374
+    },
+    "base": {
+     "build": 0.14005643800010148,
+     "draw": 0.40729705699959595,
+     "total": 0.5480484850004359
+    }
+   },
+   "existing_artists": {
+    "mpl": 20000,
+    "rs": 0,
+    "eager": 20000,
+    "base": 20000
+   },
+   "children": {
+    "mpl": 20000,
+    "rs": 20000,
+    "eager": 20000,
+    "base": 20000
+   },
+   "identical_to_matplotlib": true
+  },
+  "grouped_legend": {
+   "median_seconds": {
+    "mpl": {
+     "build": 4.077100602999963,
+     "draw": 2.07706393799981,
+     "total": 6.154164540999773
+    },
+    "rs": {
+     "build": 0.0864525639999556,
+     "draw": 0.012597724000443122,
+     "total": 0.09939295399999537
+    },
+    "eager": {
+     "build": 0.15066728300007526,
+     "draw": 0.039488387999881525,
+     "total": 0.19015567099995678
+    },
+    "base": {
+     "build": 0.16535653099981573,
+     "draw": 0.2931598479999593,
+     "total": 0.45905859699996654
+    }
+   },
+   "existing_artists": {
+    "mpl": 15000,
+    "rs": 0,
+    "eager": 15000,
+    "base": 15000
+   },
+   "children": {
+    "mpl": 15000,
+    "rs": 15000,
+    "eager": 15000,
+    "base": 15000
+   },
+   "identical_to_matplotlib": true
+  },
+  "boxplot_legend": {
+   "median_seconds": {
+    "mpl": {
+     "build": 1.3741145750000214,
+     "draw": 1.559301537000465,
+     "total": 2.9202005850002024
+    },
+    "rs": {
+     "build": 0.08288965100018686,
+     "draw": 0.03336881199993513,
+     "total": 0.115987344000132
+    },
+    "eager": {
+     "build": 0.10661826499926974,
+     "draw": 0.20550985699992452,
+     "total": 0.3172517159991912
+    },
+    "base": {
+     "build": 0.09816737700020894,
+     "draw": 0.2155957529994339,
+     "total": 0.30498268000064854
+    }
+   },
+   "existing_artists": {
+    "mpl": 7001,
+    "rs": 1,
+    "eager": 7001,
+    "base": 7001
+   },
+   "children": {
+    "mpl": 7001,
+    "rs": 7001,
+    "eager": 7001,
+    "base": 7001
+   },
+   "identical_to_matplotlib": true
+  }
+ },
+ "runs": {
+  "plot": {
+   "mpl": [
+    {
+     "build": 0.23208170699945185,
+     "draw": 0.3254576070003168,
+     "total": 0.5575393139997686,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.2630355689998396,
+     "draw": 0.3528110620000007,
+     "total": 0.6158466309998403,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.24142775300060748,
+     "draw": 0.3265346270000009,
+     "total": 0.5679623800006084,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.24059717599993746,
+     "draw": 0.3456089740002426,
+     "total": 0.5862061500001801,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.24951824899926578,
+     "draw": 0.3393326610002987,
+     "total": 0.5888509099995645,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    }
+   ],
+   "rs": [
+    {
+     "build": 0.09585712199987029,
+     "draw": 0.0589986510003655,
+     "total": 0.15485577300023579,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.10296281399951113,
+     "draw": 0.0792729610002425,
+     "total": 0.18223577499975363,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.1039919770000779,
+     "draw": 0.07226330199955555,
+     "total": 0.17625527899963345,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.0897356450004736,
+     "draw": 0.0655088869998508,
+     "total": 0.1552445320003244,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.09036951899997803,
+     "draw": 0.07108422500004963,
+     "total": 0.16145374400002765,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    }
+   ],
+   "eager": [
+    {
+     "build": 0.31755592999979854,
+     "draw": 0.07606100300017715,
+     "total": 0.3936169329999757,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.3292914169996948,
+     "draw": 0.08634228499977326,
+     "total": 0.41563370199946803,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.2748929899998984,
+     "draw": 0.07668565800031502,
+     "total": 0.35157864800021343,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.2863325739999709,
+     "draw": 0.06948099800047203,
+     "total": 0.35581357200044295,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.27805525100029627,
+     "draw": 0.08046299600027851,
+     "total": 0.3585182470005748,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    }
+   ],
+   "base": [
+    {
+     "build": 0.30327051099993696,
+     "draw": 0.0742542300004061,
+     "total": 0.37752474100034306,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.3185766380001951,
+     "draw": 0.08129914599976473,
+     "total": 0.3998757839999598,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.30120311900009256,
+     "draw": 0.08243473599941353,
+     "total": 0.3836378549995061,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.2916431879993979,
+     "draw": 0.07057558399992558,
+     "total": 0.3622187719993235,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    },
+    {
+     "build": 0.29104115800055297,
+     "draw": 0.07606878000024153,
+     "total": 0.3671099380007945,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "a8ef7199aa12f8f926eb30e3a9578d0f30232399c98974d154ae2a587b5a995e"
+    }
+   ]
+  },
+  "plot_color": {
+   "mpl": [
+    {
+     "build": 0.24186467399977118,
+     "draw": 0.3324654219995864,
+     "total": 0.5743300959993576,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.23235953000039444,
+     "draw": 0.332346348000101,
+     "total": 0.5647058780004954,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.24106826199931675,
+     "draw": 0.3321058810006434,
+     "total": 0.5731741429999602,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.24160691099950782,
+     "draw": 0.3277949399998761,
+     "total": 0.5694018509993839,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.23905778100015596,
+     "draw": 0.3303592869997374,
+     "total": 0.5694170679998933,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    }
+   ],
+   "rs": [
+    {
+     "build": 0.09839344899955904,
+     "draw": 0.07194067399996129,
+     "total": 0.17033412299952033,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.10799954800040723,
+     "draw": 0.08185614899957727,
+     "total": 0.1898556969999845,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.08467197400022997,
+     "draw": 0.06890059099987411,
+     "total": 0.15357256500010408,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.08781720499973744,
+     "draw": 0.06202130200017564,
+     "total": 0.14983850699991308,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.08758720700006961,
+     "draw": 0.0644525910001903,
+     "total": 0.1520397980002599,
+     "existing": 0,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    }
+   ],
+   "eager": [
+    {
+     "build": 0.3110009550000541,
+     "draw": 0.07644754099965212,
+     "total": 0.3874484959997062,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.34846748699965246,
+     "draw": 0.07978650499990181,
+     "total": 0.4282539919995543,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.2730964630000017,
+     "draw": 0.07061609700031113,
+     "total": 0.3437125600003128,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.2789539409995996,
+     "draw": 0.07300253300036275,
+     "total": 0.3519564739999623,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.28647458999967057,
+     "draw": 0.07864049900035752,
+     "total": 0.3651150890000281,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    }
+   ],
+   "base": [
+    {
+     "build": 0.308375631000672,
+     "draw": 0.07675256999937119,
+     "total": 0.3851282010000432,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.3029313830002138,
+     "draw": 0.09204049899926758,
+     "total": 0.3949718819994814,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.2755419200002507,
+     "draw": 0.08696164699995279,
+     "total": 0.3625035670002035,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.27609271699930105,
+     "draw": 0.06926816800023516,
+     "total": 0.3453608849995362,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    },
+    {
+     "build": 0.31945936500051175,
+     "draw": 0.07827558200006024,
+     "total": 0.397734947000572,
+     "existing": 2000,
+     "children": 2000,
+     "canvas": "17ff8b7a10b3705cc3b67f28971a812ea3f5d6bdf93946924991f0a5abe2bc9e"
+    }
+   ]
+  },
+  "plot_legend": {
+   "mpl": [
+    {
+     "build": 0.07760749200042483,
+     "draw": 0.1380704200000764,
+     "total": 0.21567791200050124,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.06616845799999282,
+     "draw": 0.13275067199992918,
+     "total": 0.198919129999922,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.08233690100041713,
+     "draw": 0.1503244919995268,
+     "total": 0.23266139299994393,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.07326005800041457,
+     "draw": 0.14013523299945518,
+     "total": 0.21339529099986976,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.07053311900017434,
+     "draw": 0.14519592099986767,
+     "total": 0.215729040000042,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    }
+   ],
+   "rs": [
+    {
+     "build": 0.08081194199985475,
+     "draw": 0.03643497299981391,
+     "total": 0.11724691499966866,
+     "existing": 1,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.07917995499974495,
+     "draw": 0.03304922999996052,
+     "total": 0.11222918499970547,
+     "existing": 1,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.09486009500051296,
+     "draw": 0.0393444780002028,
+     "total": 0.13420457300071575,
+     "existing": 1,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.08551835000071151,
+     "draw": 0.03403148300003522,
+     "total": 0.11954983300074673,
+     "existing": 1,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.09235572199941089,
+     "draw": 0.03716675900068367,
+     "total": 0.12952248100009456,
+     "existing": 1,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    }
+   ],
+   "eager": [
+    {
+     "build": 0.14007452900023054,
+     "draw": 0.04416827699969872,
+     "total": 0.18424280599992926,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.13249228199947538,
+     "draw": 0.04161734800072736,
+     "total": 0.17410963000020274,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.13596492600026977,
+     "draw": 0.0453232689997094,
+     "total": 0.18128819499997917,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.12893461499970726,
+     "draw": 0.03871943299964187,
+     "total": 0.16765404799934913,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.1343506620005428,
+     "draw": 0.041826953000054345,
+     "total": 0.17617761500059714,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    }
+   ],
+   "base": [
+    {
+     "build": 0.12776015899999038,
+     "draw": 0.03895438900053705,
+     "total": 0.16671454800052743,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.1610125879997213,
+     "draw": 0.044757003000086115,
+     "total": 0.2057695909998074,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.12764429500020924,
+     "draw": 0.04018138999981602,
+     "total": 0.16782568500002526,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.1283468850006102,
+     "draw": 0.03923523999947065,
+     "total": 0.16758212500008085,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    },
+    {
+     "build": 0.13046402800046053,
+     "draw": 0.04135658399991371,
+     "total": 0.17182061200037424,
+     "existing": 501,
+     "children": 501,
+     "canvas": "4149e1afb00cd2ddc9e29e656a24fe6cb26dda438182b86661fcbfbcaa5cc6a3"
+    }
+   ]
+  },
+  "bar_legend": {
+   "mpl": [
+    {
+     "build": 5.775542542999574,
+     "draw": 2.8194284400005927,
+     "total": 8.594970983000167,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 5.932362288000149,
+     "draw": 2.855397135000203,
+     "total": 8.787759423000352,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 5.3193004319991815,
+     "draw": 2.72245281800042,
+     "total": 8.041753249999601,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 6.010753639000541,
+     "draw": 2.734914015999493,
+     "total": 8.745667655000034,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 5.367998204000287,
+     "draw": 2.7438540579996697,
+     "total": 8.111852261999957,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    }
+   ],
+   "rs": [
+    {
+     "build": 0.08446862799974042,
+     "draw": 0.013458938999974634,
+     "total": 0.09792756699971505,
+     "existing": 0,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.07808079999995243,
+     "draw": 0.013599945999885676,
+     "total": 0.09168074599983811,
+     "existing": 0,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.07754387099976157,
+     "draw": 0.012116676999539777,
+     "total": 0.08966054799930134,
+     "existing": 0,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.08885390000068583,
+     "draw": 0.01576337299957231,
+     "total": 0.10461727300025814,
+     "existing": 0,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.08542101099919819,
+     "draw": 0.013863638000657375,
+     "total": 0.09928464899985556,
+     "existing": 0,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    }
+   ],
+   "eager": [
+    {
+     "build": 0.14935642599994026,
+     "draw": 0.04881990699959715,
+     "total": 0.1981763329995374,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.14152671299962094,
+     "draw": 0.04492816899983154,
+     "total": 0.18645488199945248,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.1450158060006288,
+     "draw": 0.04548070300006657,
+     "total": 0.19049650900069537,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.16514056400046684,
+     "draw": 0.05436002599981293,
+     "total": 0.21950059000027977,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.15459307500077557,
+     "draw": 0.04942738699992333,
+     "total": 0.2040204620006989,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    }
+   ],
+   "base": [
+    {
+     "build": 0.1526022340003692,
+     "draw": 0.43410321499959537,
+     "total": 0.5867054489999646,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.13843848099986644,
+     "draw": 0.40729705699959595,
+     "total": 0.5457355379994624,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.14005643800010148,
+     "draw": 0.399465192000207,
+     "total": 0.5395216300003085,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.13785133300007146,
+     "draw": 0.41019715200036444,
+     "total": 0.5480484850004359,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    },
+    {
+     "build": 0.1479060470001059,
+     "draw": 0.4059625279996908,
+     "total": 0.5538685749997967,
+     "existing": 20000,
+     "children": 20000,
+     "canvas": "0b3ae85114064a9cd26f0718809627766daca1f0fba605d8cdfb6fd5447e863e"
+    }
+   ]
+  },
+  "grouped_legend": {
+   "mpl": [
+    {
+     "build": 4.077100602999963,
+     "draw": 2.07706393799981,
+     "total": 6.154164540999773,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 3.999350277999838,
+     "draw": 2.1461098070003573,
+     "total": 6.145460085000195,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 3.977143447999879,
+     "draw": 2.0257961529996464,
+     "total": 6.002939600999525,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 4.352294188999622,
+     "draw": 2.0896027360004155,
+     "total": 6.441896925000037,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 4.178962756000146,
+     "draw": 2.045322798999223,
+     "total": 6.224285554999369,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    }
+   ],
+   "rs": [
+    {
+     "build": 0.0864525639999556,
+     "draw": 0.01294039000003977,
+     "total": 0.09939295399999537,
+     "existing": 0,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.08614622400000371,
+     "draw": 0.012597724000443122,
+     "total": 0.09874394800044684,
+     "existing": 0,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.07768065500022203,
+     "draw": 0.011715542999809259,
+     "total": 0.08939619800003129,
+     "existing": 0,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.09080481300043175,
+     "draw": 0.011654471999463567,
+     "total": 0.10245928499989532,
+     "existing": 0,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.0871623709999767,
+     "draw": 0.013139467000655713,
+     "total": 0.10030183800063242,
+     "existing": 0,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    }
+   ],
+   "eager": [
+    {
+     "build": 0.15066728300007526,
+     "draw": 0.039488387999881525,
+     "total": 0.19015567099995678,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.16975342299974727,
+     "draw": 0.04084407100071985,
+     "total": 0.21059749400046712,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.1380443819998618,
+     "draw": 0.03469150599994464,
+     "total": 0.17273588799980644,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.1442916989999503,
+     "draw": 0.04298435900000186,
+     "total": 0.18727605799995217,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.15836703099921579,
+     "draw": 0.03927249800017307,
+     "total": 0.19763952899938886,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    }
+   ],
+   "base": [
+    {
+     "build": 0.14570072200058348,
+     "draw": 0.28410206099943025,
+     "total": 0.42980278300001373,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.16562951800005976,
+     "draw": 0.30035749599937844,
+     "total": 0.4659870139994382,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.13593703999958962,
+     "draw": 0.280783399000029,
+     "total": 0.41672043899961864,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.1697820760000468,
+     "draw": 0.2931598479999593,
+     "total": 0.4629419240000061,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    },
+    {
+     "build": 0.16535653099981573,
+     "draw": 0.2937020660001508,
+     "total": 0.45905859699996654,
+     "existing": 15000,
+     "children": 15000,
+     "canvas": "cf7da60f3fd14c837b2c09a664b32d741a7e06399de1cbd83965afe0c647ff45"
+    }
+   ]
+  },
+  "boxplot_legend": {
+   "mpl": [
+    {
+     "build": 1.4423718899997766,
+     "draw": 1.6565063779999036,
+     "total": 3.0988782679996802,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 1.3608990479997374,
+     "draw": 1.559301537000465,
+     "total": 2.9202005850002024,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 1.3485389589995975,
+     "draw": 1.534869902000537,
+     "total": 2.8834088610001345,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 1.3741145750000214,
+     "draw": 1.5388989160001074,
+     "total": 2.913013491000129,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 1.5923860770008105,
+     "draw": 1.697354398999778,
+     "total": 3.2897404760005884,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    }
+   ],
+   "rs": [
+    {
+     "build": 0.08597394299977168,
+     "draw": 0.03336881199993513,
+     "total": 0.11934275499970681,
+     "existing": 1,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.08288965100018686,
+     "draw": 0.03309769299994514,
+     "total": 0.115987344000132,
+     "existing": 1,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.08094033199995465,
+     "draw": 0.030600637000134157,
+     "total": 0.11154096900008881,
+     "existing": 1,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.08005746100025135,
+     "draw": 0.033928199999536446,
+     "total": 0.1139856609997878,
+     "existing": 1,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.09515474599993468,
+     "draw": 0.034698456000114675,
+     "total": 0.12985320200004935,
+     "existing": 1,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    }
+   ],
+   "eager": [
+    {
+     "build": 0.11854838099952758,
+     "draw": 0.20550985699992452,
+     "total": 0.3240582379994521,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.10516519199973118,
+     "draw": 0.1988735019995147,
+     "total": 0.3040386939992459,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.10445144799996342,
+     "draw": 0.19541614099944127,
+     "total": 0.2998675889994047,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.10661826499926974,
+     "draw": 0.21063345099992148,
+     "total": 0.3172517159991912,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.12478835900037666,
+     "draw": 0.21200119799959793,
+     "total": 0.3367895569999746,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    }
+   ],
+   "base": [
+    {
+     "build": 0.10322090599947842,
+     "draw": 0.22718073499981983,
+     "total": 0.33040164099929825,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.09816737700020894,
+     "draw": 0.2068153030004396,
+     "total": 0.30498268000064854,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.08647158299936564,
+     "draw": 0.20877793500039843,
+     "total": 0.29524951799976407,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.08070678900003259,
+     "draw": 0.2155957529994339,
+     "total": 0.2963025419994665,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    },
+    {
+     "build": 0.09830375199999253,
+     "draw": 0.22027624199927232,
+     "total": 0.31857999399926484,
+     "existing": 7001,
+     "children": 7001,
+     "canvas": "7abaabaf30509dc719411ac7eb6509fa6b31d344b11b353430411d3af62156fd"
+    }
+   ]
+  }
+ }
+}

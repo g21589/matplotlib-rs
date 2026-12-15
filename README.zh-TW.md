@@ -436,6 +436,34 @@ path collection（scatter、hexbin、pcolormesh）的混色也分給所有執行
 python tests/bench/legends.py --rounds 5 --output tests/output/legends
 ```
 
+#### 延後建立的折線與圖例的最佳位置
+
+`ax.plot(Y)` 這類一次畫出 32 條以上（每條最多 1,000 點）的呼叫，與延後建立的箱形圖、長條圖相同：
+資料以陣列交給 Rust 核心直接繪製，`Line2D` 在第一次被讀取時才建立。圖例的預設位置 `loc="best"`
+也不再為了找位置而建立尚未建立的長條、箱形圖元件與線條，改由它們的陣列一次轉換座標後交給 Rust 計算。
+畫布仍與 Matplotlib 3.11.2 逐像素相同。建立＋首次繪製，五個全新行程的中位數（秒）：
+
+| 工作負載 | Matplotlib | `70a5e94` | 本次 | 對 Matplotlib | 對 `70a5e94` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| plot，2,000 條 × 100 點 | 0.586 | 0.378 | **0.161** | 3.6× | 2.3× |
+| plot，500 條＋1 條有標籤的線，圖例 `loc="best"` | 0.216 | 0.168 | **0.120** | 1.8× | 1.4× |
+| bar，20,000 根，圖例 `loc="best"` | 8.595 | 0.548 | **0.098** | 88× | 5.6× |
+| boxplot，1,000 箱＋1 條有標籤的線，圖例 `loc="best"` | 2.920 | 0.305 | **0.116** | 25× | 2.6× |
+
+- `plot` 回傳的 list 在讀取時建立全部線條（2,000 條約 0.01 秒），`ax.lines[i]`、`ax.get_children()` 亦同；
+  `len()`、繪製、`savefig`、tight／constrained layout、`relim` 與不含這些線條的圖例不會建立它們。
+- 只給標籤的圖例（`ax.legend(["a", "b"])`）依子物件順序取 handle，現在會建立尚未建立的物件，與 Matplotlib 取到相同的 handle
+  （原本會跳過延後建立的箱形圖元件）。
+- 延後建立需要物件在建立時完整裁切在 Axes 內：裁切框與 Axes 的框因浮點捨入不相等時（隨機抽樣的圖大小中約 8～15%，
+  依 dpi 而定；預設圖大小不受影響），長條、箱形圖元件與線條會像以前一樣立即建立。`MPLRS_LAZY=0` 可停用延後建立。
+
+作法、完整數據、驗證與限制見 [報告](docs/benchmarks/lazy-lines-legend.md)，
+原始數據為 [`docs/benchmarks/lazy-lines-legend.json`](docs/benchmarks/lazy-lines-legend.json)。
+
+```bash
+python tests/bench/lazy_lines.py --rounds 5 --output tests/output/lazy-lines
+```
+
 ## 開發與重跑測試
 
 ```bash

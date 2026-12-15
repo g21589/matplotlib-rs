@@ -146,6 +146,26 @@ class LazyBoxplotTests(unittest.TestCase):
                     np.testing.assert_array_equal(canvas(fig), expected)
                     rplt.close(fig)
 
+
+    def test_legend_of_labels_alone(self):
+        # legend(labels) takes the first handles in the order of the children
+        # (the artists of the first boxes): those not created yet are
+        # created for it, as Matplotlib has them all
+        x = data()
+        canvases, texts = [], []
+        for module, pyplot in ((mpl, mplt), (rs, rplt)):
+            fig, ax = figure(module, pyplot)
+            ax.boxplot(x, patch_artist=True)
+            if module is rs:
+                self.assertTrue(ax._children._holders)
+            legend = ax.legend(["a", "b", "c"], loc="upper left")
+            fig.legend(labels=["d", "e"], loc="lower right")
+            canvases.append(canvas(fig))
+            texts.append([t.get_text() for t in legend.get_texts()])
+            pyplot.close(fig)
+        self.assertEqual(texts[1], texts[0])
+        np.testing.assert_array_equal(canvases[1], canvases[0])
+
     def test_one_thread(self):
         # (the same code draws few artists, or with MPLRS_THREADS=1)
         x = data(30)

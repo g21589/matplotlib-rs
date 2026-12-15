@@ -3,7 +3,7 @@
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyList;
+use pyo3::types::{PyList, PyTuple};
 
 use crate::agg::basics::{RectD, VertexSource, PATH_CMD_END_POLY, PATH_CMD_MOVE_TO, PATH_CMD_STOP};
 use crate::agg::curves::ConvCurve;
@@ -126,7 +126,11 @@ fn count_contains(x0: f64, y0: f64, x1: f64, y1: f64, vertices: &[[f64; 2]]) -> 
 /// (x0, y0, x1, y1) of *boxes*: the vertices of *paths* and the *offsets* it
 /// contains (`Bbox.count_contains`), the *bboxes* (an (n, 2, 2) array) it
 /// overlaps (`Bbox.count_overlaps`) and the *paths* that cross it
-/// (`Path.intersects_bbox(box, filled=False)`).
+/// (`Path.intersects_bbox(box, filled=False)`).  An item of *paths* may be
+/// a tuple ``(vertices, m)`` instead of a Path: the paths without codes of
+/// the rows of *vertices* (an (n, 2) array) taken *m* at a time, or, with a
+/// list *m* of offsets (from 0 to n, not decreasing), the rows ``m[i]`` to
+/// ``m[i + 1]`` (exclusive) for path *i*.
 #[pyfunction]
 fn legend_badness(
     py: Python<'_>,
@@ -140,7 +144,38 @@ fn legend_badness(
     if boxes.shape()[1] != 4 || bboxes.shape()[1..] != [2, 2] || (offsets.shape()[0] > 0 && offsets.shape()[1] != 2) {
         return Err(PyValueError::new_err("legend_badness: invalid arguments"));
     }
-    let paths: Vec<MplPath> = paths.iter().map(|p| path_from_py(&p)).collect::<PyResult<_>>()?;
+    let mut lines: Vec<MplPath> = Vec::with_capacity(paths.len());
+    let invalid = || PyValueError::new_err("legend_badness: invalid block of lines");
+    for p in paths.iter() {
+        // ``(vertices, m)``: lines one after the other, of *m* points each or
+        // between the offsets *m* (as the paths of lines, which have no codes)
+        if let Ok(block) = p.cast::<PyTuple>() {
+            let (verts, sizes) =
+                block.extract::<(PyReadonlyArray2<'_, f64>, Bound<'_, PyAny>)>().map_err(|_| invalid())?;
+            let verts = verts.as_array();
+            let n = verts.nrows();
+            let bounds: Vec<usize> = if let Ok(m) = sizes.extract::<usize>() {
+                if m == 0 || n % m != 0 {
+                    return Err(invalid());
+                }
+                (0..=n / m).map(|i| i * m).collect()
+            } else {
+                let b: Vec<usize> = sizes.extract().map_err(|_| invalid())?;
+                if b.first() != Some(&0) || b.last() != Some(&n) || b.windows(2).any(|w| w[1] < w[0]) {
+                    return Err(invalid());
+                }
+                b
+            };
+            if verts.ncols() != 2 {
+                return Err(invalid());
+            }
+            let all = super::lowlevel::verts_from(&verts);
+            lines.extend(bounds.windows(2).map(|w| MplPath::new(all[w[0]..w[1]].to_vec(), None)));
+        } else {
+            lines.push(path_from_py(&p)?);
+        }
+    }
+    let paths = lines;
     let offsets = super::lowlevel::verts_from(&offsets.as_array());
     let boxes: Vec<[f64; 4]> = boxes.rows().into_iter().map(|r| [r[0], r[1], r[2], r[3]]).collect();
     // (corners in increasing order, as count_bboxes_overlapping_bbox)
@@ -282,6 +317,95 @@ fn vertex_extents(py: Python<'_>, vertices: PyReadonlyArray2<'_, f64>) -> PyResu
         return Ok(None);
     }
     Ok(Some((x.min, x.max, x.minpos, y.min, y.max, y.minpos)))
+}
+
+/// Python's `min(a, b)`: *b* only if it is smaller (so *a* on ties).
+#[inline]
+fn py_min(a: f64, b: f64) -> f64 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// Python's `max(a, b)`: *b* only if it is larger (so *a* on ties).
+#[inline]
+fn py_max(a: f64, b: f64) -> f64 {
+    if b > a {
+        b
+    } else {
+        a
+    }
+}
+
+/// The data limits after `Axes._update_line_limits` of *n* lines in turn,
+/// as `plot` adds them: line *j* has the points ``(xs[j % nx, k], ys[j %
+/// ny, k])`` (its path), and each update is ``Bbox.update_from_path(path,
+/// ignore)`` with *ignore* (``ignore_existing_data_limits``) for the first
+/// line only.  *points* are ``(x0, y0, x1, y1)`` and *minpos* ``(x, y)``,
+/// as the Bbox has them; an update takes Python's `min` and `max` of these
+/// and of the line's extents (see `vertex_extents`), and keeps them unless
+/// they differ (``!=``) from the current ones.
+///
+/// Returns ``(points, minpos, changed)``, or None (nothing computed) when a
+/// line has both signs of zero in a coordinate (NumPy decides then: the
+/// caller updates line by line).  Lines without points change nothing.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn lines_data_limits(
+    py: Python<'_>,
+    points: [f64; 4],
+    minpos: [f64; 2],
+    ignore: bool,
+    xs: PyReadonlyArray2<'_, f64>,
+    ys: PyReadonlyArray2<'_, f64>,
+    n: usize,
+) -> PyResult<Option<([f64; 4], [f64; 2], bool)>> {
+    let (xs, ys) = (xs.as_array(), ys.as_array());
+    let m = xs.ncols();
+    if ys.ncols() != m || (n > 0 && (xs.nrows() == 0 || ys.nrows() == 0)) {
+        return Err(PyValueError::new_err("lines_data_limits: mismatched shapes"));
+    }
+    let fold = || {
+        let (mut cur, mut cur_minpos, mut ignore, mut changed) = (points, minpos, ignore, false);
+        if m == 0 {
+            return Some((cur, cur_minpos, changed));
+        }
+        for j in 0..n {
+            let (xr, yr) = (xs.row(j % xs.nrows()), ys.row(j % ys.nrows()));
+            let (mut ex, mut ey) = (Extent::EMPTY, Extent::EMPTY);
+            for (&x, &y) in xr.iter().zip(yr.iter()) {
+                if x.is_finite() && y.is_finite() {
+                    ex.add(x);
+                    ey.add(y);
+                }
+            }
+            if ex.ambiguous() || ey.ambiguous() {
+                return None;
+            }
+            let (mut p, mut mp) = if ignore {
+                ([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], [f64::INFINITY; 2])
+            } else {
+                (cur, cur_minpos)
+            };
+            p[0] = py_min(p[0], ex.min);
+            p[2] = py_max(p[2], ex.max);
+            mp[0] = py_min(mp[0], ex.minpos);
+            p[1] = py_min(p[1], ey.min);
+            p[3] = py_max(p[3], ey.max);
+            mp[1] = py_min(mp[1], ey.minpos);
+            #[allow(clippy::float_cmp)]
+            if p.iter().zip(cur.iter()).any(|(a, b)| a != b) || mp.iter().zip(cur_minpos.iter()).any(|(a, b)| a != b) {
+                cur = p;
+                cur_minpos = mp;
+                changed = true;
+            }
+            ignore = false;
+        }
+        Some((cur, cur_minpos, changed))
+    };
+    Ok(if n * m > 65536 { py.detach(fold) } else { fold() })
 }
 
 fn snap_mode_from(obj: &Bound<'_, PyAny>) -> PyResult<SnapMode> {
@@ -761,6 +885,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_function(wrap_pyfunction!(legend_badness, &sub)?)?;
     sub.add_function(wrap_pyfunction!(is_sorted_and_has_non_nan, &sub)?)?;
     sub.add_function(wrap_pyfunction!(vertex_extents, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(lines_data_limits, &sub)?)?;
     sub.add_function(wrap_pyfunction!(cleanup_path, &sub)?)?;
     sub.add_function(wrap_pyfunction!(convert_path_to_polygons, &sub)?)?;
     sub.add_function(wrap_pyfunction!(get_path_collection_extents, &sub)?)?;

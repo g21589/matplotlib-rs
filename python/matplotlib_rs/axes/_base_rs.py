@@ -125,7 +125,22 @@ class _Pending:
       their Rust handles; they call ``switch(artist)`` when they are synced
       (``_rs_switch``); *dead* tells that the Axes was cleared;
     - ``points``: the (N, 2) data of lines, for the data limits (None: the
-      slot has no part in them).
+      slot has no part in them);
+    - ``finite``: whether `~.Axes.relim` may update the limits with
+      ``points`` at once instead of artist by artist (see `limit_points`);
+
+    and optionally
+
+    - ``rects``: for Rectangles, the float arrays ``(x0, y0, x1, y1)`` of
+      their bounds in data coordinates (as ``get_bbox`` gives them), for
+      the search of the best place of a legend
+      (`.Legend._auto_legend_data`);
+    - ``first``: ``first()`` returns the attributes of the first artist
+      that it does not share with the prototype (see `stand_in`);
+    - ``lines``: for Line2D copies, ``(points, m)``: the (N, 2) data of the
+      lines in their order, of *m* points each or, with a list *m* of
+      offsets, from row ``m[i]`` to row ``m[i + 1]`` for line *i* (for the
+      best place of a legend, as ``rects``).
     """
 
     def __init__(self, axes, batch, n, slots):
@@ -175,29 +190,59 @@ class _Pending:
         if made is None:
             made = self.made[s] = self.slots[s]["make"](
                 self.batch.handles(s), self._switch, self.dead)
-            facecolors = self.slots[s].pop("facecolors", None)
-            if facecolors is not None:
-                for patch, rgba in zip(made, facecolors):
-                    patch._original_facecolor = patch._facecolor = rgba
-            sticky = self.sticky
-            if sticky is not None and sticky[2] == s:
-                name, columns, _ = sticky
-                self.sticky = None
-                pair = martist._XYPair
-                rows = zip(*columns) if columns else ([] for _ in made)
-                if name == "x":
-                    for a, edges in zip(made, rows):
-                        a._sticky_edges = pair([*edges], [])
-                else:
-                    for a, edges in zip(made, rows):
-                        a._sticky_edges = pair([], [*edges])
-            labels = self.labels
-            if labels is not None and labels[0] == s:
-                self.labels = None
-                for a, label in zip(made, labels[1]):  # (as Artist.set_label)
-                    a._label = label
-                    a._h.set("label", "" if label is None else label)
+            self._dress(s, made)
         return made
+
+    def _dress(self, s, made, stand_in=False):
+        """Give the first artists *made* of slot *s* what was set for them
+        before they were created: face colors, sticky edges and labels (for
+        a *stand_in* (see `stand_in`), leaving them to the artists)."""
+        slot = self.slots[s]
+        facecolors = slot.get("facecolors") if stand_in else slot.pop("facecolors", None)
+        if facecolors is not None:
+            for patch, rgba in zip(made, facecolors):
+                patch._original_facecolor = patch._facecolor = rgba
+        sticky = self.sticky
+        if sticky is not None and sticky[2] == s:
+            name, columns, _ = sticky
+            if not stand_in:
+                self.sticky = None
+            pair = martist._XYPair
+            rows = zip(*columns) if columns else ([] for _ in made)
+            if name == "x":
+                for a, edges in zip(made, rows):
+                    a._sticky_edges = pair([*edges], [])
+            else:
+                for a, edges in zip(made, rows):
+                    a._sticky_edges = pair([], [*edges])
+        labels = self.labels
+        if labels is not None and labels[0] == s:
+            if not stand_in:
+                self.labels = None
+            for a, label in zip(made, labels[1]):  # (as Artist.set_label)
+                a._label = label
+                if not stand_in:
+                    a._h.set("label", "" if label is None else label)
+
+    def stand_in(self, s):
+        """
+        An object in the state of the first artist of slot *s*, which is not
+        created: of its class, with the attributes it will have (from the
+        slot's ``first()``, the attributes the artist does not share with
+        the prototype), but sharing the Rust handle of the prototype.  It is
+        to be read only (as `.Patch.update_from` reads the artist it copies);
+        None if the artist exists, or the slot cannot tell.
+        """
+        slot = self.slots[s]
+        first = slot.get("first")
+        if first is None or self.made[s] is not None or self.dead or not self.n:
+            return None
+        proto = slot["prototype"]
+        a = object.__new__(type(proto))
+        a.__dict__.update(proto.__dict__)
+        a.__dict__.update(first())
+        self._dress(s, [a], stand_in=True)
+        return a
 
     @cbook._gc_paused
     def artists(self):
@@ -266,7 +311,9 @@ class _Pending:
 
     def limit_points(self, visible_only):
         """The points that count for the data limits when no artist has been
-        created (and so none changed), or None: the artists tell."""
+        created (and so none changed), one array per slot, or None: the
+        artists tell (`~.Axes.relim` updates the limits with them in the
+        place of the artists among the children)."""
         if any(m is not None for m in self.made):
             return None
         out = []
@@ -299,15 +346,17 @@ class _PendingList(list):
     """
     A list of artists a plotting method returns (``boxplot(...)["boxes"]``)
     that are created when the list is first read: the artists of the slots
-    *slots* of *pending*, taken in turn (slot 0 of box 0, slot 1 of box 0, ...).
+    *slots* of *pending*, taken in turn (slot 0 of box 0, slot 1 of box 0, ...),
+    then the artists *tail* (created already).
     """
 
-    __slots__ = ("_pending", "_pending_slots")
+    __slots__ = ("_pending", "_pending_slots", "_tail")
 
-    def __init__(self, pending, slots):
+    def __init__(self, pending, slots, tail=()):
         super().__init__()
         self._pending = pending
         self._pending_slots = slots
+        self._tail = tail
 
     def _fill(self):
         pending = self._pending
@@ -318,11 +367,20 @@ class _PendingList(list):
                 list.extend(self, parts[0])
             else:
                 list.extend(self, [a for group in zip(*parts) for a in group])
+            list.extend(self, self._tail)
+            self._tail = ()
+
+    def _one_slot(self):
+        """The `_Pending` of this list if it has the artists of one slot only,
+        not created yet; else None."""
+        if self._pending is None or len(self._pending_slots) != 1 or self._tail:
+            return None
+        return self._pending
 
     def _set_facecolors(self, colors):
         """Install resolved patch fills without creating individual boxes."""
-        pending = self._pending
-        if pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return False
         slot, = self._pending_slots
         if not pending.batch.set_facecolors(slot, colors):
@@ -330,33 +388,44 @@ class _PendingList(list):
         pending.slots[slot]["facecolors"] = colors
         return True
 
+    def _stand_in(self):
+        """`_Pending.stand_in` for the first artist of this (one-slot) list,
+        or None."""
+        pending = self._one_slot()
+        if pending is None:
+            return None
+        return pending.stand_in(self._pending_slots[0])
+
     def _set_labels(self, labels):
         """`_Pending.set_labels` for the artists of this (one-slot) list;
         False if the artists were already created."""
-        if self._pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return False
-        self._pending.set_labels(self._pending_slots[0], labels)
+        pending.set_labels(self._pending_slots[0], labels)
         return True
 
     def _set_sticky(self, name, lower, upper):
         """`_Pending.set_sticky` for the artists of this (one-slot) list;
         False if the artists were already created."""
-        if self._pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return False
-        self._pending.set_sticky(self._pending_slots[0], name, lower, upper)
+        pending.set_sticky(self._pending_slots[0], name, lower, upper)
         return True
 
     def _clear_sticky(self):
         """`_Pending.clear_sticky` for the artists of this (one-slot) list;
         False if the artists were already created."""
-        if self._pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return False
-        return self._pending.clear_sticky(self._pending_slots[0])
+        return pending.clear_sticky(self._pending_slots[0])
 
     def __len__(self):
         pending = self._pending
         if pending is not None:
-            return pending.n * len(self._pending_slots)
+            return pending.n * len(self._pending_slots) + len(self._tail)
         return list.__len__(self)
 
     def __reduce_ex__(self, protocol):
