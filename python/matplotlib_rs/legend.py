@@ -43,6 +43,7 @@ from matplotlib_rs.collections import (
     Collection, CircleCollection, LineCollection, PatchCollection, PathCollection,
     PolyCollection, RegularPolyCollection)
 from matplotlib_rs.text import Text
+from matplotlib_rs.path import Path
 from matplotlib_rs.transforms import Bbox, BboxBase, TransformedBbox
 from matplotlib_rs.transforms import BboxTransformTo, BboxTransformFrom
 from matplotlib_rs.offsetbox import (
@@ -1004,7 +1005,10 @@ class Legend(Artist):
         The boxes of the Rectangles are transformed by one call per
         transform (`_rs_rect_bboxes`), and children not created yet (see
         `.axes._base_rs._Pending`) are created only if they cannot tell
-        their boxes from their arrays (bars can).
+        their boxes or paths from their arrays (bars and lines can): an item
+        of *lines* may then be a tuple ``(vertices, m)``, the transformed
+        points of lines one after the other, of *m* points each or between
+        the offsets *m* (see `_rs_paths`).
         """
         from matplotlib_rs.axes._base_rs import _Pending, _RsChildren
         assert self.isaxes  # always holds, as this is only called internally
@@ -1047,13 +1051,24 @@ class Legend(Artist):
                 continue
             for s, slot in enumerate(artist.slots):
                 bounds = slot.get("rects")
-                if bounds is not None and artist.made[s] is None:
+                block = slot.get("lines")
+                if artist.made[s] is not None:
+                    pass
+                elif bounds is not None:
                     # (bars as made: of the prototype's class and transform)
                     transform = slot["prototype"].get_data_transform()
                     rects.setdefault(id(transform), (transform, [], []))[2].append(bounds)
-                else:
-                    for a in artist.slot_artists(s):
-                        add(a)
+                    continue
+                elif block is not None:
+                    # (lines as made: the prototype's transform, applied
+                    # point by point as to the path of each line)
+                    transform = slot["prototype"].get_transform()
+                    if _rs_pointwise(transform):
+                        points, m = block
+                        lines.append((transform.transform(np.asarray(points, dtype=float)), m))
+                        continue
+                for a in artist.slot_artists(s):
+                    add(a)
 
         for transform, artists, others in rects.values():
             if artists:
@@ -1315,6 +1330,7 @@ class Legend(Artist):
         if best is not None:
             l, b = best
         else:
+            lines = _rs_paths(lines)
             candidates = []
             for idx in range(1, len(self.codes)):
                 l, b = self._get_anchored_bbox(idx, bbox,
@@ -1432,6 +1448,21 @@ def _rs_pointwise_classes():
     })
 
 
+def _rs_paths(lines):
+    """The Paths of *lines* (of `Legend._auto_legend_data`), with each block
+    ``(vertices, m)`` split into the paths of its lines: of *m* points each,
+    or, with a list *m* of offsets, from row ``m[i]`` to row ``m[i + 1]``."""
+    out = []
+    for line in lines:
+        if type(line) is tuple:
+            vertices, m = line
+            bounds = range(0, len(vertices) + 1, m) if isinstance(m, int) else m
+            out.extend(Path(vertices[i:j]) for i, j in zip(bounds[:-1], bounds[1:]))
+        else:
+            out.append(line)
+    return out
+
+
 def _rs_pointwise(transform):
     """
     Whether *transform* maps each point on its own, by the same operations
@@ -1483,17 +1514,27 @@ def _rs_rect_bboxes(transform, x0, y0, x1, y1):
 
 # Helper functions to parse legend arguments for both `figure.legend` and
 # `axes.legend`:
-def _get_legend_handles(axs, legend_handler_map=None):
-    """Yield artists that can be used as handles in a legend."""
+def _get_legend_handles(axs, legend_handler_map=None, *, labelled_only=False):
+    """
+    Yield artists that can be used as handles in a legend.
+
+    matplotlib_rs: with *labelled_only*, of the artists not created yet
+    (see `.axes._base_rs._Pending`), only those with a label to show are
+    created and yielded (for `_get_legend_handles_labels`, which skips the
+    others); else all are, as the handles are taken in order (labels given
+    alone to a legend).
+    """
     from matplotlib_rs.axes._base_rs import _existing_children, _pending_children
     handles_original = []
     for ax in axs:
-        # Of artists not created yet, only those with a label to show are
-        # created (the others would be skipped below).
-        for pending in _pending_children(ax):
-            pending.make_labelled()
+        if labelled_only:
+            for pending in _pending_children(ax):
+                pending.make_labelled()
+            children = _existing_children(ax)
+        else:
+            children = ax._children  # (creates them all)
         handles_original += [
-            *(a for a in _existing_children(ax)
+            *(a for a in children
               if isinstance(a, (Line2D, Patch, Collection, Text))),
             *ax.containers]
         # support parasite Axes:
@@ -1526,7 +1567,7 @@ def _get_legend_handles_labels(axs, legend_handler_map=None):
     """Return handles and labels for legend."""
     handles = []
     labels = []
-    for handle in _get_legend_handles(axs, legend_handler_map):
+    for handle in _get_legend_handles(axs, legend_handler_map, labelled_only=True):
         label = handle.get_label()
         if label and not label.startswith('_'):
             handles.append(handle)

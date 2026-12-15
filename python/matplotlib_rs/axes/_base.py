@@ -2790,30 +2790,33 @@ class _AxesBase(martist.Artist):
         self.dataLim.set_points(mtransforms.Bbox.null().get_points())
         self.ignore_existing_data_limits = True
 
-        # Lines not created yet (and so unchanged) give their points at once.
+        # Artists not created yet (and so unchanged) give their points at
+        # once, in their place among the children (see _Pending.limit_points).
         children = self._children
-        for pending in _base_rs._pending_children(self):
-            points = pending.limit_points(visible_only)
-            if points is None:
-                break  # (their artists tell, with the other children)
-        else:
-            children = _base_rs._existing_children(self)
-            for pending in _base_rs._pending_children(self):
-                for points in pending.limit_points(visible_only):
-                    self.update_datalim(points)
-
-        for artist in children:
-            if not visible_only or artist.get_visible():
-                if not artist._get_in_autoscale():
+        if isinstance(children, _base_rs._RsChildren):
+            children = [*list.__iter__(children)]  # (not creating them)
+        for item in children:
+            if type(item) is _base_rs._Pending:
+                points = item.limit_points(visible_only)
+                if points is not None:
+                    for xys in points:
+                        self.update_datalim(xys)
                     continue
-                if isinstance(artist, mlines.Line2D):
-                    self._update_line_limits(artist)
-                elif isinstance(artist, mpatches.Patch):
-                    self._update_patch_limits(artist)
-                elif isinstance(artist, mimage.AxesImage):
-                    self._update_image_limits(artist)
-                elif isinstance(artist, mcoll.Collection):
-                    self._update_collection_limits(artist)
+                artists = item.artists()  # (they tell)
+            else:
+                artists = (item,)
+            for artist in artists:
+                if not visible_only or artist.get_visible():
+                    if not artist._get_in_autoscale():
+                        continue
+                    if isinstance(artist, mlines.Line2D):
+                        self._update_line_limits(artist)
+                    elif isinstance(artist, mpatches.Patch):
+                        self._update_patch_limits(artist)
+                    elif isinstance(artist, mimage.AxesImage):
+                        self._update_image_limits(artist)
+                    elif isinstance(artist, mcoll.Collection):
+                        self._update_collection_limits(artist)
 
     def update_datalim(self, xys, updatex=True, updatey=True):
         """

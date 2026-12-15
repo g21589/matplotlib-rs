@@ -38,7 +38,7 @@ from matplotlib_rs import _api, _docstring, _mplrs, _preprocess_data, _style_hel
 from matplotlib_rs.axes._base import (
     _AxesBase, _TransformedBoundsLocator, _process_plot_format)
 from matplotlib_rs.axes._secondary_axes import SecondaryAxis
-from matplotlib_rs.axes import _bar, _hist, _pie, _violin
+from matplotlib_rs.axes import _bar, _hist, _pie, _plot, _violin
 from matplotlib_rs.container import (
     BarContainer, ErrorbarContainer, PieContainer, StemContainer)
 from matplotlib_rs.text import Text
@@ -1802,9 +1802,13 @@ class Axes(_AxesBase):
         (``'green'``) or hex strings (``'#008000'``).
         """
         kwargs = cbook.normalize_kwargs(kwargs, mlines.Line2D)
-        lines = [*self._get_lines(self, *args, data=data, **kwargs)]
-        for line in lines:
-            self.add_line(line)
+        # matplotlib_rs: many lines of one group are added as a batch and
+        # created when they are read (see _plot.py)
+        lines = _plot.plot(self, args, data, kwargs)
+        if lines is None:
+            lines = [*self._get_lines(self, *args, data=data, **kwargs)]
+            for line in lines:
+                self.add_line(line)
         if scalex:
             self._request_autoscale_view("x")
         if scaley:

@@ -135,6 +135,22 @@ def legend_scenes():
         ax.hist(samples[1] - 1, bins=120, edgecolor="k", label="edged")
         return ax.legend()
 
+    # (lines of plot and boxplot not created yet, see axes._plot)
+    walks = np.cumsum(rng.normal(size=(80, 60)), axis=0)
+    boxes = rng.normal(size=(40, 36))
+
+    def many_lines(ax):
+        ax.plot(walks, lw=0.5)
+        ax.plot(np.abs(walks[:, :40]) + 5, "o", ms=1)
+        ax.plot([0, 79], [-4, 8], "k", label="trend")
+        return ax.legend()
+
+    def boxplots_on_log_scale(ax):
+        ax.boxplot(np.abs(boxes) + 0.5)
+        ax.plot([1, 36], [0.6, 3], label="trend")
+        ax.set_yscale("log")
+        return ax.legend()
+
     def bars_and_rectangles_on_log_scale(ax, patches):
         ax.barh(np.arange(60), many[:60] * 10, left=1, label="widths")
         ax.add_patch(patches.Rectangle((2, 3), 30, 10, label="rectangle"))
@@ -149,7 +165,8 @@ def legend_scenes():
             ax, rs.patches if ax.__module__.startswith("matplotlib_rs") else mpl.patches),
         "everywhere": everywhere, "logarithmic": logarithmic, "with gaps": with_gaps,
         "anchored": anchored, "step and errorbar": step_and_errorbar,
-        "many bars": many_bars, "histograms": histograms,
+        "many bars": many_bars, "histograms": histograms, "many lines": many_lines,
+        "boxplots on a log scale": boxplots_on_log_scale,
         "bars and rectangles on a log scale": lambda ax: bars_and_rectangles_on_log_scale(
             ax, rs.patches if ax.__module__.startswith("matplotlib_rs") else mpl.patches),
     }
@@ -194,10 +211,11 @@ class LegendTests(unittest.TestCase):
 
     def test_data_same_as_per_artist(self):
         # _auto_legend_data transforms the boxes of the Rectangles of a
-        # transform at once, and reads the bounds of bars not created yet:
-        # the same boxes (in another order) as matplotlib's loop over the
-        # children, on every scale (with a scale of functions: one call per
-        # box), and no bar created.
+        # transform at once, and reads the bounds of bars and the points of
+        # lines (of plot and boxplot) not created yet: the same boxes and
+        # paths (in another order) as matplotlib's loop over the children,
+        # on every scale (with a scale of functions: one call per box), and
+        # no bar created (nor line, but on a scale of functions).
         from matplotlib_rs.axes import _base_rs
         from matplotlib_rs.collections import Collection, PolyCollection
         from matplotlib_rs.lines import Line2D
@@ -245,6 +263,12 @@ class LegendTests(unittest.TestCase):
                 ax.add_patch(rs.patches.Rectangle((np.float32(1.1), 0.25), np.float32(0.7), 1))
                 ax.add_patch(rs.patches.Rectangle((1, 0.5), 0.5, 0.25, angle=30))
                 ax.plot([0, 80], [0.3, 0.6], label="line")
+                walks = rng.uniform(0.1, 0.9, size=(30, 45))
+                walks[3, 4] = np.nan
+                ax.plot(np.linspace(1, 80, 30), walks, lw=0.5)
+                samples = rng.normal(0.5, 0.02, size=(50, 40))
+                samples[0, ::3], samples[1, ::5] = 0.95, 0.05  # (fliers, none in some boxes)
+                ax.boxplot(samples, positions=np.arange(40) * 2 + 1)
                 ax.scatter(rng.uniform(1, 80, 30), rng.uniform(0.1, 0.8, 30))
                 ax.text(10, 0.5, "text")
                 ax.set_yscale(scale, **kwargs)
@@ -252,13 +276,19 @@ class LegendTests(unittest.TestCase):
                 fig.canvas.draw()
                 renderer = fig.canvas.get_renderer()
                 batches = _base_rs._pending_children(ax)
-                self.assertEqual(len(batches), 2)
+                self.assertEqual(len(batches), 4)
                 got = leg._auto_legend_data(renderer)
-                self.assertTrue(all(m is None for b in batches for m in b.made))
+                for b in batches:
+                    for slot, made in zip(b.slots, b.made):
+                        # (bars never; lines, the fliers of boxplot
+                        # included, on a scale of functions; others always)
+                        self.assertEqual(made is not None, "rects" not in slot and (
+                            "lines" not in slot or scale == "function"))
                 expected = per_artist(leg, renderer)  # (creates the bars)
                 self.assertIsInstance(got[0], np.ndarray)
                 self.assertEqual(rows(got[0]), rows(expected[0]))
-                self.assertEqual(sorted(p.vertices.tobytes() for p in got[1]),
+                self.assertEqual(any(type(p) is tuple for p in got[1]), scale != "function")
+                self.assertEqual(sorted(p.vertices.tobytes() for p in rlegend._rs_paths(got[1])),
                                  sorted(p.vertices.tobytes() for p in expected[1]))
                 np.testing.assert_array_equal(got[2], np.asarray(expected[2]).reshape(-1, 2))
                 rplt.close(fig)
@@ -308,6 +338,46 @@ class LegendTests(unittest.TestCase):
                 corners.reshape(-1, 4), paths, offsets,
                 np.asarray([np.array(b) for b in others], dtype=float).reshape(-1, 2, 2))
             self.assertEqual(got, [int(e) for e in expected])
+
+    def test_badness_of_line_blocks(self):
+        # (vertices, m): the paths of lines of m points, one after the other
+        rng = np.random.default_rng(4)
+        Path_ = rs.path.Path
+        for m in (1, 2, 7, 50):
+            vertices = rng.normal(size=(m * 9, 2)) * 3
+            vertices[rng.integers(0, m * 9, 3)] = np.nan
+            paths = [Path_(vertices[i:i + m]) for i in range(0, m * 9, m)]
+            corners = rng.normal(size=(12, 2, 2)) * 3
+            empty = np.zeros((0, 2, 2))
+            expected = _path.legend_badness(corners.reshape(-1, 4), paths, np.zeros((0, 2)), empty)
+            got = _path.legend_badness(corners.reshape(-1, 4), [(vertices[:m * 4], m), paths[4],
+                                                                (vertices[m * 5:], m)],
+                                       np.zeros((0, 2)), empty)
+            self.assertEqual(got, expected)
+            self.assertEqual([p.vertices.tobytes() for p in rlegend._rs_paths([(vertices, m)])],
+                             [p.vertices.tobytes() for p in paths])
+        # (vertices, offsets): line i from row offsets[i] to offsets[i + 1],
+        # empty lines included (as boxplot fliers)
+        lengths = [3, 0, 1, 5, 0, 0, 2, 8, 1]
+        offsets = [0, *np.cumsum(lengths).tolist()]
+        vertices = rng.normal(size=(offsets[-1], 2)) * 3
+        vertices[[2, 9]] = np.nan
+        paths = [Path_(vertices[i:j]) for i, j in zip(offsets[:-1], offsets[1:])]
+        corners = rng.normal(size=(12, 2, 2)) * 3
+        empty = np.zeros((0, 2, 2))
+        expected = _path.legend_badness(corners.reshape(-1, 4), paths, np.zeros((0, 2)), empty)
+        self.assertGreater(sum(expected), 0)
+        got = _path.legend_badness(corners.reshape(-1, 4), [(vertices, offsets)],
+                                   np.zeros((0, 2)), empty)
+        self.assertEqual(got, expected)
+        self.assertEqual([p.vertices.tobytes() for p in rlegend._rs_paths([(vertices, offsets)])],
+                         [p.vertices.tobytes() for p in paths])
+        for block in [(np.zeros((5, 2)), 2), (np.zeros((4, 2)), 0), (np.zeros((4, 3)), 2),
+                      (np.zeros((4, 2)), [0, 3]), (np.zeros((4, 2)), [1, 4]),
+                      (np.zeros((4, 2)), [0, 3, 2, 4]), (np.zeros((4, 2)), "ab"),
+                      (np.zeros((4, 2), np.float32), 2), (np.zeros((4, 2)),)]:
+            with self.assertRaises(ValueError):
+                _path.legend_badness(np.zeros((1, 4)), [block], np.zeros((0, 2)), empty)
 
     def test_one_search_and_one_layout_per_draw(self):
         fig, ax, leg = figure(rs, rplt, legend_scenes()["lines"])

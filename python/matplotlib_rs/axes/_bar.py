@@ -274,7 +274,7 @@ def _pending_bars(ax, prototypes, keys, styles, x0, y0, x1, y1, left, bottom, wi
         template["_rs_native_in"] = True
         template["_rs_switch"] = switch
         if dead:  # (as Axes.clear leaves its children)
-            template["_axes"] = template["_parent_figure"] = None
+            template["_remove_method"] = template["_axes"] = template["_parent_figure"] = None
         names = list(cols)
         columns = [cols[name] for name in names]
         if face_cols is not None:

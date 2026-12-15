@@ -126,6 +126,8 @@ class _Pending:
       (``_rs_switch``); *dead* tells that the Axes was cleared;
     - ``points``: the (N, 2) data of lines, for the data limits (None: the
       slot has no part in them);
+    - ``finite``: whether `~.Axes.relim` may update the limits with
+      ``points`` at once instead of artist by artist (see `limit_points`);
 
     and optionally
 
@@ -134,7 +136,11 @@ class _Pending:
       the search of the best place of a legend
       (`.Legend._auto_legend_data`);
     - ``first``: ``first()`` returns the attributes of the first artist
-      that it does not share with the prototype (see `stand_in`).
+      that it does not share with the prototype (see `stand_in`);
+    - ``lines``: for Line2D copies, ``(points, m)``: the (N, 2) data of the
+      lines in their order, of *m* points each or, with a list *m* of
+      offsets, from row ``m[i]`` to row ``m[i + 1]`` for line *i* (for the
+      best place of a legend, as ``rects``).
     """
 
     def __init__(self, axes, batch, n, slots):
@@ -305,7 +311,9 @@ class _Pending:
 
     def limit_points(self, visible_only):
         """The points that count for the data limits when no artist has been
-        created (and so none changed), or None: the artists tell."""
+        created (and so none changed), one array per slot, or None: the
+        artists tell (`~.Axes.relim` updates the limits with them in the
+        place of the artists among the children)."""
         if any(m is not None for m in self.made):
             return None
         out = []
@@ -338,15 +346,17 @@ class _PendingList(list):
     """
     A list of artists a plotting method returns (``boxplot(...)["boxes"]``)
     that are created when the list is first read: the artists of the slots
-    *slots* of *pending*, taken in turn (slot 0 of box 0, slot 1 of box 0, ...).
+    *slots* of *pending*, taken in turn (slot 0 of box 0, slot 1 of box 0, ...),
+    then the artists *tail* (created already).
     """
 
-    __slots__ = ("_pending", "_pending_slots")
+    __slots__ = ("_pending", "_pending_slots", "_tail")
 
-    def __init__(self, pending, slots):
+    def __init__(self, pending, slots, tail=()):
         super().__init__()
         self._pending = pending
         self._pending_slots = slots
+        self._tail = tail
 
     def _fill(self):
         pending = self._pending
@@ -357,11 +367,20 @@ class _PendingList(list):
                 list.extend(self, parts[0])
             else:
                 list.extend(self, [a for group in zip(*parts) for a in group])
+            list.extend(self, self._tail)
+            self._tail = ()
+
+    def _one_slot(self):
+        """The `_Pending` of this list if it has the artists of one slot only,
+        not created yet; else None."""
+        if self._pending is None or len(self._pending_slots) != 1 or self._tail:
+            return None
+        return self._pending
 
     def _set_facecolors(self, colors):
         """Install resolved patch fills without creating individual boxes."""
-        pending = self._pending
-        if pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return False
         slot, = self._pending_slots
         if not pending.batch.set_facecolors(slot, colors):
@@ -372,37 +391,41 @@ class _PendingList(list):
     def _stand_in(self):
         """`_Pending.stand_in` for the first artist of this (one-slot) list,
         or None."""
-        if self._pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return None
-        return self._pending.stand_in(self._pending_slots[0])
+        return pending.stand_in(self._pending_slots[0])
 
     def _set_labels(self, labels):
         """`_Pending.set_labels` for the artists of this (one-slot) list;
         False if the artists were already created."""
-        if self._pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return False
-        self._pending.set_labels(self._pending_slots[0], labels)
+        pending.set_labels(self._pending_slots[0], labels)
         return True
 
     def _set_sticky(self, name, lower, upper):
         """`_Pending.set_sticky` for the artists of this (one-slot) list;
         False if the artists were already created."""
-        if self._pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return False
-        self._pending.set_sticky(self._pending_slots[0], name, lower, upper)
+        pending.set_sticky(self._pending_slots[0], name, lower, upper)
         return True
 
     def _clear_sticky(self):
         """`_Pending.clear_sticky` for the artists of this (one-slot) list;
         False if the artists were already created."""
-        if self._pending is None or len(self._pending_slots) != 1:
+        pending = self._one_slot()
+        if pending is None:
             return False
-        return self._pending.clear_sticky(self._pending_slots[0])
+        return pending.clear_sticky(self._pending_slots[0])
 
     def __len__(self):
         pending = self._pending
         if pending is not None:
-            return pending.n * len(self._pending_slots)
+            return pending.n * len(self._pending_slots) + len(self._tail)
         return list.__len__(self)
 
     def __reduce_ex__(self, protocol):

@@ -173,7 +173,7 @@ class _BoxplotArtists:
         if line:
             d["_in_autoscale"] = True
         if dead:  # (as Axes.clear leaves its children)
-            d["_axes"] = d["_parent_figure"] = None
+            d["_remove_method"] = d["_axes"] = d["_parent_figure"] = None
         return d
 
     def _line_slot(self, kw, xs, ys, slot, nslots, base):
@@ -187,7 +187,7 @@ class _BoxplotArtists:
         auto_label = not prototype._label
         ragged = type(xs) is _Ragged  # (fliers): one 1D array per box
         if ragged:
-            offsets = np.concatenate([[0], np.cumsum(xs.lengths)]).tolist()
+            offsets = [0, *np.cumsum(xs.lengths, dtype=np.int64).tolist()]
             points = np.column_stack([xs.flat, ys.flat])
             spec = ("ragged", prototype._h, xs.flat.astype(np.float64, copy=False),
                     ys.flat.astype(np.float64, copy=False), offsets, auto_label)
@@ -204,8 +204,14 @@ class _BoxplotArtists:
                 columns.append([f"_child{base + i * nslots + slot}" for i in range(len(xs))])
             return self._clones(prototype, True, handles, names, columns, switch, dead)
 
-        return spec, {"prototype": prototype, "make": make, "points": points,
-                      "finite": bool(np.isfinite(points).all())}
+        info = {"prototype": prototype, "make": make, "points": points,
+                "finite": bool(np.isfinite(points).all())}
+        # (for the best place of a legend)
+        if ragged:
+            info["lines"] = (points, offsets)
+        elif xs.shape[1]:
+            info["lines"] = (points, xs.shape[1])
+        return spec, info
 
     def _clones(self, prototype, line, handles, names, columns, switch, dead):
         """Copies of *prototype* with the Rust *handles* and, per copy, the
