@@ -101,6 +101,113 @@ def _curve_path_points(path):
     return out
 
 
+@functools.lru_cache(maxsize=64)
+def _segment_layout(codes):
+    """
+    For the path codes *codes* (bytes), the indices of the vertices that
+    ``path.iter_bezier`` evaluates as points of its segments when no curve has
+    extrema (its start, the end of every line and curve: CLOSEPOLY goes back
+    to points already there), and the (start, control, control, end) indices
+    of the cubic curves; or None for codes that `_curve_path_points` must
+    handle (quadratic curves, STOP, a malformed start or a segment continuing
+    from a CLOSEPOLY vertex).
+    """
+    MOVETO, LINETO = mpath.Path.MOVETO, mpath.Path.LINETO
+    CURVE4, CLOSEPOLY = mpath.Path.CURVE4, mpath.Path.CLOSEPOLY
+    n = len(codes)
+    if n == 0 or codes[0] != MOVETO:
+        return None
+    points = []
+    cubics = []
+    prev = None
+    closed = False
+    i = 0
+    while i < n:
+        code = codes[i]
+        if code == MOVETO:
+            points.append(i)
+            prev, closed = i, False
+            i += 1
+        elif closed:
+            return None
+        elif code == LINETO:
+            points.append(i)
+            prev = i
+            i += 1
+        elif code == CURVE4:
+            # (iter_segments takes the next two vertices, whatever their codes)
+            if i + 2 >= n:
+                return None
+            cubics.append((prev, i, i + 1, i + 2))
+            points.append(i + 2)
+            prev = i + 2
+            i += 3
+        elif code == CLOSEPOLY:
+            closed = True
+            i += 1
+        else:
+            return None
+    return (np.array(points, dtype=np.intp),
+            np.array(cubics, dtype=np.intp).reshape(-1, 4))
+
+
+def _curve_paths_points(paths):
+    """
+    `_curve_path_points` of each of *paths*, as one array of points per path,
+    computing the extrema of the curves only where there may be some.
+
+    A segment whose curves have no extrema gives the points at t = 0 and 1,
+    that is, its first and last vertices: the weights of the other vertices
+    are 0 and theirs 1, so the products and sums give their values exactly,
+    but for the sign of a zero (a -0.0 can become 0.0) or a product 0 * inf.
+    A cubic curve has no extrema in a coordinate where its control points are
+    strictly monotonic: its derivative is then at least 3 times their
+    smallest difference on [0, 1].  The derivative's coefficients that NumPy
+    computes differ from the exact ones by about 1e-15 times the largest
+    coordinate, and its roots by a relative 1e-8 at most, so curves whose
+    differences are all larger than 1e-6 times that coordinate (and than
+    1e-9, as the root finder ignores coefficients below 1e-12) have no root
+    in [0, 1] there either.  Paths of finite float64 vertices below 1e300,
+    without -0.0, whose curves pass this test take their vertices; the
+    others go through `_curve_path_points`.  The points of a path keep the
+    order in which values first appear in its segments' points (repeated
+    points removed), so that updates of data limits with them give the same
+    bits, also for the sign of a zero limit.
+    """
+    out = [None] * len(paths)
+    groups = {}
+    for i, path in enumerate(paths):
+        v = path.vertices
+        codes = path.codes
+        if (type(v) is np.ndarray and v.dtype == np.float64 and v.ndim == 2
+                and v.shape[1] == 2 and codes is not None and len(codes) == len(v)):
+            key = np.asarray(codes, dtype=np.uint8).tobytes()
+            layout = _segment_layout(key)
+            if layout is not None:
+                groups.setdefault(key, (layout, []))[1].append(i)
+                continue
+        pts = _curve_path_points(path)
+        out[i] = np.vstack(pts) if pts else np.empty((0, 2))
+    for (point_index, cubics), members in groups.values():
+        V = np.stack([paths[i].vertices for i in members])
+        with np.errstate(invalid="ignore"):
+            ok = (np.isfinite(V).all(axis=(1, 2))
+                  & (np.abs(V).max(axis=(1, 2)) < 1e300)
+                  & ~((V == 0) & np.signbit(V)).any(axis=(1, 2)))
+            for cubic in cubics:
+                P = V[:, cubic]
+                D = np.diff(P, axis=1)
+                tau = np.maximum(1e-6 * np.abs(P).max(axis=(1, 2)), 1e-9)[:, None, None]
+                ok &= ((D > tau).all(axis=1) | (D < -tau).all(axis=1)).all(axis=1)
+        for i, fast, v in zip(members, ok, V):
+            if fast:
+                out[i] = v[point_index]
+            else:
+                pts = _curve_path_points(paths[i])
+                out[i] = np.vstack(pts) if pts else np.empty((0, 2))
+    return out
+
+
 def _straight_path_points(path):
     """
     The points `_AxesBase._update_patch_limits` evaluates on *path* if it has

@@ -8,7 +8,8 @@ and against Matplotlib:
 - the clip transform artists of an Axes share;
 - path collections whose transforms are one array, drawn on several threads;
 - lines whose data, path and visible part share one buffer;
-- patch data limits without a BezierSegment per segment;
+- patch data limits without a BezierSegment per segment, and from the
+  vertices of curves without extrema;
 - fill_between collections added one after another;
 - data limits from one pass over a path's vertices in the Rust core;
 - pie wedges and labels copied from a styled prototype;
@@ -817,6 +818,88 @@ class PatchLimitTests(unittest.TestCase):
                 self.assertEqual(len(want), len(got))
                 for w, g in zip(want, got):
                     self.assertEqual((w.dtype, w.shape, w.tobytes()), (g.dtype, g.shape, g.tobytes()))
+
+    def test_points_without_extrema_give_the_same_limits(self):
+        # `_curve_paths_points` takes the vertices of the paths whose curves
+        # have no extrema: the data limits must get the same bits from them
+        # as from all the points, one path after the other, and the values
+        # must come in the same order.
+        from matplotlib_rs.axes._base import _curve_path_points, _curve_paths_points
+        Path = rs.path.Path
+        rng = np.random.default_rng(12)
+        paths = []
+        for n, start, r, center in [(500, 0, 1, (0, 0)), (360, 90, 1e-7, (-3, 5)),
+                                    (64, 45, 1e200, (1e199, 0)), (7, 0, 2.5, (0.25, -0.5))]:
+            angles = start + np.concatenate([[0], np.cumsum(rng.uniform(1, 2, n))])
+            angles = start + (angles - start) * 360 / (angles[-1] - start)
+            for t1, t2 in zip(angles[:-1], angles[1:]):
+                paths.append(rs.patches.Wedge(center, r, t1, t2).get_path())
+        for k in range(-8, 9):  # (arcs starting and ending at the extrema)
+            paths.append(rs.patches.Wedge((0, 0), 1, 45 * k, 45 * k + 90).get_path())
+            paths.append(rs.patches.Wedge((0, 0), 1, 90 * k, 90 * k + 1e-9).get_path())
+            paths.append(rs.patches.Wedge((1, 1), 2, 30 * k, 30 * k + 50, width=0.5).get_path())
+        for _ in range(300):
+            t1, t2 = sorted(rng.uniform(-720, 720, 2))
+            r = abs(rng.normal()) * 10.0 ** rng.integers(-12, 12)
+            width = None if rng.random() < 0.5 else r * rng.uniform(0.01, 1.0)
+            paths.append(rs.patches.Wedge(rng.normal(size=2), r, t1, t2, width=width).get_path())
+            paths.append(rs.patches.FancyBboxPatch(
+                tuple(rng.normal(size=2)), *np.abs(rng.normal(size=2)),
+                boxstyle="round,pad=0.3").get_path())
+        circle = Path.unit_circle()
+        for v in ([0.0, -0.0], [-0.0, 0.0], [np.nan, 0], [np.inf, 1], [1e301, 1], [5e-324, 0]):
+            verts = circle.vertices.copy()
+            verts[3] = v
+            paths.append(Path(verts, circle.codes))
+        specials = [0.0, -0.0, 1e-300, 1e300, np.nan, np.inf]
+        nverts = {Path.LINETO: 1, Path.CURVE3: 2, Path.CURVE4: 3, Path.CLOSEPOLY: 1, Path.MOVETO: 1}
+        for _ in range(600):
+            codes, verts = [Path.MOVETO], [rng.normal(size=2)]
+            for _ in range(int(rng.integers(1, 6))):
+                code = rng.choice(list(nverts))
+                for _ in range(nverts[code]):
+                    v = rng.normal(size=2) * 10.0 ** rng.integers(-5, 5)
+                    if rng.random() < 0.15:
+                        v[rng.integers(0, 2)] = rng.choice(specials)
+                    if rng.random() < 0.15:
+                        v = np.round(v)
+                    verts.append(v)
+                    codes.append(code)
+            paths.append(Path(np.array(verts), codes))
+        # (paths with the same codes are checked together)
+        order = rng.permutation(len(paths))
+        paths = [paths[i] for i in order]
+
+        def first_values(points):
+            seen, out = set(), []
+            for p in points:
+                key = p.tobytes()
+                if key not in seen:
+                    seen.add(key)
+                    out.append(key)
+            return out
+
+        starts = [rs.transforms.Bbox.null(),
+                  rs.transforms.Bbox([[0.0, -0.0], [-0.0, 0.0]]),
+                  rs.transforms.Bbox([[-1.0, 0.5], [0.0, 2.0]])]
+        with np.errstate(all="ignore"):
+            got = _curve_paths_points(paths)
+            fast = 0
+            for path, g in zip(paths, got):
+                want = _curve_path_points(path)
+                want = np.vstack(want) if want else np.empty((0, 2))
+                fast += len(g) < len(want)
+                self.assertEqual(first_values(want), first_values(g))
+                for start in starts:
+                    results = []
+                    for pts in (want, g):
+                        bbox = rs.transforms.Bbox(start.get_points().copy())
+                        bbox.update_from_data_xy(pts, ignore=start is starts[0])
+                        results.append((bbox.get_points().tobytes(), bbox.minpos.tobytes()))
+                    self.assertEqual(results[0], results[1])
+        # (most wedges have no extrema; those of radius 1e-7 are too small
+        # next to their center for the test)
+        self.assertGreater(fast, 600)
 
     def test_same_limits_as_matplotlib(self):
         sizes = np.random.default_rng(4).uniform(1, 2, 40)

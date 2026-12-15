@@ -12,8 +12,10 @@ is created by the ordinary constructor and styled as the loop styles each
 one; its attribute dict and Rust handle are copied once per wedge or label,
 with the values the loop gives it (computed by the same code).  The data
 limits receive the points `_update_patch_limits` evaluates on each wedge
-path at once (min/max and minpos do not depend on the order).  The returned
-objects are ordinary, independently mutable Wedges and Texts.
+path at once (min/max and minpos do not depend on the order); the extrema of
+the arcs are computed only for the few wedges that may have some (see
+`_curve_paths_points`).  The returned objects are ordinary, independently
+mutable Wedges and Texts.
 """
 import functools
 import math
@@ -87,7 +89,6 @@ def wedges(ax, fracs, labels, explode, center, radius, theta1, counterclock,
     its loop over ``zip(fracs, labels, explode)`` does, or None (with nothing
     done, no color or hatch drawn from the cycles) when the loop must be used.
     """
-    from ..axes._base import _curve_path_points
     if not _eligible(ax, len(fracs)):
         return None
     try:
@@ -114,7 +115,6 @@ def wedges(ax, fracs, labels, explode, center, radius, theta1, counterclock,
     validate_hatch = mhatch._validate_hatch_pattern
 
     out = []
-    points = []
     paths = []
     rs_props = []
     Wedge = patches.Wedge
@@ -153,19 +153,21 @@ def wedges(ax, fracs, labels, explode, center, radius, theta1, counterclock,
             if hatch:
                 p["hatchcolor_rgba"] = tuple(map(float, w.get_hatchcolor()))
             rs_props.append(p)
-            pts = _curve_path_points(path)
-            points.append(np.vstack(pts) if pts else np.empty((0, 2)))
             out.append(w)
             theta1 = theta2
     finally:
         # (on error, the wedges before are added, as by the loop)
-        _add(ax, prototype, out, paths, rs_props, points)
+        _add(ax, prototype, out, paths, rs_props)
     return out
 
 
-def _add(ax, prototype, out, paths, rs_props, points):
+def _add(ax, prototype, out, paths, rs_props):
+    from ..axes._base import _curve_paths_points
     if not out:
         return
+    # The points add_patch evaluates on each wedge path (which is well formed:
+    # its points raise no error).
+    points = _curve_paths_points([w._path for w in out])
     handles = prototype._h.copy_many_with(paths, rs_props)
     for w, h in zip(out, handles):
         w.__dict__["_h"] = h
