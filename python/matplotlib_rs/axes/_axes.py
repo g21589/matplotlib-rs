@@ -38,7 +38,7 @@ from matplotlib_rs import _api, _docstring, _mplrs, _preprocess_data, _style_hel
 from matplotlib_rs.axes._base import (
     _AxesBase, _TransformedBoundsLocator, _process_plot_format)
 from matplotlib_rs.axes._secondary_axes import SecondaryAxis
-from matplotlib_rs.axes import _bar, _hist, _pie, _plot, _violin
+from matplotlib_rs.axes import _bar, _bar_label, _hist, _pie, _plot, _violin
 from matplotlib_rs.container import (
     BarContainer, ErrorbarContainer, PieContainer, StemContainer)
 from matplotlib_rs.text import Text
@@ -2828,6 +2828,7 @@ class Axes(_AxesBase):
                            align=align, data=data, **kwargs)
         return patches
 
+    @cbook._gc_paused  # (many labels: see _bar_label.py)
     def bar_label(self, container, labels=None, *, fmt="%g", label_type="edge",
                   padding=0, **kwargs):
         """
@@ -2918,6 +2919,9 @@ class Axes(_AxesBase):
             labels = []
 
         annotations = []
+        # matplotlib_rs: the labels after the first are copied from it (see
+        # _bar_label.py), as annotate creates them
+        annotate = _bar_label.Annotator(self, kwargs, len(bars))
 
         if np.iterable(padding):
             # if padding iterable, check length
@@ -2994,9 +2998,7 @@ class Axes(_AxesBase):
                     lbl = fmt(dat)
                 else:
                     raise TypeError("fmt must be a str or callable")
-            annotation = self.annotate(lbl,
-                                       xy, xytext, textcoords="offset points",
-                                       ha=ha, va=va, **kwargs)
+            annotation = annotate(lbl, xy, xytext, ha, va)
             annotations.append(annotation)
 
         return annotations
