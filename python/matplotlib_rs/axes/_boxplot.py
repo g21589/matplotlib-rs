@@ -25,7 +25,8 @@ import numpy as np
 from .. import _mplrs, artist, cbook, lines, patches
 from ..path import Path
 from ._base_rs import (
-    _Pending, _PendingList, _RsChildren, _rs_native, _rs_py_drawn, _rs_switch_child)
+    _Pending, _PendingList, _RsChildren, _clipped_by_axes, _rs_native, _rs_py_drawn,
+    _rs_switch_child)
 
 
 _PLAIN_FLOATS = (float, np.float64)
@@ -255,7 +256,7 @@ class _BoxplotArtists:
         prototypes = [*self.styles.values()]
         if self.patch_style is not None:
             prototypes.append(self.patch_style)
-        return all(not p.get_animated() and p._fully_clipped_to_axes() for p in prototypes)
+        return all(not p.get_animated() and _clipped_by_axes(p) for p in prototypes)
 
     @_gc_paused
     def build(self, bxpstats, positions, widths, capwidths, vertical, *,

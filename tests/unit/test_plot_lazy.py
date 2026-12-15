@@ -364,24 +364,21 @@ class LazyPlotTests(unittest.TestCase):
         self.assertEqual(results[0], results[1])
 
     def test_tight_boxes(self):
-        # Lines not created yet are fully clipped to the Axes, as the lazy
-        # bars and boxplots: plot creates the lines at once where they are
-        # not (for some sizes, the clip box of the Axes' Rectangle patch is
-        # not exactly the Axes box), and tight boxes leave the others out,
-        # as Matplotlib leaves out fully clipped lines; the files are those
-        # of lines created at once, saved at other resolutions too.
+        # Lines not created yet are clipped by the Axes, as the lazy bars
+        # and boxplots, and tight boxes leave them out, as Matplotlib leaves
+        # out lines fully clipped to the Axes; where the clip box of the
+        # Axes' Rectangle patch is not exactly the Axes box (for some sizes,
+        # as 4 x 3 inches at 60 dpi), layouts create those that may count
+        # (see test_lazy_layout.py); the files are those of lines created at
+        # once, saved at other resolutions too.
         Y = np.random.default_rng(8).normal(size=(30, 40))
-        rs.rc_file(RC)
-        fig, ax = rplt.subplots(figsize=(4, 3), dpi=60)
-        self.assertIs(type(ax.plot(Y)), list)
-        rplt.close(fig)
-        for save_dpi in (150, 72):
-            with self.subTest(save_dpi=save_dpi):
+        for size, dpi, save_dpi in ((6, 4.8), 100, 150), ((6, 4.8), 100, 72), ((4, 3), 60, 150):
+            with self.subTest(size=size, dpi=dpi, save_dpi=save_dpi):
                 files = []
                 for lazy in ("1", "0"):
                     with LazyEnv(lazy):
                         rs.rc_file(RC)
-                        fig, ax = rplt.subplots(figsize=(6, 4.8), dpi=100)
+                        fig, ax = rplt.subplots(figsize=size, dpi=dpi)
                         lines = ax.plot(Y, lw=4)
                         ax.set_xlim(5, 10)
                         for layout in (False, True):

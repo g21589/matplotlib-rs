@@ -36,7 +36,8 @@ from .. import _mplrs, artist, cbook, patches
 from ..container import BarContainer
 from ..path import Path
 from ._base_rs import (
-    _Pending, _PendingList, _RsChildren, _rs_native, _rs_py_drawn, _rs_switch_child)
+    _Pending, _PendingList, _RsChildren, _clipped_by_axes, _rs_native, _rs_py_drawn,
+    _rs_switch_child)
 
 # Below this many bars the ordinary loop is used.
 MIN_BARS = 32
@@ -240,13 +241,14 @@ def _pending_bars(ax, prototypes, keys, styles, x0, y0, x1, y1, left, bottom, wi
     The bars of `rectangles` as a `_PendingList` of a `_Pending` drawn by the
     Rust axes as one batch, or None (nothing done) if they are created now:
     ``MPLRS_LAZY=0``, bars of several edge colors or other styles, animated
-    bars or bars not clipped to the Axes (which layouts and blitting see).
+    bars or bars not clipped by the Axes (which layouts and blitting see; see
+    `_clipped_by_axes`).
     """
     if os.environ.get("MPLRS_LAZY", "1") == "0" or patches.Rectangle.__new__ is not object.__new__:
         return None
     protos = [prototypes[k] for k in styles.tolist()]
     proto = protos[0]
-    if (any(p.get_animated() or not p._fully_clipped_to_axes() for p in protos)
+    if (any(p.get_animated() or not _clipped_by_axes(p) for p in protos)
             or len(protos) > 1 and not _face_only(protos)):
         return None
     n = len(x0)

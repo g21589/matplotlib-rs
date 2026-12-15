@@ -29,7 +29,8 @@ import numpy as np
 from .. import _mplrs, _path, artist, cbook, lines as mlines
 from ..path import Path
 from ._base import _AxesBase, _process_plot_format, _process_plot_var_args
-from ._base_rs import _Pending, _PendingList, _RsChildren, _rs_native, _rs_py_drawn
+from ._base_rs import (
+    _Pending, _PendingList, _RsChildren, _clipped_by_axes, _rs_native, _rs_py_drawn)
 
 # Below this many lines the ordinary loop is used.
 MIN_LINES = 32
@@ -64,10 +65,11 @@ def _numeric(a):
 def _prototype_ok(ax, line):
     """Whether *line* (a prototype added as `add_line` adds lines, but not
     added) may stand for lines drawn by the Rust axes as a batch.  (Lines not
-    created yet are fully clipped to the Axes: tight boxes leave them out.)"""
+    created yet are clipped by the Axes: layouts create those that may count,
+    see `_Pending.make_layout_artists`.)"""
     return (type(line) is mlines.Line2D and _rs_native(line)
             and not line.get_mouseover() and line._picker is None
-            and not line.get_animated() and line._fully_clipped_to_axes()
+            and not line.get_animated() and _clipped_by_axes(line)
             and line._drawstyle == "default" and line._markevery is None
             and line.get_transform() is ax.transData)
 

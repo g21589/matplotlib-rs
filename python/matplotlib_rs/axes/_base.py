@@ -4941,8 +4941,21 @@ class _AxesBase(martist.Artist):
         Artists are excluded either by not being visible or
         ``artist.set_in_layout(False)``.
         """
+        return self._rs_bbox_extra_artists(False)
 
-        # (artists not created yet are fully clipped to the Axes)
+    def _rs_bbox_extra_artists(self, for_union, renderer=None):
+        """
+        `get_default_bbox_extra_artists`.  Of the artists not created yet,
+        which are clipped by the Axes (see `._base_rs._Pending`), those not
+        fully clipped to it are created, or with *for_union* (the artists
+        are for the union of `get_tightbbox` only), those that may change
+        the union.
+        """
+        pending = _base_rs._pending_children(self)
+        if pending:
+            known = _base_rs._known_union(self, renderer) if for_union else None
+            for p in pending:
+                p.make_layout_artists(for_union, known)
         artists = self._get_existing_children()
 
         for axis in self._axis_map.values():
@@ -5045,7 +5058,11 @@ class _AxesBase(martist.Artist):
 
         bbox_artists = bbox_extra_artists
         if bbox_artists is None:
-            bbox_artists = self.get_default_bbox_extra_artists()
+            if (type(self).get_default_bbox_extra_artists
+                    is _AxesBase.get_default_bbox_extra_artists):
+                bbox_artists = self._rs_bbox_extra_artists(True, renderer)
+            else:
+                bbox_artists = self.get_default_bbox_extra_artists()
 
         for a in bbox_artists:
             bbox = a.get_tightbbox(renderer)

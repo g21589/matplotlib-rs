@@ -10,6 +10,7 @@ Rust handles; any other artist is drawn by its own ``draw`` method.
 """
 
 import functools
+import math
 import weakref
 
 from .. import _mplrs
@@ -340,6 +341,27 @@ class _Pending:
         """The number of artists that satisfy *check* (a test of their type)."""
         return self.n * sum(bool(check(slot["prototype"])) for slot in self.slots)
 
+    def make_layout_artists(self, for_union, known=None):
+        """
+        Create the artists that `~.Axes.get_default_bbox_extra_artists`
+        gives: those visible, in the layout and not fully clipped to the
+        Axes, whose clip box is not the Axes bbox (the artists not created
+        are clipped by the Axes, see `_clipped_by_axes`: the two boxes differ
+        by rounding, or the Axes has moved).  *for_union*: they are for the
+        union of `~.Axes.get_tightbbox` only, of which the Bbox *known* is a
+        part (see `_known_union`; None: no part is known): the artists whose
+        tight boxes, inside their clip box, leave it as it is are not created.
+        """
+        if self.dead:
+            return
+        for s, slot in enumerate(self.slots):
+            proto = slot["prototype"]  # (the artists not created are as it is)
+            if (self.made[s] is None and proto.get_visible() and proto.get_in_layout()
+                    and not proto._fully_clipped_to_axes()
+                    and not (for_union and known is not None
+                             and _inside_for_union(proto.get_clip_box(), known))):
+                self.slot_artists(s)
+
 
 @cbook._fills_when_read
 class _PendingList(list):
@@ -620,6 +642,69 @@ def _pending_children(ax):
     """The `_Pending` of *ax* whose artists are not all created."""
     children = ax._children
     return children._pending() if isinstance(children, _RsChildren) else ()
+
+
+def _clipped_by_axes(a):
+    """
+    Whether artist *a* is clipped by the box of its Axes (that of
+    ``set_clip_path(axes.patch)``) or by its patch, and so draws inside
+    them: `~.Artist._fully_clipped_to_axes`, but for the extents of the clip
+    box, which may differ from those of the Axes bbox (by rounding, or when
+    the Axes has moved): layouts compare them when they need to know (see
+    `_Pending.make_layout_artists`).
+    """
+    ax = a.axes
+    clip_box = a.get_clip_box()
+    clip_path = a.get_clip_path()
+    return (ax is not None and a.get_clip_on()
+            and (clip_box is not None or clip_path is not None)
+            and (clip_box is None or getattr(clip_box, "_rs_clip_spec", None) == "axes")
+            and (clip_path is None
+                 or isinstance(clip_path, mtransforms.TransformedPatchPath)
+                 and clip_path._patch is ax.patch))
+
+
+def _known_union(ax, renderer):
+    """
+    A part of the union of `.Axes.get_tightbbox` known before the tight
+    boxes of the artists are: the Axes bbox and the tight box of the Axes
+    patch, of those the union has (`.Axes.get_default_bbox_extra_artists`
+    gives the patch when it is visible, in the layout and not clipped);
+    None if it has neither.  The box of the Axes' Rectangle patch is the
+    clip box of the artists clipped by the Axes, bit for bit (both are the
+    unit square through the patch transform).
+    """
+    boxes = [ax.bbox]
+    patch = ax.patch
+    if patch.get_visible() and patch.get_in_layout() and not patch._fully_clipped_to_axes():
+        bbox = patch.get_tightbbox(renderer)
+        if bbox is not None and bbox._is_finite():
+            boxes.append(bbox)
+    boxes = [b for b in boxes if b.width != 0 or b.height != 0]
+    return mtransforms.Bbox.union(boxes) if boxes else None
+
+
+def _inside_for_union(inner, outer):
+    """
+    Whether boxes inside the Bbox *inner* (the tight boxes of artists it
+    clips, as `.Artist.get_tightbbox` intersects them with it) leave the
+    union of boxes with the Bbox *outer* among them as it is, bit for bit,
+    as `.Axes.get_tightbbox` unites them.  Each side of *inner* is inside
+    that of *outer*, or the same nonzero value (a zero on both sides could
+    give a -0.0 of one and the 0.0 of the other to the union).
+    """
+    (ox0, oy0), (ox1, oy1) = outer.get_points().tolist()
+    if (not math.isfinite(ox0 + oy0 + ox1 + oy1)
+            or ox1 - ox0 == 0 and oy1 - oy0 == 0):  # (outer is not in the union)
+        return False
+    (ix0, iy0), (ix1, iy1) = inner.get_points().tolist()
+    if not math.isfinite(ix0 + iy0 + ix1 + iy1):  # (min and max would skip a NaN)
+        return False
+    for lo, hi, olo, ohi in ((min(ix0, ix1), max(ix0, ix1), min(ox0, ox1), max(ox0, ox1)),
+                             (min(iy0, iy1), max(iy0, iy1), min(oy0, oy1), max(oy0, oy1))):
+        if not ((lo > olo or lo == olo != 0) and (hi < ohi or hi == ohi != 0)):
+            return False
+    return True
 
 
 def _rs_switch_child(axref, a):
