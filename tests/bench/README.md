@@ -409,6 +409,25 @@ python tests/bench/lazy_lines.py --rounds 5 --base-source /path/to/matplotlib-rs
 20,000 根長條加圖例 8.595 → 0.548 → **0.098 秒**。作法與其他案例的數據見
 [報告](../../docs/benchmarks/lazy-lines-legend.md)。
 
+## 長條標籤與裁切框有捨入差異的版面
+
+`labels_layout.py` 量測五種工作負載的建圖與首次繪製：2,000 根長條加上 `bar_label`（標在端點與置中），
+以及在 6.31 × 7.87 英吋、100 dpi 的圖（Axes 的裁切框比 Axes 的框小一個捨入誤差）中，
+2,000 條線加 `tight_layout`、20,000 根長條加 `tight_layout`、1,000 箱的箱形圖加 constrained layout。
+每個版本各在全新行程執行、每輪交替順序，並記錄 Axes 中已建立的 artists 數量：
+
+```bash
+python tests/bench/labels_layout.py --rounds 5 --base-source /path/to/matplotlib-rs/python \
+    --output tests/output/labels-layout
+```
+
+- 版本：`mpl`（Matplotlib）、`rs`（預設）與 `base`（`--base-source` 指定的另一份 `python` 目錄）。
+- 各版本的畫布必須與 Matplotlib 相同，否則以非零狀態結束。
+
+五輪中位數（Matplotlib 3.11.2 → 0.1.2 → 之後）：20,000 根長條加 `tight_layout` 10.093 → 2.762 → **0.116 秒**，
+2,000 根長條加 `bar_label` 1.637 → 0.592 → **0.521 秒**。作法與其他案例的數據見
+[報告](../../docs/benchmarks/scatter-pie-fill-labels.md)。
+
 ## 一般四格圖
 
 `phases.py` 與 `best_of.sh` 使用較小的 2 × 2 subplot 工作負載，詳見專案根目錄 README。
