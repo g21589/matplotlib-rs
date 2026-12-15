@@ -39,7 +39,13 @@ import matplotlib_rs.collections as mcoll
 
 
 def update_from_first_child(tgt, src):
-    first_child = next(iter(src.get_children()), None)
+    # matplotlib_rs: the bars of a BarContainer may not be created yet (see
+    # axes._bar); they are not created for this: a stand-in in the state of
+    # the first one is read instead.
+    first_bar = getattr(src, "_rs_first_bar", None)
+    first_child = first_bar() if first_bar is not None else None
+    if first_child is None:
+        first_child = next(iter(src.get_children()), None)
     if first_child is not None:
         tgt.update_from(first_child)
 

@@ -119,12 +119,39 @@ def legend_scenes():
         ax.axhline(0.5, label="level")
         return ax.legend()
 
+    # (bars not created yet, see axes._bar, and created ones)
+    many = rng.uniform(0.5, 4, 300)
+    samples = rng.normal(size=(2, 3000))
+
+    def many_bars(ax):
+        ax.bar(np.arange(300), many, label="bars")
+        ax.bar(np.arange(300), -many / 2, color=["C1", "C2"], label="below")
+        ax.plot([0, 299], [3.5, -1], label="line")
+        return ax.legend()
+
+    def histograms(ax):
+        ax.hist(samples[0], bins=200, label="first")
+        ax.hist(samples[1] + 1, bins=150, alpha=0.5, label="second")
+        ax.hist(samples[1] - 1, bins=120, edgecolor="k", label="edged")
+        return ax.legend()
+
+    def bars_and_rectangles_on_log_scale(ax, patches):
+        ax.barh(np.arange(60), many[:60] * 10, left=1, label="widths")
+        ax.add_patch(patches.Rectangle((2, 3), 30, 10, label="rectangle"))
+        ax.add_patch(patches.Rectangle((np.float32(1.5), 40), np.float32(5.5), 4))
+        ax.set_xscale("log")
+        ax.text(3, 50, "text")
+        return ax.legend()
+
     return {
         "lines": lines, "walk and points": walk_and_points, "points": points, "bars": bars,
         "patches and text": lambda ax: patches_and_text(
             ax, rs.patches if ax.__module__.startswith("matplotlib_rs") else mpl.patches),
         "everywhere": everywhere, "logarithmic": logarithmic, "with gaps": with_gaps,
         "anchored": anchored, "step and errorbar": step_and_errorbar,
+        "many bars": many_bars, "histograms": histograms,
+        "bars and rectangles on a log scale": lambda ax: bars_and_rectangles_on_log_scale(
+            ax, rs.patches if ax.__module__.startswith("matplotlib_rs") else mpl.patches),
     }
 
 
@@ -164,6 +191,77 @@ class LegendTests(unittest.TestCase):
                 self.assertEqual(leg.get_window_extent().bounds, extent)
                 mplt.close(fig)
                 np.testing.assert_array_equal(image, reference)
+
+    def test_data_same_as_per_artist(self):
+        # _auto_legend_data transforms the boxes of the Rectangles of a
+        # transform at once, and reads the bounds of bars not created yet:
+        # the same boxes (in another order) as matplotlib's loop over the
+        # children, on every scale (with a scale of functions: one call per
+        # box), and no bar created.
+        from matplotlib_rs.axes import _base_rs
+        from matplotlib_rs.collections import Collection, PolyCollection
+        from matplotlib_rs.lines import Line2D
+        from matplotlib_rs.patches import Patch, Rectangle
+        from matplotlib_rs.text import Text
+
+        def per_artist(leg, renderer):
+            bboxes, lines, offsets = [], [], []
+            for artist in list(leg.parent._children):
+                if isinstance(artist, Line2D):
+                    lines.append(artist.get_transform().transform_path(artist.get_path()))
+                elif isinstance(artist, Rectangle):
+                    bboxes.append(artist.get_bbox().transformed(artist.get_data_transform()))
+                elif isinstance(artist, Patch):
+                    lines.append(artist.get_transform().transform_path(artist.get_path()))
+                elif isinstance(artist, PolyCollection):
+                    lines.extend(artist.get_transform().transform_path(path)
+                                 for path in artist.get_paths())
+                elif isinstance(artist, Collection):
+                    _, offset_transform, hoffsets, _ = artist._prepare_points()
+                    if len(hoffsets):
+                        offsets.extend(offset_transform.transform(hoffsets))
+                elif isinstance(artist, Text):
+                    bboxes.append(artist.get_window_extent(renderer))
+            return bboxes, lines, offsets
+
+        def rows(boxes):
+            a = np.asarray([np.array(b) for b in boxes], dtype=float).reshape(-1, 4)
+            return sorted(map(bytes, a))
+
+        rng = np.random.default_rng(5)
+        scales = {"linear": {}, "log": {}, "symlog": {}, "logit": {}, "asinh": {},
+                  "function": {"functions": (lambda v: v ** 3, np.cbrt)}}
+        for scale, kwargs in scales.items():
+            with self.subTest(scale):
+                rs.rc_file(RC)
+                fig, ax = rplt.subplots(figsize=(6, 4), dpi=80)
+                n = 300
+                top = rng.uniform(0.05, 0.95, n) if scale == "logit" else rng.uniform(0.5, 40, n)
+                ax.bar(np.arange(n) * 0.3 + 0.1, top, width=0.25, label="bars")
+                ax.barh(np.arange(40) / 50, rng.uniform(1, 80, 40), height=0.01, left=2,
+                        color=["C1", "C2"], label="widths")
+                ax.bar(np.arange(40), np.full(40, 0.5), edgecolor=["k", "r"])  # (created)
+                ax.add_patch(rs.patches.Rectangle((3, 0.2), 2, 0.3))
+                ax.add_patch(rs.patches.Rectangle((np.float32(1.1), 0.25), np.float32(0.7), 1))
+                ax.add_patch(rs.patches.Rectangle((1, 0.5), 0.5, 0.25, angle=30))
+                ax.plot([0, 80], [0.3, 0.6], label="line")
+                ax.scatter(rng.uniform(1, 80, 30), rng.uniform(0.1, 0.8, 30))
+                ax.text(10, 0.5, "text")
+                ax.set_yscale(scale, **kwargs)
+                leg = ax.legend()
+                fig.canvas.draw()
+                renderer = fig.canvas.get_renderer()
+                batches = _base_rs._pending_children(ax)
+                self.assertEqual(len(batches), 2)
+                got = leg._auto_legend_data(renderer)
+                self.assertTrue(all(m is None for b in batches for m in b.made))
+                expected = per_artist(leg, renderer)  # (creates the bars)
+                self.assertIsInstance(got[0], np.ndarray)
+                self.assertEqual(rows(got[0]), rows(expected[0]))
+                self.assertEqual(sorted(p.vertices.tobytes() for p in got[1]),
+                                 sorted(p.vertices.tobytes() for p in expected[1]))
+                np.testing.assert_array_equal(got[2], np.asarray(expected[2]).reshape(-1, 2))
+                rplt.close(fig)
 
     def test_the_call_is_used(self):
         # (the comparison above would pass if the loop always decided)

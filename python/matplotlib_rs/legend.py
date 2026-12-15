@@ -22,9 +22,11 @@ See the :ref`<legend_guide>` for more
 information.
 """
 
+import functools
 import itertools
 import logging
 import numbers
+import operator
 import time
 
 import numpy as np
@@ -995,18 +997,34 @@ class Legend(Artist):
             List of `.Path` corresponding to each line.
         offsets
             List of (x, y) offsets of all collection.
+
+        matplotlib_rs: *bboxes* is an (N, 2, 2) array of the points of the
+        boxes, and *offsets* an (M, 2) array, as `_rs_best_position` takes
+        them (the order of the boxes, paths and offsets does not count).
+        The boxes of the Rectangles are transformed by one call per
+        transform (`_rs_rect_bboxes`), and children not created yet (see
+        `.axes._base_rs._Pending`) are created only if they cannot tell
+        their boxes from their arrays (bars can).
         """
+        from matplotlib_rs.axes._base_rs import _Pending, _RsChildren
         assert self.isaxes  # always holds, as this is only called internally
-        bboxes = []
+        bboxes = []  # (k, 2, 2) arrays
         lines = []
-        offsets = []
-        for artist in self.parent._children:
+        offsets = []  # (k, 2) arrays (or rows)
+        # id(transform): (transform, Rectangles, bounds of others)
+        rects = {}
+
+        def add(artist):
             if isinstance(artist, Line2D):
                 lines.append(
                     artist.get_transform().transform_path(artist.get_path()))
             elif isinstance(artist, Rectangle):
-                bboxes.append(
-                    artist.get_bbox().transformed(artist.get_data_transform()))
+                if type(artist) is Rectangle:  # (see _rs_rect_bounds)
+                    transform = artist.get_data_transform()
+                    rects.setdefault(id(transform), (transform, [], []))[1].append(artist)
+                else:
+                    bboxes.append(np.array(artist.get_bbox().transformed(
+                        artist.get_data_transform()), dtype=float).reshape(1, 2, 2))
             elif isinstance(artist, Patch):
                 lines.append(
                     artist.get_transform().transform_path(artist.get_path()))
@@ -1016,10 +1034,48 @@ class Legend(Artist):
             elif isinstance(artist, Collection):
                 transform, transOffset, hoffsets, _ = artist._prepare_points()
                 if len(hoffsets):
-                    offsets.extend(transOffset.transform(hoffsets))
+                    offsets.append(transOffset.transform(hoffsets))
             elif isinstance(artist, Text):
-                bboxes.append(artist.get_window_extent(renderer))
+                bboxes.append(np.array(artist.get_window_extent(renderer),
+                                       dtype=float).reshape(1, 2, 2))
 
+        children = self.parent._children
+        for artist in (list.__iter__(children) if isinstance(children, _RsChildren)
+                       else children):
+            if type(artist) is not _Pending:
+                add(artist)
+                continue
+            for s, slot in enumerate(artist.slots):
+                bounds = slot.get("rects")
+                if bounds is not None and artist.made[s] is None:
+                    # (bars as made: of the prototype's class and transform)
+                    transform = slot["prototype"].get_data_transform()
+                    rects.setdefault(id(transform), (transform, [], []))[2].append(bounds)
+                else:
+                    for a in artist.slot_artists(s):
+                        add(a)
+
+        for transform, artists, others in rects.values():
+            if artists:
+                bounds = _rs_rect_bounds(artists)
+                if bounds is None:
+                    bboxes.extend(
+                        np.array(a.get_bbox().transformed(transform),
+                                 dtype=float).reshape(1, 2, 2)
+                        for a in artists)
+                else:
+                    others.append(bounds)
+            if others:
+                bboxes.append(_rs_rect_bboxes(
+                    transform, *(np.concatenate(c) for c in zip(*others))))
+
+        bboxes = np.concatenate(bboxes) if bboxes else np.zeros((0, 2, 2))
+        if all(isinstance(o, np.ndarray) and o.ndim == 2 and o.shape[1] == 2
+               for o in offsets):
+            offsets = (np.concatenate([np.asarray(o) for o in offsets])
+                       if offsets else np.zeros((0, 2)))
+        else:
+            offsets = [row for o in offsets for row in o]
         return bboxes, lines, offsets
 
     def get_children(self):
@@ -1215,7 +1271,9 @@ class Legend(Artist):
                 offsets = np.ascontiguousarray(offsets, dtype=float)
             else:
                 offsets = np.zeros((0, 2))
-            if len(bboxes):
+            if isinstance(bboxes, np.ndarray):  # (from _auto_legend_data)
+                bboxes = np.ascontiguousarray(bboxes, dtype=float).reshape(-1, 2, 2)
+            elif len(bboxes):
                 bboxes = np.asarray([np.array(x) for x in bboxes],
                                     dtype=float).reshape(-1, 2, 2)
             else:
@@ -1328,6 +1386,99 @@ class Legend(Artist):
     def get_draggable(self):
         """Return ``True`` if the legend is draggable, ``False`` otherwise."""
         return self._draggable is not None
+
+
+# matplotlib_rs: the boxes of many Rectangles for Legend._auto_legend_data.
+
+# The types of the numbers for which ``Rectangle._convert_units`` returns
+# its values (``Axis.convert_units`` of numbers) and ``Bbox.from_extents``
+# gives the float of each value.
+_RS_PLAIN = frozenset({
+    float, int, np.float64, np.float32, np.float16, np.int64, np.int32,
+    np.int16, np.int8, np.uint64, np.uint32, np.uint16, np.uint8})
+
+
+def _rs_rect_bounds(rects):
+    """
+    The float arrays ``(x0, y0, x1, y1)`` of ``r.get_bbox()`` for the
+    Rectangles *rects* (of that very class), or None if one of the values is
+    not a plain number (the axes may convert it: each box must be computed
+    by ``get_bbox``).
+    """
+    x0 = [r._x0 for r in rects]
+    y0 = [r._y0 for r in rects]
+    # (the sums of Rectangle._convert_units, with the same types)
+    x1 = list(map(operator.add, x0, [r._width for r in rects]))
+    y1 = list(map(operator.add, y0, [r._height for r in rects]))
+    columns = (x0, y0, x1, y1)
+    if not all(set(map(type, c)) <= _RS_PLAIN for c in columns):
+        return None
+    return tuple(np.array(c, dtype=float) for c in columns)
+
+
+@functools.cache
+def _rs_pointwise_classes():
+    from matplotlib_rs import scale as mscale, transforms as mtransforms
+    return frozenset({
+        mtransforms.IdentityTransform, mtransforms.Affine2D,
+        mtransforms.CompositeAffine2D, mtransforms.BlendedAffine2D,
+        mtransforms.BboxTransform, mtransforms.BboxTransformTo,
+        mtransforms.BboxTransformFrom, mtransforms.ScaledTranslation,
+        mtransforms.AffineDeltaTransform,
+        mscale.LogTransform, mscale.InvertedLogTransform,
+        mscale.SymmetricalLogTransform, mscale.InvertedSymmetricalLogTransform,
+        mscale.LogitTransform, mscale.LogisticTransform,
+        mscale.AsinhTransform, mscale.InvertedAsinhTransform,
+    })
+
+
+def _rs_pointwise(transform):
+    """
+    Whether *transform* maps each point on its own, by the same operations
+    whatever the other points it is given with (matplotlib's affine and
+    scale transforms, and their combinations): one call for many points
+    then gives what one call for each would.
+    """
+    from matplotlib_rs import transforms as mtransforms
+    cls = type(transform)
+    if cls is mtransforms.TransformWrapper:
+        return _rs_pointwise(transform._child)
+    if cls is mtransforms.CompositeGenericTransform:
+        return _rs_pointwise(transform._a) and _rs_pointwise(transform._b)
+    if cls is mtransforms.BlendedGenericTransform:
+        return _rs_pointwise(transform._x) and _rs_pointwise(transform._y)
+    return cls in _rs_pointwise_classes()
+
+
+def _rs_rect_bboxes(transform, x0, y0, x1, y1):
+    """
+    The points of ``Bbox.from_extents(x0[i], y0[i], x1[i], y1[i])
+    .transformed(transform)`` as an (N, 2, 2) array.
+
+    `.BboxBase.transformed` transforms the corners (x0, y0), (x0, y1) and
+    (x1, y0) of each box; here all the corners in one call if the transform
+    maps each point on its own (`_rs_pointwise`), else in one call per box.
+    """
+    n = len(x0)
+    corners = np.empty((3 * n, 2))
+    corners[:n, 0] = x0
+    corners[:n, 1] = y0
+    corners[n:2 * n, 0] = x0
+    corners[n:2 * n, 1] = y1
+    corners[2 * n:, 0] = x1
+    corners[2 * n:, 1] = y0
+    if _rs_pointwise(transform):
+        t = np.asarray(transform.transform(corners), dtype=float)
+    else:
+        t = np.empty_like(corners)
+        for i in range(n):
+            rows = [i, n + i, 2 * n + i]
+            t[rows] = transform.transform(corners[rows])
+    out = np.empty((n, 2, 2))
+    out[:, 0] = t[:n]  # lower left
+    out[:, 1, 0] = t[2 * n:, 0]  # (lower right)
+    out[:, 1, 1] = t[n:2 * n, 1]  # (upper left)
+    return out
 
 
 # Helper functions to parse legend arguments for both `figure.legend` and

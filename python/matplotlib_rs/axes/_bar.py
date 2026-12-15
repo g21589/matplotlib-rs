@@ -19,8 +19,11 @@ as one `_mplrs.ArtistBatch` (see `_base_rs._Pending`), and `bar` returns a
 `_PendingBarContainer` whose bars are created, all at once, when the
 container (or its ``patches``) is first read, or when ``Axes._children`` is.
 The data limits and sticky edges of bars not created yet come from the same
-arrays.  A bar that is changed (or removed) makes the Rust axes draw the bars
-from their own handles, as if they had always existed.
+arrays, and so do their boxes for the best place of a legend
+(`.Legend._auto_legend_data`); a legend entry of the container copies the
+style of a stand-in of the first bar (`_PendingBarContainer._rs_first_bar`).
+A bar that is changed (or removed) makes the Rust axes draw the bars from
+their own handles, as if they had always existed.
 """
 import copyreg
 import functools
@@ -56,7 +59,7 @@ def _same(values):
     if values.dtype == object:
         if not all(v is first for v in values.tolist()):
             raise ValueError
-    elif values.dtype.kind in "iuf":
+    elif values.dtype.kind in "iufU":  # (U: hatches)
         if not (values == first).all():
             raise ValueError
     else:
@@ -279,7 +282,17 @@ def _pending_bars(ax, prototypes, keys, styles, x0, y0, x1, y1, left, bottom, wi
             columns += face_cols
         return _mplrs.clone_instances(patches.Rectangle, template, handles, names, columns)
 
-    slot = {"prototype": proto, "make": make, "finite": True, "points": corners}
+    def first():
+        # (what make gives the first bar besides the prototype's attributes)
+        own = {"_x0": left[0], "_y0": bottom[0], "_width": width[0], "_height": height[0],
+               "_remove_method": remove, "_rs_native_in": True, "_rs_switch": switch}
+        if face_cols is not None:
+            own["_original_facecolor"] = face_cols[0][0]
+            own["_facecolor"] = face_cols[1][0]
+        return own
+
+    slot = {"prototype": proto, "make": make, "finite": True, "points": corners,
+            "rects": (x0, y0, x1, y1), "first": first}
     pending = _Pending(ax, _mplrs.ArtistBatch(n, base, [spec]), n, [slot])
     pending.set_sticky_columns(0, "y" if vertical else "x", [sticky_values.copy()])
     children._add_pending(pending)
@@ -307,6 +320,14 @@ class _PendingBarContainer(BarContainer):
         if items is None:
             items = self._rs_items = tuple(self._rs_bars)
         return items
+
+    def _rs_first_bar(self):
+        """A stand-in in the state of the first bar, while the bars are not
+        created (see `_Pending.stand_in`: for the legend, which copies its
+        style), or None."""
+        if self._rs_items is not None:
+            return None
+        return self._rs_bars._stand_in()
 
     def __len__(self):
         if self._rs_items is None:

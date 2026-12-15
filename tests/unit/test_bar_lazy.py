@@ -28,7 +28,10 @@ N = 400
 
 def pending(container):
     """Whether the bars of *container* are not created yet."""
-    return isinstance(container, _bar._PendingBarContainer) and container._rs_items is None
+    if not isinstance(container, _bar._PendingBarContainer) or container._rs_items is not None:
+        return False
+    batch = container._rs_bars._pending
+    return batch is not None and batch.made == [None]
 
 
 def scenarios():
@@ -154,6 +157,43 @@ class LazyBarTests(unittest.TestCase):
         self.assertEqual(bc[-1].sticky_edges.y, [0])
         self.assertEqual(len({id(b) for b in bc}), N)
         rplt.close(fig)
+
+    def test_legend(self):
+        # A legend in the best place creates no bar: it reads the bounds of
+        # the bars, and its handle copies a stand-in of the first bar.  Its
+        # place and handles are those of a legend of bars created at once.
+        rng = np.random.default_rng(2)
+        h = rng.uniform(1, 9, N)
+        d = rng.normal(size=3000)
+        keys = ("_edgecolor", "_facecolor", "_original_edgecolor", "_original_facecolor",
+                "_fill", "_hatch", "_hatch_color", "_original_hatchcolor", "_linewidth",
+                "_unscaled_dash_pattern", "_dash_pattern", "_gapcolor", "_alpha", "_visible",
+                "_label", "_sketch", "_path_effects", "_clipon", "_transformSet")
+        results = []
+        for lazy in ("1", "0"):
+            with LazyEnv(lazy):
+                fig, axs = render(rs, rplt, lambda ax: None, ncols=2)
+                bc = axs[0].bar(np.arange(N), h, color=["C3", "C4"], edgecolor="k", hatch="/",
+                                alpha=0.7, yerr=h / 9, label="bars")
+                axs[0].barh(np.arange(N) / 40, -h, height=0.02, left=-1, label="left")
+                legs = [axs[0].legend()]
+                hist_bars = axs[1].hist(d, bins=150, label="hist")[2]
+                legs.append(axs[1].legend(handles=[hist_bars], labels=["all bins"]))
+                image = canvas(fig)
+                if lazy == "1":
+                    self.assertTrue(pending(bc))
+                    self.assertTrue(all(pending(c) for c in axs[0].containers[1:]))
+                    self.assertTrue(pending(hist_bars))
+                handles = [[{k: getattr(a, k) for k in keys}
+                            | {"sticky": (a.sticky_edges.x, a.sticky_edges.y),
+                               "transform": a.get_transform().get_matrix()}
+                            for a in leg.legend_handles] for leg in legs]
+                results.append((image, [leg.get_window_extent().bounds for leg in legs],
+                                handles))
+                rplt.close(fig)
+        np.testing.assert_array_equal(results[0][0], results[1][0])
+        self.assertEqual(results[0][1], results[1][1])
+        np.testing.assert_equal(results[0][2], results[1][2])
 
     def test_tuple(self):
         fig, ax = render(rs, rplt, lambda ax: None)

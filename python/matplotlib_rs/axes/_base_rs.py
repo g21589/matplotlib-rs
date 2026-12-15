@@ -125,7 +125,16 @@ class _Pending:
       their Rust handles; they call ``switch(artist)`` when they are synced
       (``_rs_switch``); *dead* tells that the Axes was cleared;
     - ``points``: the (N, 2) data of lines, for the data limits (None: the
-      slot has no part in them).
+      slot has no part in them);
+
+    and optionally
+
+    - ``rects``: for Rectangles, the float arrays ``(x0, y0, x1, y1)`` of
+      their bounds in data coordinates (as ``get_bbox`` gives them), for
+      the search of the best place of a legend
+      (`.Legend._auto_legend_data`);
+    - ``first``: ``first()`` returns the attributes of the first artist
+      that it does not share with the prototype (see `stand_in`).
     """
 
     def __init__(self, axes, batch, n, slots):
@@ -175,29 +184,59 @@ class _Pending:
         if made is None:
             made = self.made[s] = self.slots[s]["make"](
                 self.batch.handles(s), self._switch, self.dead)
-            facecolors = self.slots[s].pop("facecolors", None)
-            if facecolors is not None:
-                for patch, rgba in zip(made, facecolors):
-                    patch._original_facecolor = patch._facecolor = rgba
-            sticky = self.sticky
-            if sticky is not None and sticky[2] == s:
-                name, columns, _ = sticky
-                self.sticky = None
-                pair = martist._XYPair
-                rows = zip(*columns) if columns else ([] for _ in made)
-                if name == "x":
-                    for a, edges in zip(made, rows):
-                        a._sticky_edges = pair([*edges], [])
-                else:
-                    for a, edges in zip(made, rows):
-                        a._sticky_edges = pair([], [*edges])
-            labels = self.labels
-            if labels is not None and labels[0] == s:
-                self.labels = None
-                for a, label in zip(made, labels[1]):  # (as Artist.set_label)
-                    a._label = label
-                    a._h.set("label", "" if label is None else label)
+            self._dress(s, made)
         return made
+
+    def _dress(self, s, made, stand_in=False):
+        """Give the first artists *made* of slot *s* what was set for them
+        before they were created: face colors, sticky edges and labels (for
+        a *stand_in* (see `stand_in`), leaving them to the artists)."""
+        slot = self.slots[s]
+        facecolors = slot.get("facecolors") if stand_in else slot.pop("facecolors", None)
+        if facecolors is not None:
+            for patch, rgba in zip(made, facecolors):
+                patch._original_facecolor = patch._facecolor = rgba
+        sticky = self.sticky
+        if sticky is not None and sticky[2] == s:
+            name, columns, _ = sticky
+            if not stand_in:
+                self.sticky = None
+            pair = martist._XYPair
+            rows = zip(*columns) if columns else ([] for _ in made)
+            if name == "x":
+                for a, edges in zip(made, rows):
+                    a._sticky_edges = pair([*edges], [])
+            else:
+                for a, edges in zip(made, rows):
+                    a._sticky_edges = pair([], [*edges])
+        labels = self.labels
+        if labels is not None and labels[0] == s:
+            if not stand_in:
+                self.labels = None
+            for a, label in zip(made, labels[1]):  # (as Artist.set_label)
+                a._label = label
+                if not stand_in:
+                    a._h.set("label", "" if label is None else label)
+
+    def stand_in(self, s):
+        """
+        An object in the state of the first artist of slot *s*, which is not
+        created: of its class, with the attributes it will have (from the
+        slot's ``first()``, the attributes the artist does not share with
+        the prototype), but sharing the Rust handle of the prototype.  It is
+        to be read only (as `.Patch.update_from` reads the artist it copies);
+        None if the artist exists, or the slot cannot tell.
+        """
+        slot = self.slots[s]
+        first = slot.get("first")
+        if first is None or self.made[s] is not None or self.dead or not self.n:
+            return None
+        proto = slot["prototype"]
+        a = object.__new__(type(proto))
+        a.__dict__.update(proto.__dict__)
+        a.__dict__.update(first())
+        self._dress(s, [a], stand_in=True)
+        return a
 
     @cbook._gc_paused
     def artists(self):
@@ -329,6 +368,13 @@ class _PendingList(list):
             return False
         pending.slots[slot]["facecolors"] = colors
         return True
+
+    def _stand_in(self):
+        """`_Pending.stand_in` for the first artist of this (one-slot) list,
+        or None."""
+        if self._pending is None or len(self._pending_slots) != 1:
+            return None
+        return self._pending.stand_in(self._pending_slots[0])
 
     def _set_labels(self, labels):
         """`_Pending.set_labels` for the artists of this (one-slot) list;
