@@ -597,6 +597,29 @@ class KdeTests(unittest.TestCase):
         rplt.close(figs[0][0])
         mplt.close(figs[1][0])
 
+    def test_all_violin_statistics_as_matplotlib(self):
+        # (without quantiles, those of float64 data are an empty array
+        # without np.percentile)
+        rng = np.random.default_rng(15)
+        nan_data = np.where(rng.random((60, 4)) < 0.1, np.nan, rng.normal(size=(60, 4)))
+        cases = [rng.normal(size=(500, 7)), [rng.normal(size=n) for n in (1, 2, 50, 0)],
+                 rng.normal(size=300).astype(np.float32), rng.integers(0, 5, size=(40, 3)),
+                 np.ma.masked_invalid(nan_data), nan_data, [[1.0, 1.0, 1.0], [2, 3]]]
+        for i, data in enumerate(cases):
+            n = len(rs.cbook._reshape_2D(data, "X"))
+            for quantiles in (None, [], [[0.1, 0.5, 0.9]] * n):
+                got = rs.cbook.violin_stats(data, ("GaussianKDE", None), quantiles=quantiles)
+                expected = mpl.cbook.violin_stats(data, ("GaussianKDE", None), quantiles=quantiles)
+                self.assertEqual(len(got), len(expected))
+                for a, b in zip(got, expected):
+                    self.assertEqual(a.keys(), b.keys())
+                    for key in a:
+                        where = f"case {i}, quantiles {quantiles}, {key}"
+                        self.assertIs(type(a[key]), type(b[key]), where)
+                        va, vb = np.asarray(a[key]), np.asarray(b[key])
+                        self.assertEqual((va.dtype, va.shape, va.tobytes()),
+                                         (vb.dtype, vb.shape, vb.tobytes()), where)
+
 
 # --- clipping --------------------------------------------------------------
 
