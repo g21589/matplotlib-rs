@@ -341,6 +341,35 @@ impl<S: VertexSource> ConvCurve<S> {
     pub fn new(source: S) -> Self {
         ConvCurve { source, last_x: 0.0, last_y: 0.0, curve3: Curve3Div::new(), curve4: Curve4Div::new() }
     }
+
+    /// `new` with the curve subdividers of an earlier `ConvCurve` (see
+    /// `CurveBuffers`), which keep the memory of their points.
+    pub fn with_buffers(source: S, buffers: CurveBuffers) -> Self {
+        let CurveBuffers { mut curve3, mut curve4 } = buffers;
+        curve3.reset();
+        curve4.reset();
+        ConvCurve { source, last_x: 0.0, last_y: 0.0, curve3, curve4 }
+    }
+
+    /// The curve subdividers, for `with_buffers`.
+    pub fn into_buffers(self) -> CurveBuffers {
+        CurveBuffers { curve3: self.curve3, curve4: self.curve4 }
+    }
+}
+
+/// The curve subdividers of a `ConvCurve`, as `ConvCurve::new` creates them:
+/// a converter made `with_buffers` gives the same vertices as a new one (the
+/// subdividers are configured by `new` only, and reset), without allocating
+/// their points again.
+pub struct CurveBuffers {
+    curve3: Curve3Div,
+    curve4: Curve4Div,
+}
+
+impl Default for CurveBuffers {
+    fn default() -> Self {
+        CurveBuffers { curve3: Curve3Div::new(), curve4: Curve4Div::new() }
+    }
 }
 
 impl<S: VertexSource> VertexSource for ConvCurve<S> {

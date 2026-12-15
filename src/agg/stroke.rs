@@ -1088,3 +1088,125 @@ impl Generator for VcgenContour {
 }
 
 pub type ConvContour<S> = ConvAdaptorVcgen<S, VcgenContour>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agg::curves::{ConvCurve, CurveBuffers};
+
+    /// A path given as (x, y, command) vertices.
+    struct Verts {
+        v: Vec<(f64, f64, u32)>,
+        i: usize,
+    }
+
+    impl VertexSource for Verts {
+        fn rewind(&mut self, _path_id: u32) {
+            self.i = 0;
+        }
+        fn vertex(&mut self, x: &mut f64, y: &mut f64) -> u32 {
+            match self.v.get(self.i) {
+                Some(&(vx, vy, cmd)) => {
+                    self.i += 1;
+                    (*x, *y) = (vx, vy);
+                    cmd
+                }
+                None => PATH_CMD_STOP,
+            }
+        }
+    }
+
+    /// The vertices of *vs* (their bits) and commands.
+    fn vertices<V: VertexSource>(vs: &mut V) -> Vec<(u64, u64, u32)> {
+        vs.rewind(0);
+        let mut out = Vec::new();
+        loop {
+            let (mut x, mut y) = (0.0, 0.0);
+            let cmd = vs.vertex(&mut x, &mut y);
+            if is_stop(cmd) {
+                return out;
+            }
+            out.push((x.to_bits(), y.to_bits(), cmd));
+        }
+    }
+
+    fn paths() -> Vec<Vec<(f64, f64, u32)>> {
+        let (m, l, c4, c3) = (PATH_CMD_MOVE_TO, PATH_CMD_LINE_TO, PATH_CMD_CURVE4, PATH_CMD_CURVE3);
+        let close = PATH_CMD_END_POLY | PATH_FLAGS_CLOSE;
+        // A circle of cubic curves (as markers have), closed.
+        let k = 0.552_284_749_830_793_4 * 7.3;
+        let (cx, cy, r) = (40.25, 17.6, 7.3);
+        let circle = vec![
+            (cx + r, cy, m),
+            (cx + r, cy + k, c4), (cx + k, cy + r, c4), (cx, cy + r, c4),
+            (cx - k, cy + r, c4), (cx - r, cy + k, c4), (cx - r, cy, c4),
+            (cx - r, cy - k, c4), (cx - k, cy - r, c4), (cx, cy - r, c4),
+            (cx + k, cy - r, c4), (cx + r, cy - k, c4), (cx + r, cy, c4),
+            (0.0, 0.0, close),
+        ];
+        vec![
+            circle,
+            // an open polyline with a sharp turn and a repeated vertex
+            vec![(1.0, 1.0, m), (30.5, 2.0, l), (30.5, 2.0, l), (2.0, 9.75, l), (25.0, 40.0, l)],
+            // a lone point, then two subpaths with a quadratic curve
+            vec![(5.0, 5.0, m)],
+            vec![(0.0, 0.0, m), (10.0, 20.0, c3), (20.0, 0.0, c3), (3.0, 3.0, m), (9.0, 3.5, l),
+                 (9.0, 12.0, l), (0.0, 0.0, close)],
+            // a degenerate segment
+            vec![(7.0, 7.0, m), (7.0, 7.0, l)],
+        ]
+    }
+
+    #[test]
+    fn reused_stroke_and_curve_buffers_give_the_same_vertices() {
+        let styles = [
+            (1.5, LineCap::Round, LineJoin::Round, 1.5),
+            (0.3, LineCap::Butt, LineJoin::Miter, 0.3),
+            (4.0, LineCap::Square, LineJoin::Bevel, 4.0),
+            (2.0, LineCap::Butt, LineJoin::MiterRevert, 10.0),
+        ];
+        let mut generator = VcgenStroke::default();
+        let mut buffers = CurveBuffers::default();
+        let mut checked = 0;
+        // (every path after every other path and style)
+        for round in 0..2 {
+            for p in paths() {
+                for &(width, cap, join, miter) in &styles {
+                    let setup = |g: &mut VcgenStroke| {
+                        g.width(width);
+                        g.line_cap(cap);
+                        g.line_join(join);
+                        g.miter_limit(miter);
+                    };
+                    let mut fresh = conv_stroke(ConvCurve::new(Verts { v: p.clone(), i: 0 }));
+                    setup(&mut fresh.generator);
+                    let expected = vertices(&mut fresh);
+
+                    let source = ConvCurve::with_buffers(Verts { v: p.clone(), i: 0 }, std::mem::take(&mut buffers));
+                    let mut reused = ConvStroke::new(source, std::mem::take(&mut generator));
+                    setup(&mut reused.generator);
+                    assert_eq!(vertices(&mut reused), expected, "round {round}, width {width}");
+                    generator = reused.generator;
+                    buffers = reused.source.into_buffers();
+
+                    // the same through a dash generator
+                    let dashed = |v: Verts| {
+                        let mut dash = conv_dash(ConvCurve::new(v));
+                        dash.generator.add_dash(3.0, 1.5);
+                        dash.generator.dash_start(0.5);
+                        dash
+                    };
+                    let mut fresh = conv_stroke(dashed(Verts { v: p.clone(), i: 0 }));
+                    setup(&mut fresh.generator);
+                    let expected = vertices(&mut fresh);
+                    let mut reused = ConvStroke::new(dashed(Verts { v: p.clone(), i: 0 }), std::mem::take(&mut generator));
+                    setup(&mut reused.generator);
+                    assert_eq!(vertices(&mut reused), expected, "dashed, round {round}, width {width}");
+                    generator = reused.generator;
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 2 * 5 * styles.len());
+    }
+}

@@ -1,7 +1,7 @@
 //! Port of matplotlib's `RendererAgg` (`src/_backend_agg.h/.cpp`).
 
 use crate::agg::basics::*;
-use crate::agg::curves::ConvCurve;
+use crate::agg::curves::{ConvCurve, CurveBuffers};
 use crate::agg::pixfmt::*;
 use crate::agg::rasterizer::RasterizerScanlineAa;
 use crate::agg::renderer::*;
@@ -1874,20 +1874,42 @@ impl RecordedPath {
     }
 }
 
-impl PathWorker {
-    fn new() -> PathWorker {
-        PathWorker { ras: RasterizerScanlineAa::new(), sl_p8: ScanlineP8::new(), sl_bin: ScanlineBin::new() }
-    }
-}
-
 /// The rasterizer and scanlines of a thread of `draw_path_collection_parallel`.
 struct PathWorker {
     ras: RasterizerScanlineAa,
     sl_p8: ScanlineP8,
     sl_bin: ScanlineBin,
+    /// The stroke generator and curve subdividers of the paths, kept from
+    /// one path to the next: their memory is allocated once per thread, not
+    /// once per path (the allocator would also make the threads wait for
+    /// each other).  A generator gives the same vertices as a new one: every
+    /// path sets its width, caps, joins and miter limit, and the converter
+    /// resets the rest before adding the path's vertices.
+    stroke: VcgenStroke,
+    curves: CurveBuffers,
 }
 
 impl PathWorker {
+    fn new() -> PathWorker {
+        PathWorker {
+            ras: RasterizerScanlineAa::new(),
+            sl_p8: ScanlineP8::new(),
+            sl_bin: ScanlineBin::new(),
+            stroke: VcgenStroke::default(),
+            curves: CurveBuffers::default(),
+        }
+    }
+
+    /// A curve converter of *source* with the curve subdividers of this
+    /// worker (give them back with `put_curves`).
+    fn curve<S: VertexSource>(&mut self, source: S) -> ConvCurve<S> {
+        ConvCurve::with_buffers(source, std::mem::take(&mut self.curves))
+    }
+
+    fn put_curves<S: VertexSource>(&mut self, curve: ConvCurve<S>) {
+        self.curves = curve.into_buffers();
+    }
+
     /// `draw_path_inner` without clip path, hatch or sketch, recording what
     /// `render_current` would render.
     fn record<V: VertexSource>(&mut self, path: &mut V, face: Face, gc: &Gc, dpi: f64, out: &mut RecordedPath) {
@@ -1905,22 +1927,25 @@ impl PathWorker {
             if !gc.isaa {
                 linewidth = if linewidth < 0.5 { 0.5 } else { mpl_round(linewidth) };
             }
+            let generator = std::mem::take(&mut self.stroke);
             if gc.dashes.dashes.is_empty() {
-                let mut stroke = conv_stroke(&mut *path);
+                let mut stroke = ConvStroke::new(&mut *path, generator);
                 stroke.generator.width(ptp(gc.linewidth));
                 stroke.generator.line_cap(gc.cap);
                 stroke.generator.line_join(gc.join);
                 stroke.generator.miter_limit(ptp(gc.linewidth));
                 self.ras.add_path(&mut stroke);
+                self.stroke = stroke.generator;
             } else {
                 let mut dash = conv_dash(&mut *path);
                 gc.dashes.dash_to_stroke(&mut dash.generator, dpi, gc.isaa);
-                let mut stroke = conv_stroke(dash);
+                let mut stroke = ConvStroke::new(dash, generator);
                 stroke.generator.line_cap(gc.cap);
                 stroke.generator.line_join(gc.join);
                 stroke.generator.width(linewidth);
                 stroke.generator.miter_limit(ptp(gc.linewidth));
                 self.ras.add_path(&mut stroke);
+                self.stroke = stroke.generator;
             }
             if gc.isaa {
                 out.stroke_rows.record(&mut self.ras, &mut self.sl_p8);
@@ -1986,13 +2011,17 @@ impl RendererAgg {
             if c.check_snap {
                 let snapped = PathSnapper::new(clipped, gc.snap_mode, path.total_vertices(), gc.linewidth * dpi / 72.0);
                 if c.has_codes {
-                    worker.record(&mut ConvCurve::new(snapped), face, gc, dpi, out);
+                    let mut curve = worker.curve(snapped);
+                    worker.record(&mut curve, face, gc, dpi, out);
+                    worker.put_curves(curve);
                 } else {
                     let mut s = snapped;
                     worker.record(&mut s, face, gc, dpi, out);
                 }
             } else if c.has_codes {
-                worker.record(&mut ConvCurve::new(clipped), face, gc, dpi, out);
+                let mut curve = worker.curve(clipped);
+                worker.record(&mut curve, face, gc, dpi, out);
+                worker.put_curves(curve);
             } else {
                 let mut cl = clipped;
                 worker.record(&mut cl, face, gc, dpi, out);
@@ -2000,10 +2029,10 @@ impl RendererAgg {
         };
 
         let new_worker = || {
-            let mut ras = RasterizerScanlineAa::new();
-            ras.reset_clipping();
-            Self::set_clipbox_ras(&mut ras, cliprect, w, h);
-            PathWorker { ras, sl_p8: ScanlineP8::new(), sl_bin: ScanlineBin::new() }
+            let mut worker = PathWorker::new();
+            worker.ras.reset_clipping();
+            Self::set_clipbox_ras(&mut worker.ras, cliprect, w, h);
+            worker
         };
 
         // Rounds of consecutive paths, as in `draw_artists_parallel`: the
