@@ -2,8 +2,7 @@
 //! `draw` method, through a renderer proxy for the figure's renderer.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
@@ -49,10 +48,10 @@ fn with_target<R>(py: Python<'_>, r: &mut Renderer, f: impl FnOnce(&Bound<'_, Py
         let target = fr.renderer(py)?;
         return f(&target);
     }
-    let alive = Rc::new(Cell::new(true));
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let t = Bound::new(py, PyRendererAgg::borrowed(r, alive.clone()))?;
     let res = f(t.as_any());
-    alive.set(false);
+    alive.store(false, std::sync::atomic::Ordering::Release);
     res
 }
 

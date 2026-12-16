@@ -10,8 +10,8 @@ use pyo3::types::{PyBytes, PyDict, PyDictMethods, PyList, PyListMethods};
 use crate::agg::pixfmt::Rgba;
 use crate::agg::stroke::{LineCap, LineJoin};
 use crate::agg::TransAffine;
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use pyo3::exceptions::PyRuntimeError;
 
@@ -200,13 +200,40 @@ fn face_from(gc: &Gc, face: Option<Bound<'_, PyAny>>) -> PyResult<Option<Rgba>> 
 
 enum Target {
     Owned(Box<Renderer>),
-    /// The renderer of a figure draw in progress (valid while `alive`).
-    Borrowed(*mut Renderer, Rc<Cell<bool>>),
+    /// The renderer of a figure draw in progress.
+    Borrowed(Lent),
+}
+
+/// The renderer of a figure draw in progress, lent to Python code that the
+/// draw calls: usable on the thread of the draw while `alive` is set.
+struct Lent {
+    renderer: *mut Renderer,
+    alive: Arc<AtomicBool>,
+    thread: std::thread::ThreadId,
+}
+
+// SAFETY: `renderer` is only dereferenced on the thread that lent it, while
+// the draw that lent it holds it (see `Lent::get`); the proxy itself may be
+// moved to and dropped on any thread.
+unsafe impl Send for Lent {}
+unsafe impl Sync for Lent {}
+
+impl Lent {
+    fn get(&self) -> PyResult<*mut Renderer> {
+        if !self.alive.load(Ordering::Acquire) {
+            Err(PyRuntimeError::new_err("the renderer is no longer valid (the draw has finished)"))
+        } else if std::thread::current().id() != self.thread {
+            Err(PyRuntimeError::new_err("the renderer of a draw in progress can only be used by the thread drawing"))
+        } else {
+            Ok(self.renderer)
+        }
+    }
 }
 
 /// matplotlib's `_backend_agg.RendererAgg`: either a standalone renderer or
-/// a proxy for the renderer of a figure being drawn by the Rust core.
-#[pyclass(name = "RendererAgg", module = "matplotlib_rs._mplrs", unsendable)]
+/// a proxy for the renderer of a figure being drawn by the Rust core.  Like
+/// matplotlib's, it can be used from any thread (one at a time).
+#[pyclass(name = "RendererAgg", module = "matplotlib_rs._mplrs")]
 pub struct PyRendererAgg {
     t: Target,
     revision: u64,
@@ -215,8 +242,9 @@ pub struct PyRendererAgg {
 impl PyRendererAgg {
     /// A proxy valid while `alive` is set (the caller clears it before the
     /// borrow of `r` ends).
-    pub fn borrowed(r: &mut Renderer, alive: Rc<Cell<bool>>) -> Self {
-        PyRendererAgg { revision: 0, t: Target::Borrowed(r as *mut Renderer, alive) }
+    pub fn borrowed(r: &mut Renderer, alive: Arc<AtomicBool>) -> Self {
+        let lent = Lent { renderer: r as *mut Renderer, alive, thread: std::thread::current().id() };
+        PyRendererAgg { revision: 0, t: Target::Borrowed(lent) }
     }
 
     pub fn r(&mut self) -> PyResult<&mut Renderer> {
@@ -224,29 +252,17 @@ impl PyRendererAgg {
         self.revision = self.revision.wrapping_add(1);
         match &mut self.t {
             Target::Owned(b) => Ok(b),
-            Target::Borrowed(p, alive) => {
-                if alive.get() {
-                    // SAFETY: the pointer comes from a `&mut Renderer` that its
-                    // owner does not use while `alive` is set.
-                    Ok(unsafe { &mut **p })
-                } else {
-                    Err(PyRuntimeError::new_err("the renderer is no longer valid (the draw has finished)"))
-                }
-            }
+            // SAFETY: the pointer comes from a `&mut Renderer` that its owner
+            // does not use while `alive` is set, on the owner's thread.
+            Target::Borrowed(lent) => Ok(unsafe { &mut *lent.get()? }),
         }
     }
 
     fn rr(&self) -> PyResult<&Renderer> {
         match &self.t {
             Target::Owned(b) => Ok(b),
-            Target::Borrowed(p, alive) => {
-                if alive.get() {
-                    // SAFETY: as in `r`.
-                    Ok(unsafe { &**p })
-                } else {
-                    Err(PyRuntimeError::new_err("the renderer is no longer valid (the draw has finished)"))
-                }
-            }
+            // SAFETY: as in `r`.
+            Target::Borrowed(lent) => Ok(unsafe { &*lent.get()? }),
         }
     }
 
@@ -652,7 +668,7 @@ impl PyRendererAgg {
     fn valid(&self) -> bool {
         match &self.t {
             Target::Owned(_) => true,
-            Target::Borrowed(_, alive) => alive.get(),
+            Target::Borrowed(lent) => lent.alive.load(Ordering::Acquire),
         }
     }
 
@@ -838,7 +854,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-#[pyclass(name = "FT2Font", module = "matplotlib_rs._mplrs", unsendable)]
+#[pyclass(name = "FT2Font", module = "matplotlib_rs._mplrs")]
 pub struct PyFont {
     inner: crate::font::FtFont,
     /// the outline of the last `load` (`face->glyph->outline`)

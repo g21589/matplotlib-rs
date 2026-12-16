@@ -7,7 +7,7 @@ use crate::mpl::kiwi::{self, Constraint, Op, Solver, SolverError};
 
 /// The solver core; `matplotlib_rs._kiwi.Solver` translates its error names
 /// into kiwisolver's exceptions.
-#[pyclass(name = "KiwiSolver", module = "matplotlib_rs._mplrs", unsendable)]
+#[pyclass(name = "KiwiSolver", module = "matplotlib_rs._mplrs")]
 pub struct PyKiwiSolver {
     inner: Solver,
 }

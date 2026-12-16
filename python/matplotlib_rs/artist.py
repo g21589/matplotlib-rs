@@ -10,6 +10,7 @@ import operator
 import os
 import re
 import sys
+import threading
 import warnings
 
 import numpy as np
@@ -138,8 +139,9 @@ class _DirtyArtists:
 _DIRTY = _DirtyArtists()
 
 
-# The renderers of the native draws in progress (the innermost last).
-_RS_RENDERERS = []
+# The renderers of the native draws in progress in each thread (the
+# innermost last).
+_RS_RENDERERS = threading.local()
 
 
 @contextlib.contextmanager
@@ -147,11 +149,12 @@ def _rs_drawing(fig, renderer=None):
     # Python callbacks during a native draw may dirty this figure, but we
     # must defer those changes until its Rust model is unlocked.
     fig._rs_drawing_depth += 1
-    _RS_RENDERERS.append(renderer)
+    stack = _RS_RENDERERS.__dict__.setdefault("stack", [])
+    stack.append(renderer)
     try:
         yield
     finally:
-        _RS_RENDERERS.pop()
+        stack.pop()
         fig._rs_drawing_depth -= 1
 
 
@@ -167,7 +170,8 @@ def _rs_renderer_for(target):
     renderer for *target* alone, valid only during the draw.
     """
     from .backends.backend_agg import RendererAgg
-    renderer = _RS_RENDERERS[-1] if _RS_RENDERERS else None
+    stack = _RS_RENDERERS.__dict__.get("stack")
+    renderer = stack[-1] if stack else None
     if (type(renderer) is RendererAgg
             and (renderer.width, renderer.height, renderer.dpi)
             == (target.width, target.height, target.dpi)):
