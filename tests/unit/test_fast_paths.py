@@ -8,8 +8,10 @@ and against Matplotlib:
 - the clip transform artists of an Axes share;
 - path collections whose transforms are one array, drawn on several threads;
 - lines whose data, path and visible part share one buffer;
-- patch data limits without a BezierSegment per segment;
+- patch data limits without a BezierSegment per segment, and from the
+  vertices of curves without extrema;
 - fill_between collections added one after another;
+- the polygons and data box of fill_between made in the Rust core;
 - data limits from one pass over a path's vertices in the Rust core;
 - pie wedges and labels copied from a styled prototype;
 - violin bodies copied from a styled prototype;
@@ -596,6 +598,29 @@ class KdeTests(unittest.TestCase):
         rplt.close(figs[0][0])
         mplt.close(figs[1][0])
 
+    def test_all_violin_statistics_as_matplotlib(self):
+        # (without quantiles, those of float64 data are an empty array
+        # without np.percentile)
+        rng = np.random.default_rng(15)
+        nan_data = np.where(rng.random((60, 4)) < 0.1, np.nan, rng.normal(size=(60, 4)))
+        cases = [rng.normal(size=(500, 7)), [rng.normal(size=n) for n in (1, 2, 50, 0)],
+                 rng.normal(size=300).astype(np.float32), rng.integers(0, 5, size=(40, 3)),
+                 np.ma.masked_invalid(nan_data), nan_data, [[1.0, 1.0, 1.0], [2, 3]]]
+        for i, data in enumerate(cases):
+            n = len(rs.cbook._reshape_2D(data, "X"))
+            for quantiles in (None, [], [[0.1, 0.5, 0.9]] * n):
+                got = rs.cbook.violin_stats(data, ("GaussianKDE", None), quantiles=quantiles)
+                expected = mpl.cbook.violin_stats(data, ("GaussianKDE", None), quantiles=quantiles)
+                self.assertEqual(len(got), len(expected))
+                for a, b in zip(got, expected):
+                    self.assertEqual(a.keys(), b.keys())
+                    for key in a:
+                        where = f"case {i}, quantiles {quantiles}, {key}"
+                        self.assertIs(type(a[key]), type(b[key]), where)
+                        va, vb = np.asarray(a[key]), np.asarray(b[key])
+                        self.assertEqual((va.dtype, va.shape, va.tobytes()),
+                                         (vb.dtype, vb.shape, vb.tobytes()), where)
+
 
 # --- clipping --------------------------------------------------------------
 
@@ -818,6 +843,88 @@ class PatchLimitTests(unittest.TestCase):
                 for w, g in zip(want, got):
                     self.assertEqual((w.dtype, w.shape, w.tobytes()), (g.dtype, g.shape, g.tobytes()))
 
+    def test_points_without_extrema_give_the_same_limits(self):
+        # `_curve_paths_points` takes the vertices of the paths whose curves
+        # have no extrema: the data limits must get the same bits from them
+        # as from all the points, one path after the other, and the values
+        # must come in the same order.
+        from matplotlib_rs.axes._base import _curve_path_points, _curve_paths_points
+        Path = rs.path.Path
+        rng = np.random.default_rng(12)
+        paths = []
+        for n, start, r, center in [(500, 0, 1, (0, 0)), (360, 90, 1e-7, (-3, 5)),
+                                    (64, 45, 1e200, (1e199, 0)), (7, 0, 2.5, (0.25, -0.5))]:
+            angles = start + np.concatenate([[0], np.cumsum(rng.uniform(1, 2, n))])
+            angles = start + (angles - start) * 360 / (angles[-1] - start)
+            for t1, t2 in zip(angles[:-1], angles[1:]):
+                paths.append(rs.patches.Wedge(center, r, t1, t2).get_path())
+        for k in range(-8, 9):  # (arcs starting and ending at the extrema)
+            paths.append(rs.patches.Wedge((0, 0), 1, 45 * k, 45 * k + 90).get_path())
+            paths.append(rs.patches.Wedge((0, 0), 1, 90 * k, 90 * k + 1e-9).get_path())
+            paths.append(rs.patches.Wedge((1, 1), 2, 30 * k, 30 * k + 50, width=0.5).get_path())
+        for _ in range(300):
+            t1, t2 = sorted(rng.uniform(-720, 720, 2))
+            r = abs(rng.normal()) * 10.0 ** rng.integers(-12, 12)
+            width = None if rng.random() < 0.5 else r * rng.uniform(0.01, 1.0)
+            paths.append(rs.patches.Wedge(rng.normal(size=2), r, t1, t2, width=width).get_path())
+            paths.append(rs.patches.FancyBboxPatch(
+                tuple(rng.normal(size=2)), *np.abs(rng.normal(size=2)),
+                boxstyle="round,pad=0.3").get_path())
+        circle = Path.unit_circle()
+        for v in ([0.0, -0.0], [-0.0, 0.0], [np.nan, 0], [np.inf, 1], [1e301, 1], [5e-324, 0]):
+            verts = circle.vertices.copy()
+            verts[3] = v
+            paths.append(Path(verts, circle.codes))
+        specials = [0.0, -0.0, 1e-300, 1e300, np.nan, np.inf]
+        nverts = {Path.LINETO: 1, Path.CURVE3: 2, Path.CURVE4: 3, Path.CLOSEPOLY: 1, Path.MOVETO: 1}
+        for _ in range(600):
+            codes, verts = [Path.MOVETO], [rng.normal(size=2)]
+            for _ in range(int(rng.integers(1, 6))):
+                code = rng.choice(list(nverts))
+                for _ in range(nverts[code]):
+                    v = rng.normal(size=2) * 10.0 ** rng.integers(-5, 5)
+                    if rng.random() < 0.15:
+                        v[rng.integers(0, 2)] = rng.choice(specials)
+                    if rng.random() < 0.15:
+                        v = np.round(v)
+                    verts.append(v)
+                    codes.append(code)
+            paths.append(Path(np.array(verts), codes))
+        # (paths with the same codes are checked together)
+        order = rng.permutation(len(paths))
+        paths = [paths[i] for i in order]
+
+        def first_values(points):
+            seen, out = set(), []
+            for p in points:
+                key = p.tobytes()
+                if key not in seen:
+                    seen.add(key)
+                    out.append(key)
+            return out
+
+        starts = [rs.transforms.Bbox.null(),
+                  rs.transforms.Bbox([[0.0, -0.0], [-0.0, 0.0]]),
+                  rs.transforms.Bbox([[-1.0, 0.5], [0.0, 2.0]])]
+        with np.errstate(all="ignore"):
+            got = _curve_paths_points(paths)
+            fast = 0
+            for path, g in zip(paths, got):
+                want = _curve_path_points(path)
+                want = np.vstack(want) if want else np.empty((0, 2))
+                fast += len(g) < len(want)
+                self.assertEqual(first_values(want), first_values(g))
+                for start in starts:
+                    results = []
+                    for pts in (want, g):
+                        bbox = rs.transforms.Bbox(start.get_points().copy())
+                        bbox.update_from_data_xy(pts, ignore=start is starts[0])
+                        results.append((bbox.get_points().tobytes(), bbox.minpos.tobytes()))
+                    self.assertEqual(results[0], results[1])
+        # (most wedges have no extrema; those of radius 1e-7 are too small
+        # next to their center for the test)
+        self.assertGreater(fast, 600)
+
     def test_same_limits_as_matplotlib(self):
         sizes = np.random.default_rng(4).uniform(1, 2, 40)
         limits = []
@@ -950,6 +1057,85 @@ class FillBetweenAutoscaleTests(unittest.TestCase):
                           ax.get_xlim(), ax.get_ylim()))
             plt.close(fig)
         self.assertEqual(sides[0], sides[1])
+
+
+def fill_cases():
+    rng = np.random.default_rng(4)
+    n = 500
+    x = np.arange(n, dtype=float)
+    y = rng.normal(size=n).cumsum()
+    nan = y.copy()
+    nan[[3, 50, 51, 200]] = np.nan
+    nan[300] = np.inf
+    zeros = np.where(np.arange(n) % 7 == 0, -0.0, y)
+    zeros[::11] = 0.0
+    return {
+        "basic": ((x, y, y + 5), {}),
+        "scalar y2": ((x, y), {}),
+        "where": ((x, y, 0), {"where": y > 0}),
+        "where interpolate": ((x, y, 0), {"where": y > 0, "interpolate": True}),
+        "step": ((x, y, 0), {"step": "mid"}),
+        "step where": ((x, y, 0), {"step": "pre", "where": y < 1}),
+        "nan and inf": ((x, nan, -nan), {}),
+        "masked": ((x, np.ma.masked_array(y, mask=rng.random(n) < 0.05), 2), {}),
+        "integers": ((np.arange(n), rng.integers(-5, 5, n), 3), {}),
+        "float32": ((x.astype(np.float32), y.astype(np.float32), 1), {}),
+        "both zeros": ((x, zeros, 1), {}),  # (the extents of the points)
+        "-0.0 only": ((x - 250.0, np.where(y > 0, y, -0.0), 0.5), {}),
+        "positive": ((x + 1, np.abs(y) + 1, 1e-3), {}),
+        "single points": ((x, y, 0), {"where": np.arange(n) % 2 == 0}),
+        "one point": (([1.0], [2.0], [3.0]), {}),
+        "nowhere": ((x, y, 0), {"where": np.zeros(n, bool)}),
+        "lists": ((list(range(20)), list(y[:20]), 0.5), {}),
+    }
+
+
+class FillBetweenVertsTests(unittest.TestCase):
+    """The polygons and data box of FillBetweenPolyCollection made in the
+    Rust core where it may (the data limits without stacking the points,
+    and each closed polygon in one array), against Matplotlib."""
+
+    @staticmethod
+    def state(coll):
+        paths = [(p.vertices.tobytes(), p.vertices.shape, p.vertices.flags.c_contiguous,
+                  None if p.codes is None else p.codes.tobytes(), p.should_simplify,
+                  p.simplify_threshold, p._interpolation_steps, p.readonly)
+                 for p in coll.get_paths()]
+        return paths, coll._bbox.get_points().tobytes(), coll._bbox.minpos.tobytes()
+
+    def test_same_as_matplotlib(self):
+        for name, (args, kwargs) in fill_cases().items():
+            for direction in ("x", "y"):
+                with self.subTest(name, direction=direction):
+                    sides = []
+                    for mod, plt in SIDES:
+                        mod.rc_file(RC)
+                        fig, ax = plt.subplots()
+                        fill = ax.fill_between if direction == "x" else ax.fill_betweenx
+                        coll = fill(*args, **kwargs)
+                        made = self.state(coll)
+                        limits = (ax.dataLim.get_points().tobytes(), ax.dataLim.minpos.tobytes())
+                        coll.set_data(args[0], args[1], 7.5)
+                        sides.append((made, limits, self.state(coll)))
+                        plt.close(fig)
+                    self.assertEqual(sides[0], sides[1])
+
+    def test_shortcuts_taken(self):
+        calls = []
+        for fn in ("fill_extents", "fill_polygon"):
+            original = getattr(_path, fn)
+
+            def spy(*args, original=original, fn=fn):
+                calls.append(fn)
+                return original(*args)
+
+            self.addCleanup(setattr, _path, fn, original)
+            setattr(_path, fn, spy)
+        fig, ax = rplt.subplots()
+        ax.stackplot(np.arange(50), np.random.default_rng(3).uniform(size=(3, 50)))
+        ax.fill_betweenx(np.linspace(0, 1, 9), 0, 1, where=[1, 1, 0, 1, 1, 1, 0, 1, 1])
+        rplt.close(fig)
+        self.assertEqual((calls.count("fill_extents"), calls.count("fill_polygon")), (4, 6))
 
 
 def pie_cases():

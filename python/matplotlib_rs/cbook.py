@@ -1788,9 +1788,11 @@ def violin_stats(X, method=("GaussianKDE", "scott"), points=100, quantiles=None)
     # Want quantiles to be as the same shape as data sequences
     if quantiles is not None and len(quantiles) != 0:
         quantiles = _reshape_2D(quantiles, "quantiles")
+        no_quantiles = False
     # Else, mock quantiles if it's none or empty
     else:
         quantiles = [[]] * len(X)
+        no_quantiles = True  # matplotlib_rs
 
     # quantiles should have the same size as dataset
     if len(X) != len(quantiles):
@@ -1824,7 +1826,12 @@ def violin_stats(X, method=("GaussianKDE", "scott"), points=100, quantiles=None)
                 'median': np.median(x),
                 'min': min_val,
                 'max': max_val,
-                'quantiles': np.atleast_1d(np.percentile(x, 100 * quantile))
+                # matplotlib_rs: no percentile of float64 data is an empty
+                # float64 array (np.percentile takes about as long as the
+                # median to give it)
+                'quantiles': (np.empty(0) if no_quantiles and type(x) is np.ndarray
+                              and x.dtype == np.float64
+                              else np.atleast_1d(np.percentile(x, 100 * quantile)))
             })
 
     return vpstats

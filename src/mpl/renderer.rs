@@ -228,6 +228,9 @@ pub struct Renderer {
     glyphs: GlyphCache,
     /// drawing calls are ignored (`_draw_disabled`)
     pub disabled: bool,
+    /// the draw in progress, left on the texts it draws (see
+    /// [`super::text::DrawStamp`])
+    pub draw_stamp: Option<std::sync::Arc<super::text::StampToken>>,
 }
 
 /// `np.round(v).astype(int)` / Python `round()`.
@@ -247,6 +250,7 @@ impl Renderer {
             text: TextCache::default(),
             glyphs: GlyphCache::default(),
             disabled: false,
+            draw_stamp: None,
         }
     }
 
@@ -262,6 +266,7 @@ impl Renderer {
             text: TextCache::default(),
             glyphs: GlyphCache::default(),
             disabled: true,
+            draw_stamp: None,
         }
     }
 
@@ -276,6 +281,7 @@ impl Renderer {
             text: TextCache::default(),
             glyphs: GlyphCache::default(),
             disabled: false,
+            draw_stamp: None,
         }
     }
 

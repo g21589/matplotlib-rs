@@ -246,7 +246,10 @@ class LazyBoxplotTests(unittest.TestCase):
             with self.subTest(kw=kw):
                 with eager():
                     fig, ax = figure(rs, rplt)
-                    expected = describe(ax.boxplot(x, **kw), ax)
+                    made = ax.boxplot(x, **kw)
+                    # (the draw places the axis labels, part of the summary)
+                    fig.canvas.draw()
+                    expected = describe(made, ax)
                     rplt.close(fig)
                 fig, ax = figure(rs, rplt)
                 result = ax.boxplot(x, **kw)

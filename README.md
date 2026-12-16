@@ -157,6 +157,8 @@ The biggest gains come where Matplotlib creates one Python object per element, s
 
 **Many lines and legends.** `ax.plot(Y)` with 32 or more columns of up to 1,000 points no longer creates one `Line2D` per column. The Rust core draws the lines from the arrays, and matplotlib-rs creates the `Line2D` objects when your code reads them. With 2,000 lines, building and drawing the figure takes 0.161 s, against 0.586 s in Matplotlib. A legend at `loc="best"`, the default, now finds its place from the arrays of bars, boxplots and lines that haven't been created yet: 20,000 bars with a legend take 0.098 s, against 8.595 s in Matplotlib.
 
+**Collections, fills, labels and layouts.** Each thread that draws a collection reuses its stroke generator and curve buffers, so the threads no longer wait for the allocator. A scatter plot of 200,000 points with per-point sizes and colors draws in 0.446 s, against 1.757 s in Matplotlib. Pies, `fill_between` and `stackplot` build faster: a pie of 500 wedges takes 0.038 s to build, against 0.214 s. `bar_label` copies its labels from the first one. Lazy bars, boxplot artists and lines now stay lazy at figure sizes where rounding makes their clip box differ slightly from the Axes box. Tight and constrained layouts create only the artists that could change the layout: at such a size, 20,000 bars with `tight_layout` take 0.116 s to build and draw, against 10.093 s in Matplotlib and 2.762 s in 0.1.2.
+
 **PNG encoding.** matplotlib-rs encodes every PNG in Rust on multiple threads, using the same zlib level 6 that Matplotlib gets from Pillow. The resulting file doesn't depend on the number of threads. For nine typical figures, from 640 × 480 to 2400 × 1800:
 
 | Encoder | Total time | Total size |
@@ -168,6 +170,7 @@ The biggest gains come where Matplotlib creates one Python object per element, s
 The reports below give the methodology, per-round data, raw JSON and limitations. They are currently written in Traditional Chinese.
 
 - [24 chart types with large data][bench-basic]
+- [Collections, pies, violins, fills, bar labels and lazy artists in layouts][bench-fills-labels]
 - [Lazy plot lines and the best place of legends][bench-lazy-lines]
 - [Lazy bars, hexbin binning and the density estimate of violin plots][bench-lazy-bars]
 - [Worker threads, shared vertices and legend layout (0.0.7)][bench-threads]
@@ -289,9 +292,11 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 - **Fonts with embedded bitmaps.** Many Windows fonts (such as Calibri and Courier New) and CJK fonts contain bitmaps for some pixel sizes. At those sizes FreeType loads bitmap glyphs, and Matplotlib 3.11.2 loses that text in Agg output, because it moves each glyph with a transform that FreeType applies to outlines only. matplotlib-rs draws the outlines there. The `FT2Font` API (`set_size`, `load_glyph`, `set_text`, `_layout`) uses the bitmaps as FreeType does.
 - **Embedded images.** Images embedded in SVG and PDF files are compressed by matplotlib-rs rather than Pillow. Their bytes differ from Matplotlib's files, but they decode to the same pixels.
 - **Image codecs.** AVIF and palette TIFF files can't be read. JPEG and AVIF use different codecs from Pillow, so their output isn't guaranteed to be identical. For images with more than 256 colors, GIF palettes differ from Pillow's, and file sizes differ by 1–25%.
-- **Pie charts and violin plots** gain less than bar charts. Pie charts still create one Python object per wedge and compute each wedge's curve extrema in NumPy, and violin plots spend most of their time in the density estimate, whose exponential and sums still come from NumPy.
+- **Pie charts and violin plots** gain less than bar charts. Pie charts still create one Python object per wedge, and violin plots spend most of their time in the density estimate, whose exponential and sums still come from NumPy.
 - **Idle worker threads.** After the first parallel draw, a process keeps `MPLRS_THREADS - 1` idle worker threads. Forked child processes start their own.
-- **Lazy artists and clip boxes.** Bars, boxplot artists and the lines of `plot` are created lazily only if their clip box equals the Axes box exactly, as Matplotlib's `_fully_clipped_to_axes()` checks. For roughly 8–15% of figure sizes, depending on the dpi, floating-point rounding makes the two boxes differ slightly, and these artists are created immediately, as before. The output is the same; only the speedup is lost. The default figure size isn't affected.
+- **Lazy artists in layouts.** Tight and constrained layouts create the lazy bars, boxplot artists and lines of `plot` only when they could change the layout: in an Axes whose patch is hidden (such as the twin of `twinx`) when floating-point rounding puts their clip box slightly outside the Axes box, and when a side of the clip box is zero. `get_default_bbox_extra_artists()` creates them when their clip box differs from the Axes box, because it returns them. The output is the same; only the speedup is lost.
+- **Non-antialiased text.** Text drawn with `antialiased=False` (or `text.antialiased: False`) differs from Matplotlib by a few pixels. Matplotlib renders these glyphs with FreeType's monochrome rasterizer, and matplotlib-rs thresholds the antialiased coverage at 50%.
+- **Title position next to other Axes.** Matplotlib places an Axes' title above the top tick labels (and the y-axis offset text) of its twin Axes (`twinx`, `twiny`), of its child Axes (insets, `secondary_xaxis`) and of the Axes that `fig.align_titles()` aligns it with. The Rust core looks only at the title's own Axes, so in those cases the title can sit lower than in Matplotlib.
 
 ## Configuration
 
@@ -438,6 +443,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [bench-lazy]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/boxplots-lazy.md
 [bench-lazy-bars]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/lazy-bars.md
 [bench-lazy-lines]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/lazy-lines-legend.md
+[bench-fills-labels]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/scatter-pie-fill-labels.md
 [bench-png]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/png-save.md
 [release-001]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.1.md
 [rn-002]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/releases/0.0.2.md

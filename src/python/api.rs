@@ -239,6 +239,17 @@ impl PyText {
     fn ident(&self) -> usize {
         Arc::as_ptr(&self.inner) as usize
     }
+
+    /// The stamp of the native draw that last drew this text (0: none).
+    fn drawn_stamp(&self) -> u64 {
+        self.lk().drawn.get()
+    }
+
+    /// Forget the native draw that last drew this text (its renderer was
+    /// replaced from Python).
+    fn clear_drawn(&self) {
+        self.lk().drawn = Default::default();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1330,29 +1341,36 @@ impl PyFigure {
     }
 
     /// `draw_without_rendering`: run a disabled draw (layout, aspect, ticks).
-    fn draw_disabled(&self) -> PyResult<()> {
-        self.lk().draw_disabled();
+    /// *stamp* is left on the texts drawn (see `Text.drawn_stamp`).
+    #[pyo3(signature = (stamp=0))]
+    fn draw_disabled(&self, stamp: u64) -> PyResult<()> {
+        self.lk().draw_disabled(stamp);
         super::ext::take_error()
     }
 
     /// `Figure.draw(renderer)` into a Python-side `RendererAgg`.
-    fn draw_into(&self, target: &Bound<'_, super::lowlevel::PyRendererAgg>) -> PyResult<()> {
+    #[pyo3(signature = (target, stamp=0))]
+    fn draw_into(&self, target: &Bound<'_, super::lowlevel::PyRendererAgg>, stamp: u64) -> PyResult<()> {
         {
             let mut t = target.borrow_mut();
             let r = t.r()?;
+            let outer = stamped(r, stamp);
             self.lk().draw(r);
+            r.draw_stamp = outer;
         }
         super::ext::take_error()
     }
 
     /// `Figure.draw(renderer)` into any other Python renderer (matplotlib's
     /// vector backends): drawing calls and text metrics are forwarded to it.
-    fn draw_foreign(&self, renderer: &Bound<'_, PyAny>) -> PyResult<()> {
+    #[pyo3(signature = (renderer, stamp=0))]
+    fn draw_foreign(&self, renderer: &Bound<'_, PyAny>, stamp: u64) -> PyResult<()> {
         let fr = std::sync::Arc::new(super::foreign::PyForeign::new(renderer)?);
         {
             let mut f = self.lk();
             let (w, h) = f.canvas_size();
             let mut r = Renderer::foreign(fr, w as f64, h as f64, f.dpi);
+            r.draw_stamp = crate::mpl::text::StampToken::new(stamp);
             f.draw(&mut r);
         }
         super::ext::take_error()
@@ -1590,6 +1608,24 @@ fn axis_of(x: &str) -> PyResult<bool> {
         "y" => Ok(false),
         _ => err(format!("unknown axis {x}")),
     }
+}
+
+/// Have *r* leave *stamp* on the texts it draws (if not 0; see
+/// `Text.drawn_stamp`), returning its draw to restore after the draw (that
+/// of the draw this one is part of, if any).
+fn stamped(r: &mut Renderer, stamp: u64) -> Option<Arc<crate::mpl::text::StampToken>> {
+    let outer = r.draw_stamp.clone();
+    if stamp != 0 {
+        r.draw_stamp = crate::mpl::text::StampToken::new(stamp);
+    }
+    outer
+}
+
+/// Those of *stamps* (of native draws, see `Text.drawn_stamp`) that some
+/// text still carries, or whose draw is in progress.
+#[pyfunction]
+fn live_stamps(stamps: Vec<u64>) -> Vec<u64> {
+    crate::mpl::text::live_stamps(&stamps)
 }
 
 /// Fail loudly instead of deadlocking when Python code running inside a
@@ -2911,20 +2947,26 @@ impl PyAxes {
         })
     }
 
-    /// `Axes.draw(renderer)` of this axes alone into a Python `RendererAgg`.
-    fn draw_into(&self, target: &Bound<'_, super::lowlevel::PyRendererAgg>) -> PyResult<()> {
+    /// `Axes.draw(renderer)` of this axes alone into a Python `RendererAgg`
+    /// (*stamp*: as `Figure.draw_into`'s).
+    #[pyo3(signature = (target, stamp=0))]
+    fn draw_into(&self, target: &Bound<'_, super::lowlevel::PyRendererAgg>, stamp: u64) -> PyResult<()> {
         {
             let mut t = target.borrow_mut();
             let r = t.r()?;
+            let outer = stamped(r, stamp);
             if let Some(mut l) = self.lent() {
                 l.draw(r);
+                r.draw_stamp = outer;
                 drop(l);
                 drop(t);
                 return super::ext::take_error();
             }
             let mut fig = self.lk();
             let _snap = fig.publish_snapshot();
-            if !fig.draw_axes(self.uid, r) {
+            let found = fig.draw_axes(self.uid, r);
+            r.draw_stamp = outer;
+            if !found {
                 return Err(PyValueError::new_err("no such axes"));
             }
         }
@@ -2932,11 +2974,13 @@ impl PyAxes {
     }
 
     /// `Axes.draw(renderer)` of this axes alone into any other Python renderer.
-    fn draw_foreign(&self, renderer: &Bound<'_, PyAny>) -> PyResult<()> {
+    #[pyo3(signature = (renderer, stamp=0))]
+    fn draw_foreign(&self, renderer: &Bound<'_, PyAny>, stamp: u64) -> PyResult<()> {
         let fr = std::sync::Arc::new(super::foreign::PyForeign::new(renderer)?);
         if let Some(mut l) = self.lent() {
             let s = crate::mpl::figure::snapshot_for(l.key).ok_or_else(|| PyValueError::new_err("no draw in progress"))?;
             let mut r = Renderer::foreign(fr, s.canvas.0, s.canvas.1, l.fig.dpi);
+            r.draw_stamp = crate::mpl::text::StampToken::new(stamp);
             l.draw(&mut r);
             drop(l);
             return super::ext::take_error();
@@ -2945,6 +2989,7 @@ impl PyAxes {
             let mut fig = self.lk();
             let (w, h) = fig.canvas_size();
             let mut r = Renderer::foreign(fr, w as f64, h as f64, fig.dpi);
+            r.draw_stamp = crate::mpl::text::StampToken::new(stamp);
             let _snap = fig.publish_snapshot();
             if !fig.draw_axes(self.uid, &mut r) {
                 return Err(PyValueError::new_err("no such axes"));
@@ -2960,6 +3005,26 @@ impl PyAxes {
 
     fn twinned(&self) -> PyResult<Vec<u64>> {
         self.with(|a, _| a.twinned.clone())
+    }
+
+    /// What a draw sets on the titles, the axis labels and the offset texts
+    /// of this axes (for `_rs_after_draw`): the positions of the title, the
+    /// left and right titles, the x and y labels and the x and y offset
+    /// texts as 14 floats, then the x and y offset strings.
+    fn drawn_text_state(&self) -> PyResult<(Vec<f64>, String, String)> {
+        let read = |a: &mut Axes| {
+            let mut xy = Vec::with_capacity(14);
+            for t in [&a.title, &a.left_title, &a.right_title, &a.xaxis.label, &a.yaxis.label, &a.xaxis.offset_text, &a.yaxis.offset_text] {
+                let t = t.lk();
+                xy.extend([t.x, t.y]);
+            }
+            (xy, a.xaxis.offset_text.lk().text.clone(), a.yaxis.offset_text.lk().text.clone())
+        };
+        if let Some(mut l) = self.lent() {
+            return Ok(read(l.axes()));
+        }
+        let mut fig = self.lk();
+        Ok(read(axes_mut(&mut fig, self.uid)?))
     }
 
     fn set_legend(&self, l: Option<&super::collections::PyLegend>) -> PyResult<()> {
@@ -3097,6 +3162,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(findfont_props, m)?)?;
     m.add_function(wrap_pyfunction!(text_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(encode_png, m)?)?;
+    m.add_function(wrap_pyfunction!(live_stamps, m)?)?;
     let _ = f64_vec;
     Ok(())
 }

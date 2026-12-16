@@ -22,6 +22,8 @@ PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v
 Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 發布流程在只有 NumPy 的乾淨環境測試每個 wheel；CI 實測 Linux x86_64 與 Windows x86_64（3.11、3.14、3.15），macOS 等其他平台尚未驗證。
 許多 Windows 字型（如 Calibri、Courier New）與中日韓字型在部分像素大小內嵌點陣字；在這些大小 FreeType 會載入點陣字形，而 Matplotlib 3.11.2 以只作用於外框的變換移動每個字形，Agg 輸出因此遺失這些文字。本專案在這些大小繪製外框；`FT2Font` API（`set_size`、`load_glyph`、`set_text`、`_layout`）則與 FreeType 一樣使用點陣字。
+`antialiased=False`（或 `text.antialiased: False`）的文字與 Matplotlib 有數個像素不同：Matplotlib 以 FreeType 的單色光柵器繪製這些字形，本專案則以 50% 覆蓋率為門檻轉換反鋸齒的結果。
+Matplotlib 會把 Axes 的標題放在雙軸（`twinx`、`twiny`）、子 Axes（inset、`secondary_xaxis`）以及 `fig.align_titles()` 對齊的 Axes 的頂端刻度標籤（與 y 軸 offset 文字）之上；Rust 核心只看標題所在的 Axes，這些情況下標題可能比 Matplotlib 低。
 
 從 release 原始碼安裝：
 
@@ -454,14 +456,43 @@ python tests/bench/legends.py --rounds 5 --output tests/output/legends
   `len()`、繪製、`savefig`、tight／constrained layout、`relim` 與不含這些線條的圖例不會建立它們。
 - 只給標籤的圖例（`ax.legend(["a", "b"])`）依子物件順序取 handle，現在會建立尚未建立的物件，與 Matplotlib 取到相同的 handle
   （原本會跳過延後建立的箱形圖元件）。
-- 延後建立需要物件在建立時完整裁切在 Axes 內：裁切框與 Axes 的框因浮點捨入不相等時（隨機抽樣的圖大小中約 8～15%，
-  依 dpi 而定；預設圖大小不受影響），長條、箱形圖元件與線條會像以前一樣立即建立。`MPLRS_LAZY=0` 可停用延後建立。
+- 物件由 Axes 的裁切框裁切即可延後建立，裁切框與 Axes 的框因浮點捨入相差一點時（隨機抽樣的圖大小中約 8～15%）也一樣；
+  tight／constrained layout 只建立可能改變版面的物件（見下一節）。`MPLRS_LAZY=0` 可停用延後建立。
 
 作法、完整數據、驗證與限制見 [報告](docs/benchmarks/lazy-lines-legend.md)，
 原始數據為 [`docs/benchmarks/lazy-lines-legend.json`](docs/benchmarks/lazy-lines-legend.json)。
 
 ```bash
 python tests/bench/lazy_lines.py --rounds 5 --output tests/output/lazy-lines
+```
+
+#### 集合繪製、圓餅圖、填色、長條標籤與版面的延後建立
+
+scatter 等集合由多個執行緒繪製時，每個執行緒重複使用 stroke 產生器與曲線緩衝，不再等待配置器的鎖；
+圓餅圖只為可能有極值的扇形計算弧的極值；小提琴圖沒有分位數時略過 percentile；`fill_between` 與 `stackplot`
+的多邊形與資料範圍改由 Rust 產生；`bar_label` 由第一個標籤複製其他標籤。延後建立的線條、長條與箱形圖元件在
+裁切框因捨入與 Axes 的框不相等時也延後建立，tight／constrained layout 只建立可能改變版面的物件。
+畫布仍與 Matplotlib 3.11.2 逐像素相同。五個全新行程的中位數（秒）：
+
+| 工作負載 | Matplotlib | 0.1.2 | 本次 | 對 Matplotlib | 對 0.1.2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| scatter，200,000 點（大小、顏色各異），首次繪製 | 1.757 | 0.574 | **0.446** | 3.9× | 1.3× |
+| pie，500 個扇形，建圖 | 0.214 | 0.087 | **0.038** | 5.6× | 2.3× |
+| fill_between，1,000,000 點，建圖 | 0.119 | 0.088 | **0.051** | 2.3× | 1.7× |
+| bar_label，2,000 根長條，建圖＋首次繪製 | 1.637 | 0.592 | **0.521** | 3.1× | 1.1× |
+| bar，20,000 根＋`tight_layout`，建圖＋首次繪製（裁切框有捨入差異的圖大小） | 10.093 | 2.762 | **0.116** | 87× | 24× |
+| boxplot，1,000 箱＋constrained layout，建圖＋首次繪製（同一圖大小） | 3.763 | 1.205 | **0.558** | 6.7× | 2.2× |
+
+- violinplot 與 stackplot 的建圖快 1.1～1.2 倍；fill_between 與 stackplot 的重繪與 0.1.2 相同。
+- `bar_label` 的標籤仍由 Python 繪製（每個約 0.15 毫秒，Matplotlib 約 0.39 毫秒），所以總時間只快 1.1 倍。
+- 量測後**沒有採用**的：renderer 本身的單執行緒繪製也重用 stroke 產生器。單執行緒的 scatter 約快 3%，
+  但 1,000,000 點 fill_between 的重繪約慢 10%（部分行程慢到 30%）；執行的指令數相同，差別來自程式碼的位置。
+
+作法、完整數據、驗證與限制見 [報告](docs/benchmarks/scatter-pie-fill-labels.md)，
+原始數據為 [`docs/benchmarks/scatter-pie-fill-labels.json`](docs/benchmarks/scatter-pie-fill-labels.json)。
+
+```bash
+python tests/bench/labels_layout.py --rounds 5 --output tests/output/labels-layout
 ```
 
 ## 開發與重跑測試

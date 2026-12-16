@@ -6,6 +6,8 @@ from ._mplrs import _path as _impl
 affine_transform = _impl.affine_transform
 is_sorted_and_has_non_nan = _impl.is_sorted_and_has_non_nan
 vertex_extents = _impl.vertex_extents
+fill_extents = _impl.fill_extents
+fill_polygon = _impl.fill_polygon
 lines_data_limits = _impl.lines_data_limits
 cleanup_path = _impl.cleanup_path
 convert_path_to_polygons = _impl.convert_path_to_polygons

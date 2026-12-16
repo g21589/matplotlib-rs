@@ -319,6 +319,93 @@ fn vertex_extents(py: Python<'_>, vertices: PyReadonlyArray2<'_, f64>) -> PyResu
     Ok(Some((x.min, x.max, x.minpos, y.min, y.max, y.minpos)))
 }
 
+/// `fill_extents(t, f1, f2)`: `vertex_extents` of the points that
+/// `FillBetweenPolyCollection._make_verts` stacks for its data limits,
+/// ``(t[i], f1[i])`` then ``(t[i], f2[i])`` for each *i* (three float64
+/// arrays of one length, of any strides), without stacking them.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn fill_extents(
+    py: Python<'_>,
+    t: PyReadonlyArray1<'_, f64>,
+    f1: PyReadonlyArray1<'_, f64>,
+    f2: PyReadonlyArray1<'_, f64>,
+) -> PyResult<Option<(f64, f64, f64, f64, f64, f64)>> {
+    let (t, f1, f2) = (t.as_array(), f1.as_array(), f2.as_array());
+    if f1.len() != t.len() || f2.len() != t.len() {
+        return Err(PyValueError::new_err("fill_extents: the arrays must have one length"));
+    }
+    let run = || {
+        // (an extent is the same for a value added once or twice)
+        let (mut x, mut y) = (Extent::EMPTY, Extent::EMPTY);
+        for ((&vt, &v1), &v2) in t.iter().zip(f1.iter()).zip(f2.iter()) {
+            if vt.is_finite() {
+                let (ok1, ok2) = (v1.is_finite(), v2.is_finite());
+                if ok1 || ok2 {
+                    x.add(vt);
+                }
+                if ok1 {
+                    y.add(v1);
+                }
+                if ok2 {
+                    y.add(v2);
+                }
+            }
+        }
+        (x, y)
+    };
+    let (x, y) = if t.len() > 2048 { py.detach(run) } else { run() };
+    if x.ambiguous() || y.ambiguous() {
+        return Ok(None);
+    }
+    Ok(Some((x.min, x.max, x.minpos, y.min, y.max, y.minpos)))
+}
+
+/// `fill_polygon(t, f1, f2, swap)`: the closed polygon of
+/// `FillBetweenPolyCollection` for one region without step or interpolation,
+/// as `Path._create_closed` closes the polygon of `_make_verts_for_region`:
+/// ``(t[0], f2[0])``, the points ``(t[i], f1[i])``, ``(t[-1], f2[-1])``, the
+/// points ``(t[i], f2[i])`` backwards and ``(t[0], f2[0])`` again, a new
+/// float64 array of shape ``(2 * n + 3, 2)``, with the columns swapped if
+/// *swap* (curves along y).  The arrays have one length *n* > 0.
+#[pyfunction]
+fn fill_polygon<'py>(
+    py: Python<'py>,
+    t: PyReadonlyArray1<'py, f64>,
+    f1: PyReadonlyArray1<'py, f64>,
+    f2: PyReadonlyArray1<'py, f64>,
+    swap: bool,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let (t, f1, f2) = (t.as_array(), f1.as_array(), f2.as_array());
+    let n = t.len();
+    if n == 0 || f1.len() != n || f2.len() != n {
+        return Err(PyValueError::new_err("fill_polygon: the arrays must have one length, not 0"));
+    }
+    let mut out = Vec::with_capacity((2 * n + 3) * 2);
+    let fill = |out: &mut Vec<f64>| {
+        let mut put = |a: f64, b: f64| {
+            let (x, y) = if swap { (b, a) } else { (a, b) };
+            out.push(x);
+            out.push(y);
+        };
+        put(t[0], f2[0]);
+        for (&a, &b) in t.iter().zip(f1.iter()) {
+            put(a, b);
+        }
+        put(t[n - 1], f2[n - 1]);
+        for (&a, &b) in t.iter().rev().zip(f2.iter().rev()) {
+            put(a, b);
+        }
+        put(t[0], f2[0]);
+    };
+    if n > 4096 {
+        py.detach(|| fill(&mut out));
+    } else {
+        fill(&mut out);
+    }
+    PyArray1::from_vec(py, out).reshape([2 * n + 3, 2])
+}
+
 /// Python's `min(a, b)`: *b* only if it is smaller (so *a* on ties).
 #[inline]
 fn py_min(a: f64, b: f64) -> f64 {
@@ -885,6 +972,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_function(wrap_pyfunction!(legend_badness, &sub)?)?;
     sub.add_function(wrap_pyfunction!(is_sorted_and_has_non_nan, &sub)?)?;
     sub.add_function(wrap_pyfunction!(vertex_extents, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(fill_extents, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(fill_polygon, &sub)?)?;
     sub.add_function(wrap_pyfunction!(lines_data_limits, &sub)?)?;
     sub.add_function(wrap_pyfunction!(cleanup_path, &sub)?)?;
     sub.add_function(wrap_pyfunction!(convert_path_to_polygons, &sub)?)?;

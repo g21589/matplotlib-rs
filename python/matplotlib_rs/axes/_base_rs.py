@@ -10,7 +10,10 @@ Rust handles; any other artist is drawn by its own ``draw`` method.
 """
 
 import functools
+import math
 import weakref
+
+import numpy as np
 
 from .. import _mplrs
 from .. import artist as martist
@@ -93,8 +96,36 @@ def _rs_attach(ax, a):
         ax._rs.add_child_raw(a)
 
 
+def _rs_after_draw(axs):
+    """Mirror what the native draw of the axes *axs* (and their child axes)
+    changed in their Python texts: the positions of the titles
+    (``_update_title_position``) and of the axis labels, and the offset
+    texts (as matplotlib's ``Axis.draw`` sets them)."""
+    for ax in axs:
+        if _rs_py_drawn(ax):
+            continue
+        xy, xoffset, yoffset = ax._rs.drawn_text_state()
+        texts = (ax.title, ax._left_title, ax._right_title, ax.xaxis.label,
+                 ax.yaxis.label, ax.xaxis.offsetText, ax.yaxis.offsetText)
+        for i, t in enumerate(texts):
+            d = t.__dict__
+            x, y = xy[2 * i], xy[2 * i + 1]
+            if x != d.get("_x"):
+                d["_x"] = np.float64(x)
+            if y != d.get("_y"):
+                # (_update_title_position puts a title it does not move at
+                # the float 1.0)
+                d["_y"] = 1.0 if i < 3 and y == 1.0 else np.float64(y)
+        for t, s in ((texts[5], xoffset), (texts[6], yoffset)):
+            if s != t.__dict__.get("_text"):
+                t.__dict__["_text"] = s
+        _rs_after_draw(ax.child_axes)
+
+
 def _rs_detach(ax, a):
     """Remove child *a* (just removed from ``ax._children``) from the Rust axes."""
+    if isinstance(a, mtext.Text):
+        a._rs_keep_renderer()
     rs = ax.__dict__.get("_rs") if ax is not None else None
     if rs is not None:
         rs.remove_child(a._h if a.__dict__.get("_rs_native_in") else a)
@@ -339,6 +370,27 @@ class _Pending:
     def count(self, check):
         """The number of artists that satisfy *check* (a test of their type)."""
         return self.n * sum(bool(check(slot["prototype"])) for slot in self.slots)
+
+    def make_layout_artists(self, for_union, known=None):
+        """
+        Create the artists that `~.Axes.get_default_bbox_extra_artists`
+        gives: those visible, in the layout and not fully clipped to the
+        Axes, whose clip box is not the Axes bbox (the artists not created
+        are clipped by the Axes, see `_clipped_by_axes`: the two boxes differ
+        by rounding, or the Axes has moved).  *for_union*: they are for the
+        union of `~.Axes.get_tightbbox` only, of which the Bbox *known* is a
+        part (see `_known_union`; None: no part is known): the artists whose
+        tight boxes, inside their clip box, leave it as it is are not created.
+        """
+        if self.dead:
+            return
+        for s, slot in enumerate(self.slots):
+            proto = slot["prototype"]  # (the artists not created are as it is)
+            if (self.made[s] is None and proto.get_visible() and proto.get_in_layout()
+                    and not proto._fully_clipped_to_axes()
+                    and not (for_union and known is not None
+                             and _inside_for_union(proto.get_clip_box(), known))):
+                self.slot_artists(s)
 
 
 @cbook._fills_when_read
@@ -622,6 +674,69 @@ def _pending_children(ax):
     return children._pending() if isinstance(children, _RsChildren) else ()
 
 
+def _clipped_by_axes(a):
+    """
+    Whether artist *a* is clipped by the box of its Axes (that of
+    ``set_clip_path(axes.patch)``) or by its patch, and so draws inside
+    them: `~.Artist._fully_clipped_to_axes`, but for the extents of the clip
+    box, which may differ from those of the Axes bbox (by rounding, or when
+    the Axes has moved): layouts compare them when they need to know (see
+    `_Pending.make_layout_artists`).
+    """
+    ax = a.axes
+    clip_box = a.get_clip_box()
+    clip_path = a.get_clip_path()
+    return (ax is not None and a.get_clip_on()
+            and (clip_box is not None or clip_path is not None)
+            and (clip_box is None or getattr(clip_box, "_rs_clip_spec", None) == "axes")
+            and (clip_path is None
+                 or isinstance(clip_path, mtransforms.TransformedPatchPath)
+                 and clip_path._patch is ax.patch))
+
+
+def _known_union(ax, renderer):
+    """
+    A part of the union of `.Axes.get_tightbbox` known before the tight
+    boxes of the artists are: the Axes bbox and the tight box of the Axes
+    patch, of those the union has (`.Axes.get_default_bbox_extra_artists`
+    gives the patch when it is visible, in the layout and not clipped);
+    None if it has neither.  The box of the Axes' Rectangle patch is the
+    clip box of the artists clipped by the Axes, bit for bit (both are the
+    unit square through the patch transform).
+    """
+    boxes = [ax.bbox]
+    patch = ax.patch
+    if patch.get_visible() and patch.get_in_layout() and not patch._fully_clipped_to_axes():
+        bbox = patch.get_tightbbox(renderer)
+        if bbox is not None and bbox._is_finite():
+            boxes.append(bbox)
+    boxes = [b for b in boxes if b.width != 0 or b.height != 0]
+    return mtransforms.Bbox.union(boxes) if boxes else None
+
+
+def _inside_for_union(inner, outer):
+    """
+    Whether boxes inside the Bbox *inner* (the tight boxes of artists it
+    clips, as `.Artist.get_tightbbox` intersects them with it) leave the
+    union of boxes with the Bbox *outer* among them as it is, bit for bit,
+    as `.Axes.get_tightbbox` unites them.  Each side of *inner* is inside
+    that of *outer*, or the same nonzero value (a zero on both sides could
+    give a -0.0 of one and the 0.0 of the other to the union).
+    """
+    (ox0, oy0), (ox1, oy1) = outer.get_points().tolist()
+    if (not math.isfinite(ox0 + oy0 + ox1 + oy1)
+            or ox1 - ox0 == 0 and oy1 - oy0 == 0):  # (outer is not in the union)
+        return False
+    (ix0, iy0), (ix1, iy1) = inner.get_points().tolist()
+    if not math.isfinite(ix0 + iy0 + ix1 + iy1):  # (min and max would skip a NaN)
+        return False
+    for lo, hi, olo, ohi in ((min(ix0, ix1), max(ix0, ix1), min(ox0, ox1), max(ox0, ox1)),
+                             (min(iy0, iy1), max(iy0, iy1), min(oy0, oy1), max(oy0, oy1))):
+        if not ((lo > olo or lo == olo != 0) and (hi < ohi or hi == ohi != 0)):
+            return False
+    return True
+
+
 def _rs_switch_child(axref, a):
     """Swap a child between native and Python drawing (keeping its place)."""
     ax = axref()
@@ -728,6 +843,9 @@ def _patch_axes_base(cls):
         children = self.__dict__.get("_children")
         if isinstance(children, _RsChildren):
             children._detach_pending()
+            for a in children._existing():
+                if isinstance(a, mtext.Text):
+                    a._rs_keep_renderer()
         rs.cla()
         orig_clear(self)
         if not _rs_py_drawn(self):
@@ -791,11 +909,16 @@ def _patch_axes_base(cls):
             self._rs_prepare_draw(renderer)
             fig = self.get_figure(root=True)
             fig._rs_sync_all(renderer)
-            with martist._rs_drawing(fig):
-                if is_foreign(renderer):
-                    self._rs.draw_foreign(renderer)
-                elif not renderer._rs_disabled:
-                    self._rs.draw_into(renderer._renderer)
+            stamp = mtext._rs_draw_begin(fig, renderer)
+            try:
+                with martist._rs_drawing(fig, renderer):
+                    if is_foreign(renderer):
+                        self._rs.draw_foreign(renderer, stamp)
+                    elif not renderer._rs_disabled:
+                        self._rs.draw_into(renderer._renderer, stamp)
+                _rs_after_draw([self])
+            finally:
+                mtext._rs_draw_end(fig)
         self.stale = False
 
     cls.draw = martist.allow_rasterization(draw)

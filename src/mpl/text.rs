@@ -71,6 +71,65 @@ pub struct Layout {
     pub size_horiz: (f64, f64),
 }
 
+/// A native draw, shared by the texts it draws (see [`DrawStamp`]): the
+/// stamp the embedding layer gave it.
+#[derive(Debug)]
+pub struct StampToken(pub u64);
+
+/// The stamps handed out, while some text (or the renderer of the draw)
+/// holds their token.
+static STAMPS: std::sync::Mutex<Vec<(u64, std::sync::Weak<StampToken>)>> = std::sync::Mutex::new(Vec::new());
+
+impl StampToken {
+    /// The token of a draw stamped *stamp* (None for 0: no stamp).
+    pub fn new(stamp: u64) -> Option<std::sync::Arc<StampToken>> {
+        if stamp == 0 {
+            return None;
+        }
+        let t = std::sync::Arc::new(StampToken(stamp));
+        let mut l = STAMPS.lock().unwrap_or_else(|e| e.into_inner());
+        l.retain(|(_, w)| w.strong_count() > 0);
+        l.push((stamp, std::sync::Arc::downgrade(&t)));
+        Some(t)
+    }
+}
+
+/// Those of *stamps* that some text still carries, in a figure or not (as
+/// a matplotlib `Text` keeps the renderer that drew it), or whose draw is in
+/// progress.
+pub fn live_stamps(stamps: &[u64]) -> Vec<u64> {
+    let mut l = STAMPS.lock().unwrap_or_else(|e| e.into_inner());
+    l.retain(|(_, w)| w.strong_count() > 0);
+    stamps.iter().copied().filter(|s| l.iter().any(|(t, _)| t == s)).collect()
+}
+
+/// The draw that last drew a text, from which the embedding layer finds the
+/// renderer that matplotlib keeps in `Text._renderer`.  This is not part of
+/// the text's state: it is left out of its `Debug` form (and so of its
+/// state hash), and a copy of a text starts undrawn (as a new matplotlib
+/// `Text` does).
+#[derive(Default)]
+pub struct DrawStamp(Option<std::sync::Arc<StampToken>>);
+
+impl DrawStamp {
+    /// The stamp of the draw (0: none).
+    pub fn get(&self) -> u64 {
+        self.0.as_ref().map_or(0, |t| t.0)
+    }
+}
+
+impl Clone for DrawStamp {
+    fn clone(&self) -> Self {
+        DrawStamp(None)
+    }
+}
+
+impl std::fmt::Debug for DrawStamp {
+    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
 /// The `bbox=` patch of a text (FancyBboxPatch around the text).
 #[derive(Clone, Debug)]
 pub struct TextBbox {
@@ -102,6 +161,7 @@ pub struct Text {
     pub url: Option<String>,
     /// the object this text mirrors (the `mtext` of `draw_text`)
     pub owner: Option<super::renderer::OwnerRef>,
+    pub drawn: DrawStamp,
 }
 
 impl Text {
@@ -129,6 +189,7 @@ impl Text {
             bbox_patch: None,
             url: None,
             owner: None,
+            drawn: DrawStamp::default(),
         }
     }
 
@@ -421,6 +482,11 @@ impl Text {
     /// drawing already required a layout.
     pub(super) fn draw_with_extent(&mut self, renderer: &mut Renderer, ctx: &TransCtx, clip: &ClipCtx) -> Option<Bbox> {
         renderer.artist_start();
+        // (as matplotlib keeps the renderer first, even for a text it then
+        // does not draw)
+        if let Some(t) = &renderer.draw_stamp {
+            self.drawn = DrawStamp(Some(t.clone()));
+        }
         if !self.base.visible || self.text.is_empty() {
             return None;
         }
@@ -467,5 +533,27 @@ impl Text {
         }
         renderer.close_group("text");
         Some(layout.bbox.translated(posx, posy))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{live_stamps, DrawStamp, StampToken};
+
+    #[test]
+    fn stamps_live_while_a_text_carries_them() {
+        // (far from the stamps of other tests, which share the registry)
+        let stamp = u64::MAX - 7;
+        let token = StampToken::new(stamp);
+        let carried = DrawStamp(token.clone());
+        drop(token);
+        assert_eq!(carried.get(), stamp);
+        assert_eq!(live_stamps(&[stamp, stamp - 1]), vec![stamp]);
+        // a copy starts undrawn, and the stamp is not part of the state
+        assert_eq!(carried.clone().get(), 0);
+        assert_eq!(format!("{carried:?}"), "");
+        drop(carried);
+        assert!(live_stamps(&[stamp]).is_empty());
+        assert!(StampToken::new(0).is_none());
     }
 }
