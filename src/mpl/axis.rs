@@ -1151,7 +1151,7 @@ impl Axis {
                 bboxes.push(bb);
             }
         }
-        let bboxes: Vec<Bbox> = bboxes.into_iter().filter(|b| b.is_finite()).collect();
+        let bboxes: Vec<Bbox> = bboxes.into_iter().filter(|b| b.is_finite_extent()).collect();
         if bboxes.is_empty() {
             None
         } else {

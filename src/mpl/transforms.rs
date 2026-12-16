@@ -233,6 +233,12 @@ impl Bbox {
     pub fn is_finite(&self) -> bool {
         self.x0.is_finite() && self.y0.is_finite() && self.x1.is_finite() && self.y1.is_finite()
     }
+    /// `Bbox._is_finite()`: finite and not degenerate to a single point (a
+    /// horizontal or vertical line counts as finite).
+    pub fn is_finite_extent(&self) -> bool {
+        let (w, h) = (self.width(), self.height());
+        (w > 0.0 || h > 0.0) && w < f64::INFINITY && h < f64::INFINITY
+    }
     /// `Bbox.union`: elementwise numpy min/max over x/ymin/max.
     pub fn union(bboxes: &[Bbox]) -> Bbox {
         let mut x0 = f64::NAN;
@@ -688,5 +694,19 @@ impl Transform {
             Transform::Composite(a, b) => b.inverted().then(&a.inverted()),
             Transform::Blended(x, y) => Transform::Blended(Box::new(x.inverted()), Box::new(y.inverted())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bbox;
+
+    #[test]
+    fn finite_extent_leaves_out_points() {
+        // `Bbox._is_finite()`: a point (an empty text) is not, a line is
+        assert!(!Bbox::from_extents(3.0, 4.0, 3.0, 4.0).is_finite_extent());
+        assert!(Bbox::from_extents(3.0, 4.0, 3.0, 9.0).is_finite_extent());
+        assert!(Bbox::from_extents(0.0, 0.0, 1.0, 1.0).is_finite_extent());
+        assert!(!Bbox::from_extents(0.0, 0.0, f64::INFINITY, 1.0).is_finite_extent());
     }
 }
