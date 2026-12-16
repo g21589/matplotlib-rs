@@ -646,6 +646,9 @@ class Axis(martist.Artist):
         self._tick_cache = {}
         label._rs_refresh()
         offset._rs_refresh()
+        # (as their _reset_visual_defaults does)
+        label._renderer = None
+        offset._renderer = None
         self.labelpad = mpl.rcParams['axes.labelpad']
         self._init()
         self._set_scale('linear')

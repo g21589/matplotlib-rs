@@ -13,6 +13,8 @@ import functools
 import math
 import weakref
 
+import numpy as np
+
 from .. import _mplrs
 from .. import artist as martist
 from .. import cbook
@@ -94,8 +96,36 @@ def _rs_attach(ax, a):
         ax._rs.add_child_raw(a)
 
 
+def _rs_after_draw(axs):
+    """Mirror what the native draw of the axes *axs* (and their child axes)
+    changed in their Python texts: the positions of the titles
+    (``_update_title_position``) and of the axis labels, and the offset
+    texts (as matplotlib's ``Axis.draw`` sets them)."""
+    for ax in axs:
+        if _rs_py_drawn(ax):
+            continue
+        xy, xoffset, yoffset = ax._rs.drawn_text_state()
+        texts = (ax.title, ax._left_title, ax._right_title, ax.xaxis.label,
+                 ax.yaxis.label, ax.xaxis.offsetText, ax.yaxis.offsetText)
+        for i, t in enumerate(texts):
+            d = t.__dict__
+            x, y = xy[2 * i], xy[2 * i + 1]
+            if x != d.get("_x"):
+                d["_x"] = np.float64(x)
+            if y != d.get("_y"):
+                # (_update_title_position puts a title it does not move at
+                # the float 1.0)
+                d["_y"] = 1.0 if i < 3 and y == 1.0 else np.float64(y)
+        for t, s in ((texts[5], xoffset), (texts[6], yoffset)):
+            if s != t.__dict__.get("_text"):
+                t.__dict__["_text"] = s
+        _rs_after_draw(ax.child_axes)
+
+
 def _rs_detach(ax, a):
     """Remove child *a* (just removed from ``ax._children``) from the Rust axes."""
+    if isinstance(a, mtext.Text):
+        a._rs_keep_renderer()
     rs = ax.__dict__.get("_rs") if ax is not None else None
     if rs is not None:
         rs.remove_child(a._h if a.__dict__.get("_rs_native_in") else a)
@@ -813,6 +843,9 @@ def _patch_axes_base(cls):
         children = self.__dict__.get("_children")
         if isinstance(children, _RsChildren):
             children._detach_pending()
+            for a in children._existing():
+                if isinstance(a, mtext.Text):
+                    a._rs_keep_renderer()
         rs.cla()
         orig_clear(self)
         if not _rs_py_drawn(self):
@@ -876,11 +909,16 @@ def _patch_axes_base(cls):
             self._rs_prepare_draw(renderer)
             fig = self.get_figure(root=True)
             fig._rs_sync_all(renderer)
-            with martist._rs_drawing(fig):
-                if is_foreign(renderer):
-                    self._rs.draw_foreign(renderer)
-                elif not renderer._rs_disabled:
-                    self._rs.draw_into(renderer._renderer)
+            stamp = mtext._rs_draw_begin(fig, renderer)
+            try:
+                with martist._rs_drawing(fig, renderer):
+                    if is_foreign(renderer):
+                        self._rs.draw_foreign(renderer, stamp)
+                    elif not renderer._rs_disabled:
+                        self._rs.draw_into(renderer._renderer, stamp)
+                _rs_after_draw([self])
+            finally:
+                mtext._rs_draw_end(fig)
         self.stale = False
 
     cls.draw = martist.allow_rasterization(draw)

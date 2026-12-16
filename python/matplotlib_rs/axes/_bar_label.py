@@ -67,7 +67,7 @@ def _template(ax, a):
             or a._clippath is not None or a.get_mouseover()
             or not isinstance(a.__dict__.get("_h"), _mplrs.Text)
             or type(a.__dict__.get("_transform")) is not mtransforms.IdentityTransform
-            or a.__dict__.get("_renderer") is not None
+            or a._renderer is not None
             or a._remove_method != ax._children.remove):
         return None
     d = a.__dict__.copy()

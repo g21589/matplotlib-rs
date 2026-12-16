@@ -204,6 +204,38 @@ def _get_text_metrics_function(input_renderer, _cache=weakref.WeakKeyDictionary(
 _WRAPPED = weakref.WeakSet()
 
 
+# matplotlib_rs: ``Text._renderer``.  matplotlib's ``Text.draw`` keeps its
+# renderer (in ``_renderer``), which ``Text.contains`` (and so picking) and
+# ``get_window_extent`` use.  The texts the Rust core draws are not drawn by
+# ``Text.draw``: each native draw gets a stamp, which the Rust core leaves on
+# the texts it draws (as `Text.draw` would keep its renderer, before it
+# returns early for an invisible or empty text), and the root figure keeps
+# the renderer of the stamps that some text still carries (also one that
+# left the figure, e.g. the old title after ``cla()``: matplotlib's keeps its
+# renderer).  A value assigned to ``_renderer`` from Python clears the stamp
+# of the text, so the later of the two is the value.
+_DRAW_STAMPS = itertools.count(1)
+
+
+def _rs_draw_begin(fig, renderer):
+    """The stamp of a native draw of (root) figure *fig* with *renderer*."""
+    stamp = next(_DRAW_STAMPS)
+    drawn_by = fig.__dict__.get("_rs_drawn_by")
+    if drawn_by is None:
+        drawn_by = fig.__dict__["_rs_drawn_by"] = {}
+    drawn_by[stamp] = renderer
+    return stamp
+
+
+def _rs_draw_end(fig):
+    """Forget the renderers of the draws of *fig* that no text carries."""
+    drawn_by = fig.__dict__.get("_rs_drawn_by")
+    if drawn_by:
+        live = set(_mplrs.live_stamps(list(drawn_by)))
+        for stamp in [s for s in drawn_by if s not in live]:
+            del drawn_by[stamp]
+
+
 @_docstring.interpd
 @_api.define_aliases({
     "color": ["c"],
@@ -342,8 +374,35 @@ class Text(Artist):
     def __getstate__(self):
         d = super().__getstate__()
         # remove the cached _renderer (if it exists)
-        d['_renderer'] = None
+        d['_rs_renderer'] = None
         return d
+
+    @property
+    def _renderer(self):
+        # (see _DRAW_STAMPS)
+        d = self.__dict__
+        h = d.get("_h")
+        if h is not None:
+            stamp = h.drawn_stamp()
+            if stamp:
+                fig = self.get_figure(root=True)
+                drawn_by = fig.__dict__.get("_rs_drawn_by") if fig is not None else None
+                if drawn_by is not None and stamp in drawn_by:
+                    return drawn_by[stamp]
+        return d.get("_rs_renderer")
+
+    @_renderer.setter
+    def _renderer(self, renderer):
+        d = self.__dict__
+        d["_rs_renderer"] = renderer
+        h = d.get("_h")
+        if h is not None:
+            h.clear_drawn()
+
+    def _rs_keep_renderer(self):
+        """Keep the renderer that last drew this text (natively), before
+        it leaves its figure."""
+        self._renderer = self._renderer
 
     def contains(self, mouseevent):
         """
@@ -2404,10 +2463,21 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
         self._clipon = g("clip_on")
         self._in_layout = g("in_layout")
 
+    def contains(self, mouseevent):
+        # the draws of the Rust text may have moved it (e.g. an axis label)
+        self._rs_refresh()
+        return super().contains(mouseevent)
+
     def get_window_extent(self, renderer=None, dpi=None):
         if not self.get_visible():
             return Bbox.unit()
         fig = self.get_figure(root=True)
+        if fig is not None and self.get_text() != '':
+            # (the renderer that Text.get_window_extent keeps)
+            if renderer is not None:
+                self._renderer = renderer
+            elif self._renderer is None:
+                self._renderer = fig._get_renderer()
         artist._sync_dirty(fig)
         owner = self._rs_owner
         from ._foreign import metrics

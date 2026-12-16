@@ -834,9 +834,10 @@ impl Figure {
 
     /// Draw with drawing disabled (`print_figure`'s pre-draw that runs the
     /// layout engine and updates artist state).
-    pub fn draw_disabled(&mut self) {
+    pub fn draw_disabled(&mut self, stamp: u64) {
         let (w, h) = self.canvas_size();
         let mut r = Renderer::metrics_only(w as f64, h as f64, self.dpi);
+        r.draw_stamp = super::text::StampToken::new(stamp);
         self.draw(&mut r);
     }
 

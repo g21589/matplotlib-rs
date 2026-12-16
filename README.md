@@ -296,7 +296,7 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 - **Idle worker threads.** After the first parallel draw, a process keeps `MPLRS_THREADS - 1` idle worker threads. Forked child processes start their own.
 - **Lazy artists in layouts.** Tight and constrained layouts create the lazy bars, boxplot artists and lines of `plot` only when they could change the layout: in an Axes whose patch is hidden (such as the twin of `twinx`) when floating-point rounding puts their clip box slightly outside the Axes box, and when a side of the clip box is zero. `get_default_bbox_extra_artists()` creates them when their clip box differs from the Axes box, because it returns them. The output is the same; only the speedup is lost.
 - **Non-antialiased text.** Text drawn with `antialiased=False` (or `text.antialiased: False`) differs from Matplotlib by a few pixels. Matplotlib renders these glyphs with FreeType's monochrome rasterizer, and matplotlib-rs thresholds the antialiased coverage at 50%.
-- **Picking text.** Texts drawn by the Rust core (`ax.text`, titles, axis labels and `fig.text`) don't record the renderer when they're drawn. `Text.contains` therefore returns False for them, and texts with a `picker` don't receive pick events.
+- **Title position next to other Axes.** Matplotlib places an Axes' title above the top tick labels (and the y-axis offset text) of its twin Axes (`twinx`, `twiny`), of its child Axes (insets, `secondary_xaxis`) and of the Axes that `fig.align_titles()` aligns it with. The Rust core looks only at the title's own Axes, so in those cases the title can sit lower than in Matplotlib.
 
 ## Configuration
 

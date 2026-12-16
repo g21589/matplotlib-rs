@@ -138,15 +138,47 @@ class _DirtyArtists:
 _DIRTY = _DirtyArtists()
 
 
+# The renderers of the native draws in progress (the innermost last).
+_RS_RENDERERS = []
+
+
 @contextlib.contextmanager
-def _rs_drawing(fig):
+def _rs_drawing(fig, renderer=None):
     # Python callbacks during a native draw may dirty this figure, but we
     # must defer those changes until its Rust model is unlocked.
     fig._rs_drawing_depth += 1
+    _RS_RENDERERS.append(renderer)
     try:
         yield
     finally:
+        _RS_RENDERERS.pop()
         fig._rs_drawing_depth -= 1
+
+
+@contextlib.contextmanager
+def _rs_renderer_for(target):
+    """
+    The Python renderer to draw on (or measure with) *target*, the renderer
+    of a native draw in progress handed to an artist drawn by Python.
+
+    That is the renderer the draw was given, as matplotlib draws all artists
+    with it (and texts keep it, see `.text.Text.contains`), drawing on
+    *target* meanwhile: the draw holds its own Rust renderer.  Otherwise a
+    renderer for *target* alone, valid only during the draw.
+    """
+    from .backends.backend_agg import RendererAgg
+    renderer = _RS_RENDERERS[-1] if _RS_RENDERERS else None
+    if (type(renderer) is RendererAgg
+            and (renderer.width, renderer.height, renderer.dpi)
+            == (target.width, target.height, target.dpi)):
+        own = renderer._renderer
+        renderer._renderer = target
+        try:
+            yield renderer
+        finally:
+            renderer._renderer = own
+    else:
+        yield RendererAgg._for_target(target)
 
 
 def _sync_dirty(fig):
@@ -536,9 +568,10 @@ Supported properties are
     # is the renderer of the figure being drawn.
     def _rs_draw(self, target):
         if isinstance(target, _mplrs.RendererAgg):
-            from .backends.backend_agg import RendererAgg
-            target = RendererAgg._for_target(target)
-        self.draw(target)
+            with _rs_renderer_for(target) as renderer:
+                self.draw(renderer)
+        else:
+            self.draw(target)
 
     def _rs_sticky_edges(self):
         se = self._sticky_edges
@@ -552,9 +585,10 @@ Supported properties are
         if for_axes and self._fully_clipped_to_axes():
             return None
         if isinstance(target, _mplrs.RendererAgg):
-            from .backends.backend_agg import RendererAgg
-            target = RendererAgg._for_target(target)
-        bb = self.get_tightbbox(target)
+            with _rs_renderer_for(target) as renderer:
+                bb = self.get_tightbbox(renderer)
+        else:
+            bb = self.get_tightbbox(target)
         if bb is None:
             return None
         return tuple(map(float, bb.extents))

@@ -12,9 +12,10 @@ import weakref
 from . import _mplrs
 from . import artist as martist
 from . import patches as mpatches
+from . import text as mtext
 from . import transforms as mtransforms
 from .backend_bases import DrawEvent
-from .axes._base_rs import _FlushBbox, _rs_native
+from .axes._base_rs import _FlushBbox, _rs_after_draw, _rs_native
 
 
 class _FlushAffine2D(mtransforms.Affine2D):
@@ -89,6 +90,8 @@ def _rs_fig_attach(fig, a, category):
     owner_list = a._remove_method
 
     def remove(artist):
+        if isinstance(artist, mtext.Text):
+            artist._rs_keep_renderer()
         owner_list(artist)
         root._rs.remove_artist(
             artist._h if artist.__dict__.get("_rs_native_in") else artist, sfid)
@@ -189,13 +192,18 @@ def _patch_figure(FigureBase, Figure, SubFigure):
                     ax._rs_prepare_draw(renderer)
                 _rs_sync_subfigs(self)
                 self._rs_sync_all(renderer)
-                with martist._rs_drawing(self):
-                    if foreign:
-                        self._rs.draw_foreign(renderer)
-                    elif not getattr(renderer, "_rs_disabled", False):
-                        self._rs.draw_into(renderer._renderer)
-                    else:
-                        self._rs.draw_disabled()
+                stamp = mtext._rs_draw_begin(self, renderer)
+                try:
+                    with martist._rs_drawing(self, renderer):
+                        if foreign:
+                            self._rs.draw_foreign(renderer, stamp)
+                        elif not getattr(renderer, "_rs_disabled", False):
+                            self._rs.draw_into(renderer._renderer, stamp)
+                        else:
+                            self._rs.draw_disabled(stamp)
+                    _rs_after_draw(self.axes)
+                finally:
+                    mtext._rs_draw_end(self)
                 renderer.close_group('figure')
             finally:
                 self.stale = False

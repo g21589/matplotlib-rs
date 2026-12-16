@@ -23,7 +23,7 @@ Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 發布流程在只有 NumPy 的乾淨環境測試每個 wheel；CI 實測 Linux x86_64 與 Windows x86_64（3.11、3.14、3.15），macOS 等其他平台尚未驗證。
 許多 Windows 字型（如 Calibri、Courier New）與中日韓字型在部分像素大小內嵌點陣字；在這些大小 FreeType 會載入點陣字形，而 Matplotlib 3.11.2 以只作用於外框的變換移動每個字形，Agg 輸出因此遺失這些文字。本專案在這些大小繪製外框；`FT2Font` API（`set_size`、`load_glyph`、`set_text`、`_layout`）則與 FreeType 一樣使用點陣字。
 `antialiased=False`（或 `text.antialiased: False`）的文字與 Matplotlib 有數個像素不同：Matplotlib 以 FreeType 的單色光柵器繪製這些字形，本專案則以 50% 覆蓋率為門檻轉換反鋸齒的結果。
-由 Rust 核心繪製的文字（`ax.text`、標題、軸標籤、`fig.text`）繪製時不會記錄 renderer，`Text.contains` 因此回傳 False，設了 `picker` 的這些文字收不到 pick 事件。
+Matplotlib 會把 Axes 的標題放在雙軸（`twinx`、`twiny`）、子 Axes（inset、`secondary_xaxis`）以及 `fig.align_titles()` 對齊的 Axes 的頂端刻度標籤（與 y 軸 offset 文字）之上；Rust 核心只看標題所在的 Axes，這些情況下標題可能比 Matplotlib 低。
 
 從 release 原始碼安裝：
 

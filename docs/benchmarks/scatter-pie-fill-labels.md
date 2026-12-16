@@ -136,13 +136,14 @@ NumPy 的捨入也不會產生極值（導數在 [0, 1] 上遠離 0）。這種�
   改由 Rust 核心繪製 annotation 需要處理 offset points 的座標轉換、`annotation_clip`、繪製後 Python 端的狀態
   （新的 transform、`_renderer`、`stale`）以及沒有變更通知的 `Annotation.xy`，屬於另一個較大的工作，這次沒有做。
 
-量測時找到、與這次改動無關、尚未修正的差異（兩份 README 的已知限制已記錄）：
+量測時找到、與這次改動無關的差異：
 
 - `antialiased=False` 的文字與 Matplotlib 有數個像素不同：Matplotlib 以 FreeType 的單色光柵器（`RenderMode.MONO`）
   繪製字形，本專案以 50% 覆蓋率為門檻轉換反鋸齒的結果。要逐像素相同需要移植 FreeType 的單色光柵器。
+  尚未修正（兩份 README 的已知限制已記錄）。
 - 由 Rust 核心繪製的文字（`ax.text`、標題、軸標籤、`fig.text`）繪製後沒有設定 `_renderer`，`Text.contains`
-  因此回傳 False，設了 `picker` 的這些文字收不到 pick 事件（Matplotlib 會收到）。修正需要 Rust 端記錄每個文字的
-  繪製，並在 Python 端於讀取時提供 `_renderer`。
+  因此回傳 False，設了 `picker` 的這些文字收不到 pick 事件（Matplotlib 會收到）。已修正，見
+  [後續修正](#後續修正原生繪製文字的-renderer-與-pick-事件)。
 
 ## 驗證
 
@@ -165,6 +166,51 @@ NumPy 的捨入也不會產生極值（導數在 [0, 1] 上遠離 0）。這種�
   offset、未加入 Rust 子物件、共用 transform、遺漏座標函式等，全部被測出）。
 - `scripts/test_rust.sh`（46 個通過、2 個略過）與完整的 `scripts/ci_test.sh`（174 個單元測試）通過，
   `tests/compare` 59 個案例全部相同。
+
+## 後續修正：原生繪製文字的 renderer 與 pick 事件
+
+上面第二項差異已在同一個 PR 修正，並順帶修正一個標題位置的像素差異：
+
+- **繪製時記錄 renderer。** Matplotlib 的 `Text.draw` 把 renderer 存在 `_renderer`（不可見或空字串的文字也一樣），
+  `Text.contains`、pick 事件與 `get_window_extent()` 都會用到。現在每次原生繪製有一個編號，Rust 核心把它留在畫過的
+  文字上（`ax.text`、標題、軸標籤、offset 文字、刻度標籤、`fig.text`、`suptitle`），根 Figure 保留仍有文字帶著的
+  編號所對應的 renderer。只要還有文字帶著編號，renderer 就會保留，所以離開 Figure 的文字（`remove()`、`cla()`
+  之後的舊標題與舊刻度標籤、`fig.clear()`）也和 Matplotlib 一樣保留原本的 renderer。從 Python 指定 `_renderer`
+  （例如 `cla()` 經由 `_reset_visual_defaults` 把軸標籤的設為 None）會清除文字上的編號，以較晚的一方為準。
+  編號不屬於文字的狀態，不影響重繪快取。
+- **由 Python 繪製的物件拿到真正的 renderer。** annotation、圖例文字等在原生繪製中由 Python 繪製的物件，原本拿到
+  只在繪製期間有效的 renderer，繪製後再量測（例如 `set_text` 之後呼叫 `get_window_extent()`）會出現
+  `RuntimeError`。現在它們拿到繪製時傳入的 renderer 本身，繪製期間暫時畫在原生繪製的畫布上。
+- **繪製移動的文字同步回 Python。** 每次原生繪製後，標題（`_update_title_position`）、軸標籤與 offset 文字的位置，
+  以及 offset 文字的字串，都寫回 Python 物件，`get_position()`、`get_text()` 與 `contains` 因此與 Matplotlib 相同。
+  每個 Axes 只需一次 Rust 呼叫，重繪約多 2 µs（1 個 Axes 約 0.2%，10×10 個 Axes 約 1.2%）。
+- **`tick_top()` 的標題位置。** Rust 計算軸的 tight bbox 時，沒有排除空字串 offset 文字退化成一點的框
+  （Matplotlib 3.11 的 `Bbox._is_finite()` 會排除）。刻度標籤在上方時，標題因此比 Matplotlib 高約 4 個像素。
+
+尚未修正（兩份 README 的已知限制已記錄）：Matplotlib 的 `_update_title_position` 也會參考雙軸（`twinx`、`twiny`）、
+子 Axes（inset、`secondary_xaxis`）與 `fig.align_titles()` 對齊的 Axes。Rust 核心只看標題所在的 Axes，
+因此這些情況下標題比 Matplotlib 低。
+
+驗證：
+
+- `tests/unit/test_text_pick.py`（新增，9 個測試）涵蓋：
+  - 繪製、存檔（PNG、SVG、其他 dpi）與 `draw_without_rendering` 之後各種文字的 `_renderer`；
+  - 不會被繪製的文字：animated、隱藏的 Axes、Figure 層級的 animated；
+  - `contains` 與 pick 事件，包括繪製前取得、以及繪製後被移動的刻度標籤；
+  - annotation 與圖例文字；`get_window_extent()` 保留的 renderer；
+  - `remove()`、`cla()`、`fig.clear()` 之後保留的 renderer；
+  - 軸標籤、offset 文字與 `tick_top()` 標題的位置。
+
+  同一份測試以 Matplotlib 3.11.2 執行也全部通過。另以 12 種故意改錯的 Python 程式與 2 種 Rust 程式，確認測試會失敗。
+- 與 Matplotlib 逐項比對（專案 rc）：基本圖、各種狀態、上方刻度、subfigure、constrained layout 等情境下，
+  每個文字在繪製前後的 `_renderer`、位置與字串，每隔 7 像素一點的 `contains` 格點，以及每隔 11 像素一點的
+  pick 事件，全部相同。
+- `tick_top()`、上方軸標籤、`labeltop`、兩側刻度、上方 offset 文字、2×2 子圖與上方 colorbar 的標題：
+  畫布與 `bbox_inches="tight"` 的存檔都與 Matplotlib 逐像素相同。
+- `tests/unit/test_boxplot_lazy.py`：比較延後建立與立即建立的箱形圖時，改為兩邊都先繪製。繪製會移動軸標籤，
+  與 Matplotlib 相同。
+- `scripts/test_rust.sh`（48 個通過、2 個略過）與完整的 `scripts/ci_test.sh`（183 個單元測試）都通過，
+  `tests/compare` 的 59 個案例全部相同。
 
 ## 重現
 
