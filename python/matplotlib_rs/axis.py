@@ -194,11 +194,20 @@ class Tick(martist.Artist):
         return f"<{type(self).__name__} {self._idx} of {self._axis_proxy}>"
 
     def get_loc(self):
-        loc = self.__dict__.get("_loc")
-        if loc is None:
-            locs = self._axis_proxy.get_ticklocs(minor=not self._major)
-            loc = locs[self._idx] if self._idx < len(locs) else np.nan
-        return loc
+        d = self.__dict__
+        if not d.get("_rs_dropped"):
+            axis = self._axis_proxy
+            found = axis.axes._rs.tick_loc(
+                axis.axis_name, self._major, self._idx, self.label1._h)
+            if found is not None:
+                v, positioned = found
+                if not positioned:
+                    return 0  # (as _get_tick makes it)
+                # the location as given to update_position (e.g. an int of a
+                # categorical axis) while the Rust tick is still there
+                loc = d.get("_loc")
+                return loc if loc is not None and loc == v else np.float64(v)
+        return d.get("_loc", 0)
 
     @property
     def _size(self):
@@ -254,7 +263,42 @@ class Tick(martist.Artist):
         self._axis_proxy.set_tick_params(which=self._which(), **kwargs)
 
     def update_position(self, loc):
-        self._loc = loc
+        axis = self._axis_proxy
+        if (not self.__dict__.get("_rs_dropped")
+                and axis.axes._rs.tick_update_position(
+                    axis.axis_name, self._major, self._idx, self.label1._h,
+                    float(axis.convert_units(loc)))):
+            self._rs_moved(loc)
+        else:
+            # a tick no longer in its axis (see Axis._rs_forget_ticks)
+            if axis.axis_name == "x":
+                for line in (self.tick1line, self.tick2line, self.gridline):
+                    line.set_xdata((loc,))
+                self.label1.set_x(loc)
+                self.label2.set_x(loc)
+            else:
+                for line in (self.tick1line, self.tick2line, self.gridline):
+                    line.set_ydata((loc,))
+                self.label1.set_y(loc)
+                self.label2.set_y(loc)
+            self._loc = loc
+        self.stale = True
+
+    def _rs_moved(self, loc):
+        """Mirror into this view what the Rust ``update_position(loc)`` of its
+        tick changed (the lines are re-read when used)."""
+        self.__dict__["_loc"] = loc
+        name = self._axis_proxy.axis_name
+        for label in (self.label1, self.label2):
+            d = label.__dict__
+            d["_" + name] = loc
+            d["_rs_sig"] = None  # (read it again when refreshed)
+            snap = d.get("_rs_snap")
+            if snap is not None:
+                try:
+                    snap[name] = float(loc)
+                except (TypeError, ValueError):
+                    snap.pop(name, None)
 
     def set_clip_path(self, path, transform=None):
         self.gridline.set_clip_path(path, transform)
@@ -641,9 +685,7 @@ class Axis(martist.Artist):
         """
         # Rust-owned tick handles are recreated by the reset
         label, offset = self.label, self.offsetText
-        self._text_cache = {label._h.ident(): label, offset._h.ident(): offset}
-        self._line_cache = {}
-        self._tick_cache = {}
+        self._rs_forget_ticks()
         label._rs_refresh()
         offset._rs_refresh()
         # (as their _reset_visual_defaults does)
@@ -666,9 +708,53 @@ class Axis(martist.Artist):
         self.stale = True
 
     def reset_ticks(self):
+        self._rs_forget_ticks()
         self.axes._rs.reset_ticks(self.axis_name)
-        self._line_cache = {}
+
+    def _rs_sync_tick_views(self, gen, lists=True):
+        """
+        Read the views of the tick labels again when the Rust core has moved
+        or relabelled the ticks since they were read (*gen* is the
+        ``ticks_gen`` of the Rust axis): matplotlib's tick objects are the
+        ones a draw updates.  The tick and grid lines are read when used.
+        With *lists*, the ``majorTicks`` and ``minorTicks`` lists given out
+        are grown with the ticks too.  Return whether the ticks had changed.
+        """
+        d = self.__dict__
+        if gen == d.get("_rs_ticks_gen"):
+            return False
+        d["_rs_ticks_gen"] = gen
+        label, offset = d.get("label"), d.get("offsetText")
+        for t in list(self._text_cache.values()):
+            if t is not label and t is not offset:
+                t._rs_refresh()
+        if lists:
+            for major in list(d.get("_rs_tick_lists", ())):
+                self._rs_ticks(major)
+        return True
+
+    def _rs_forget_ticks(self):
+        """
+        Forget the views of the Rust ticks, before these are dropped (by
+        `reset_ticks`, ``set_tick_params(reset=True)`` or ``cla``).  The views
+        of them keep their locations, as matplotlib's dropped ticks do.
+        """
+        d = self.__dict__
+        label, offset = d.get("label"), d.get("offsetText")
+        if not (d.get("_tick_cache") or d.get("_line_cache") or d.get("_rs_made_ticks")
+                or d.get("_rs_tick_lists")) and all(
+                    t is label or t is offset for t in d.get("_text_cache", {}).values()):
+            return  # (no views of ticks yet)
+        for t in d.get("_tick_cache", {}).values():
+            if not t.__dict__.get("_rs_dropped"):
+                t.__dict__["_loc"] = t.get_loc()
+                t.__dict__["_rs_dropped"] = True
         self._tick_cache = {}
+        self._line_cache = {}
+        d["_rs_made_ticks"] = {}
+        d["_rs_tick_lists"] = {}
+        keep = [a for a in (label, offset) if a is not None]
+        self._text_cache = {a._h.ident(): a for a in keep}
 
     def minorticks_on(self):
         scale = self.get_scale()
@@ -709,6 +795,8 @@ class Axis(martist.Artist):
             if which in ['minor', 'both']:
                 self._minor_tick_kw.update(kwtrans)
         martist._sync_dirty(self.axes.get_figure(root=True))
+        if reset:
+            self._rs_forget_ticks()  # (the Rust core resets the ticks)
         self.axes._rs.tick_params(self.axis_name, which, bool(reset), _rs_tick_kw(kwtrans))
         for t in list(self._text_cache.values()):
             t._rs_refresh()
@@ -934,12 +1022,10 @@ class Axis(martist.Artist):
             return None
 
     def get_tick_padding(self):
-        values = []
-        if len(self.get_majorticklocs()):
-            values.append(self.get_major_ticks(1)[0].get_tick_padding())
-        if len(self.get_minorticklocs()):
-            values.append(self.get_minor_ticks(1)[0].get_tick_padding())
-        return max(values, default=0)
+        # (matplotlib's ``majorTicks[0]`` and ``minorTicks[0]``: the tick
+        # lists always hold a tick)
+        return max(self._rs_ticks(True, 1)[0].get_tick_padding(),
+                   self._rs_ticks(False, 1)[0].get_tick_padding())
 
     def draw(self, renderer):
         # drawn by the Rust core as part of its Axes
@@ -947,10 +1033,9 @@ class Axis(martist.Artist):
 
     def get_gridlines(self):
         """Return this Axis' grid lines as a list of `.Line2D`\\s."""
-        self._rs_prepare()
-        return cbook.silent_list('Line2D gridline', [
-            _wrap_rs_line(self._line_cache, h, self.axes)
-            for h in self.axes._rs.get_gridlines(self.axis_name, False)])
+        ticks = self.get_major_ticks()
+        return cbook.silent_list('Line2D gridline',
+                                 [tick.gridline for tick in ticks])
 
     def set_label(self, s):
         raise RuntimeError(
@@ -970,8 +1055,10 @@ class Axis(martist.Artist):
 
     def _labels(self, which, visible_only=True):
         self._rs_prepare()
-        return [_wrap_rs_text(self._text_cache, h, self.axes)
-                for h in self.axes._rs.get_ticklabels(self.axis_name, which, visible_only)]
+        rs = self.axes._rs
+        handles = rs.get_ticklabels(self.axis_name, which, visible_only)
+        self._rs_sync_tick_views(rs.ticks_gen(self.axis_name))
+        return [_wrap_rs_text(self._text_cache, h, self.axes) for h in handles]
 
     def get_majorticklabels(self):
         return self._labels("major")
@@ -994,16 +1081,20 @@ class Axis(martist.Artist):
         return self.get_majorticklabels()
 
     def get_majorticklines(self):
-        self._rs_prepare()
-        return cbook.silent_list('Line2D ticklines', [
-            _wrap_rs_line(self._line_cache, h, self.axes)
-            for h in self.axes._rs.get_ticklines(self.axis_name, False)])
+        lines = []
+        ticks = self.get_major_ticks()
+        for tick in ticks:
+            lines.append(tick.tick1line)
+            lines.append(tick.tick2line)
+        return cbook.silent_list('Line2D ticklines', lines)
 
     def get_minorticklines(self):
-        self._rs_prepare()
-        return cbook.silent_list('Line2D ticklines', [
-            _wrap_rs_line(self._line_cache, h, self.axes)
-            for h in self.axes._rs.get_ticklines(self.axis_name, True)])
+        lines = []
+        ticks = self.get_minor_ticks()
+        for tick in ticks:
+            lines.append(tick.tick1line)
+            lines.append(tick.tick2line)
+        return cbook.silent_list('Line2D ticklines', lines)
 
     def get_ticklines(self, minor=False):
         if minor:
@@ -1041,64 +1132,123 @@ class Axis(martist.Artist):
         n = len(self.get_ticklocs(minor=minor))
         return np.array([d] * n)
 
-    def _make_ticks(self, major, n):
-        self._rs_prepare()
-        rs = self.axes._rs
-        # reuse the tick views while the Rust ticks are unchanged
-        # (at least *n* ticks, as matplotlib creates them on request)
-        sig = rs.ticks_signature(self.axis_name, major, n)
+    def _rs_ticks(self, major, n=None):
+        """
+        matplotlib's ``majorTicks[:n]`` (``minorTicks[:n]`` for minor ticks;
+        *n* None: the whole list) as views of the Rust ticks.  The list is
+        made with one tick on first use and grown to *n* ticks, as
+        `get_major_ticks` does.  As in matplotlib, this neither moves nor
+        labels the ticks (only `_update_ticks` does) and does not touch the
+        view limits.
+        """
+        martist._sync_dirty(self.axes.get_figure(root=True))
         made = self.__dict__.setdefault("_rs_made_ticks", {})
-        prev = made.get(major)
-        if prev is not None and prev[0] == sig:
+        key = (major, n)
+        prev = made.get(key)
+        # (the views are reused while they are views of the same ticks)
+        sig, gen, handles = self.axes._rs.tick_list(
+            self.axis_name, major, n, None if prev is None else prev[0])
+        # (the views of the ticks, held elsewhere too, are read again if the
+        # ticks have moved since)
+        moved = self._rs_sync_tick_views(gen, lists=False)
+        if handles is None:
             ticks = prev[1]
-            return ticks[:n] if n is not None else ticks
-        ticks = self._make_ticks_from_rs(major, n)
-        made[major] = (sig, ticks)
-        return ticks[:n] if n is not None else ticks
+        else:
+            label1s, label2s, tick1s, tick2s, grids = handles
+            cls = self._tick_class or Tick
+            cache = self._tick_cache
+            texts = self._text_cache
+            ticks = []
+            for i, h in enumerate(label1s):
+                label1 = _wrap_rs_text(texts, h, self.axes)
+                label2 = _wrap_rs_text(texts, label2s[i], self.axes)
+                lines = (tick1s[i], tick2s[i], grids[i])
+                t = cache.get((major, h.ident()))
+                if t is None:
+                    t = cls(self, i, major, lines, label1, label2)
+                    cache[(major, h.ident())] = t
+                else:
+                    t._rs_line_handles = lines
+                    t._idx = i
+                ticks.append(t)
+            if len(made) >= 8:
+                made.clear()
+            made[key] = (sig, ticks)
+        if moved or handles is not None:
+            # (and the majorTicks and minorTicks lists given out grow with
+            # the ticks, as matplotlib's lists do)
+            for m in list(self.__dict__.get("_rs_tick_lists", ())):
+                if (moved or m == major) and (m != major or n is not None):
+                    self._rs_ticks(m)
+        return self._rs_tick_list(major, ticks) if n is None else list(ticks)
 
-    def _make_ticks_from_rs(self, major, n=None):
-        which = "major" if major else "minor"
-        rs = self.axes._rs
-        labels = [_wrap_rs_text(self._text_cache, h, self.axes)
-                  for h in rs.get_ticklabels(self.axis_name, which, False, n)]
-        lines = rs.get_ticklines(self.axis_name, not major, n)
-        grids = rs.get_gridlines(self.axis_name, not major, n)
-        nt = len(grids)
-        cls = self._tick_class or Tick
-        cache = self.__dict__.setdefault("_tick_cache", {})
-        ticks = []
-        for i in range(nt):
-            key = (major, labels[i]._h.ident())
-            t = cache.get(key)
-            handles = (lines[2 * i], lines[2 * i + 1], grids[i])
-            if (t is None or t.label1 is not labels[i]
-                    or t._rs_line_handles[2].ident() != grids[i].ident()):
-                t = cls(self, i, major, handles, labels[i], labels[nt + i])
-            else:
-                t._rs_line_handles = handles
-                cache[key] = t
-            t._idx = i
-            ticks.append(t)
-        return ticks
+    def _rs_tick_list(self, major, ticks):
+        """The list that ``majorTicks`` (``minorTicks``) is, as in matplotlib
+        the same list object for as long as the ticks are not reset (see
+        `_rs_forget_ticks`), made to hold *ticks*."""
+        lists = self.__dict__.setdefault("_rs_tick_lists", {})
+        lst = lists.get(major)
+        if lst is None:
+            lst = lists[major] = []
+        if lst != ticks:
+            lst[:] = ticks
+        return lst
+
+    def _rs_update_positions(self, major, ticks, locs):
+        """``tick.update_position(loc)`` for the first major or minor ticks
+        *ticks* and their locations *locs*, at once."""
+        n = min(len(ticks), len(locs))
+        if not n:
+            return
+        self.axes._rs.tick_list_update_positions(
+            self.axis_name, major, [float(v) for v in locs[:n]])
+        for tick, loc in zip(ticks[:n], locs[:n]):
+            tick._rs_moved(loc)
+            tick.stale = True
+
+    @staticmethod
+    def _tick_group_visible(kw):
+        """
+        Check if any of the tick group components are visible.
+        Takes in self._major_tick_kw or self._minor_tick_kw.
+        """
+        return (kw.get('tick1On') is not False or
+                kw.get('tick2On') is not False or
+                kw.get('label1On') is not False or
+                kw.get('label2On') is not False or
+                kw.get('gridOn') is not False)
 
     def _update_ticks(self):
         """
-        Update the ticks (position and labels) using the current data
-        interval of the axes.  Return the list of ticks that will be drawn.
+        Update ticks (position and labels) using the current data interval of
+        the axes.  Return the list of ticks that will be drawn.
         """
-        # The tick labels themselves are formatted by the Rust core; the
-        # formatters are run for their state (e.g. the offset).
-        major_locs = self.get_majorticklocs()
-        self.major.formatter.format_ticks(major_locs)
-        major_ticks = self.get_major_ticks(len(major_locs))
-        for tick, loc in zip(major_ticks, major_locs):
-            tick.update_position(loc)
-        minor_locs = self.get_minorticklocs()
-        self.minor.formatter.format_ticks(minor_locs)
-        minor_ticks = self.get_minor_ticks(len(minor_locs))
-        for tick, loc in zip(minor_ticks, minor_locs):
-            tick.update_position(loc)
+        # The Rust core moves and labels the ticks as matplotlib does here.
+        # The locators and formatters still run for what they read and keep
+        # (the view limits, the offset, ...).
+        major_on = (self._tick_group_visible(self._major_tick_kw)
+                    and not isinstance(self.get_major_locator(), NullLocator))
+        minor_on = (self._tick_group_visible(self._minor_tick_kw)
+                    and not isinstance(self.get_minor_locator(), NullLocator))
+        major_locs = minor_locs = []
+        if major_on:
+            major_locs = self.get_majorticklocs()
+            self.major.formatter.format_ticks(major_locs)
+        if minor_on:
+            minor_locs = self.get_minorticklocs()
+            self.minor.formatter.format_ticks(minor_locs)
+        if major_on or minor_on:
+            self._rs_sync_tickers()
+            martist._sync_dirty(self.axes.get_figure(root=True))
+            self._rs_sync_tick_views(self.axes._rs.update_ticks(self.axis_name))
+        major_ticks = self.get_major_ticks(len(major_locs)) if major_on else []
+        minor_ticks = self.get_minor_ticks(len(minor_locs)) if minor_on else []
+        locs = [*major_locs[:len(major_ticks)], *minor_locs[:len(minor_ticks)]]
         ticks = [*major_ticks, *minor_ticks]
+        for tick, loc in zip(ticks, locs):
+            tick.__dict__["_loc"] = loc  # (where the Rust core has moved it)
+        if not ticks:
+            return []
 
         view_low, view_high = self.get_view_interval()
         if view_low > view_high:
@@ -1107,9 +1257,9 @@ class Axis(martist.Artist):
         interval_t = self.get_transform().transform([view_low, view_high])
 
         ticks_to_draw = []
-        for tick in ticks:
+        for tick, loc in zip(ticks, locs):
             try:
-                loc_t = self.get_transform().transform(tick.get_loc())
+                loc_t = self.get_transform().transform(loc)
             except AssertionError:
                 # Transform.transform doesn't allow masked values but
                 # some scales might make them, so we need this try/except.
@@ -1122,17 +1272,21 @@ class Axis(martist.Artist):
 
     @property
     def majorTicks(self):
-        return self._make_ticks(True, None)
+        return self._rs_ticks(True)
 
     @property
     def minorTicks(self):
-        return self._make_ticks(False, None)
+        return self._rs_ticks(False)
 
     def get_major_ticks(self, numticks=None):
-        return self._make_ticks(True, numticks)
+        if numticks is None:
+            numticks = len(self.get_majorticklocs())
+        return self._rs_ticks(True, numticks)
 
     def get_minor_ticks(self, numticks=None):
-        return self._make_ticks(False, numticks)
+        if numticks is None:
+            numticks = len(self.get_minorticklocs())
+        return self._rs_ticks(False, numticks)
 
     def grid(self, visible=None, which='major', **kwargs):
         if kwargs:
@@ -1388,8 +1542,6 @@ class Axis(martist.Artist):
             else:
                 self.set_major_formatter(formatter)
 
-        # Note: The tick labels are updated by the Rust core at draw time;
-        # setting their text here returns the labels as matplotlib does.
         if minor:
             locs = self.get_minorticklocs()
             ticks = self.get_minor_ticks(len(locs))
@@ -1400,21 +1552,21 @@ class Axis(martist.Artist):
         ret = []
         if fontdict is not None:
             kwargs.update(fontdict)
-        if len(kwargs) or len(labels):
-            for pos, (loc, tick) in enumerate(zip(locs, ticks)):
-                tick.update_position(loc)
-                tick_label = formatter(loc, pos)
-                # deal with label1
-                tick.label1.set_text(tick_label)
-                tick.label1._internal_update(kwargs)
-                # deal with label2
-                tick.label2.set_text(tick_label)
-                tick.label2._internal_update(kwargs)
-                # only return visible tick labels
-                if tick.label1.get_visible():
-                    ret.append(tick.label1)
-                if tick.label2.get_visible():
-                    ret.append(tick.label2)
+        # (tick.update_position(loc) of each tick below, at once)
+        self._rs_update_positions(not minor, ticks, locs)
+        for pos, (loc, tick) in enumerate(zip(locs, ticks)):
+            tick_label = formatter(loc, pos)
+            # deal with label1
+            tick.label1.set_text(tick_label)
+            tick.label1._internal_update(kwargs)
+            # deal with label2
+            tick.label2.set_text(tick_label)
+            tick.label2._internal_update(kwargs)
+            # only return visible tick labels
+            if tick.label1.get_visible():
+                ret.append(tick.label1)
+            if tick.label2.get_visible():
+                ret.append(tick.label2)
 
         self.stale = True
         return ret
@@ -1476,11 +1628,9 @@ class Axis(martist.Artist):
     def _get_ticks_position(self):
         representative_ticks = []
         if not isinstance(self.get_major_locator(), NullLocator):
-            representative_ticks.append(self.get_major_ticks(1)[0])
+            representative_ticks.append(self._rs_ticks(True, 1)[0])
         if not isinstance(self.get_minor_locator(), NullLocator):
-            mt = self.get_minor_ticks(1)
-            if mt:
-                representative_ticks.append(mt[0])
+            representative_ticks.append(self._rs_ticks(False, 1)[0])
 
         if all(tick.tick1line.get_visible()
                and not tick.tick2line.get_visible()

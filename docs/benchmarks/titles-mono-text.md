@@ -107,7 +107,7 @@ Matplotlib 把 offset 文字的 x 初始化為整數 `0` 或 `1`，之後只計�
   - 下面 49 個標題情境中唯一不同的一個就是這種情況：一個 Axes 的 offset 文字是 mathtext，它的 twinx 是一般 offset 文字。
 - **字形 hinting。** 本專案不做 hinting，與 `text.hinting: no_hinting` 相同，比較都使用這個設定。Matplotlib 預設的 `text.hinting: default` 用 FreeType 的原生 hinting，字形形狀與寬度會略有不同。README 有說明。
 - **刻度標籤座標的型別。** Matplotlib 的刻度標籤座標有時是 `np.float64`，有時是整數 `0`／`1`；本專案一律是 float。這次沒有處理，另外提出了一個任務建議。
-- **刻度的讀取會套用待處理的自動縮放。** 本專案的 `Axis.get_ticks_position()`、`get_major_ticks(n)` 與 `get_minor_ticks(n)` 會先套用待處理的自動縮放，Matplotlib 不會。之後再關閉自動縮放時，軸的範圍會不同。這是原本就有的行為，與這次的改動無關，沒有處理。
+- **刻度的讀取會套用待處理的自動縮放。** 本專案的 `Axis.get_ticks_position()`、`get_major_ticks(n)` 與 `get_minor_ticks(n)` 會先套用待處理的自動縮放，Matplotlib 不會。之後再關閉自動縮放時，軸的範圍會不同。這是原本就有的行為，與這次的改動無關，當時沒有處理。之後已修正，見[刻度的讀取](tick-reads.md)。
 
 ## 驗證
 

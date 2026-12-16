@@ -455,6 +455,33 @@ python tests/bench/titles_text.py --rounds 9 --base-source /path/to/matplotlib-r
 
 `12b0616` 只有 `aa_text` 的畫布與 Matplotlib 相同。作法與其他數據見[報告](../../docs/benchmarks/titles-mono-text.md)。
 
+## 刻度的讀取
+
+`tick_reads.py` 量測刻度的讀取，以及會讀取刻度的版面配置與繪製。四種工作負載各記錄建圖、工作、之後的一次繪製與全部時間：
+
+- `many_ticks`：30 × 4 英吋的圖，5,400 個有標籤的 x 刻度；工作是 `tight_layout()` 與 `savefig(bbox_inches="tight")`；
+- `grid_layout`：4 × 4 個 Axes，各有一條線、標題與軸標籤；工作是 `tight_layout()`；
+- `tick_reads`：一個 Axes；工作是在首次繪製前，2,000 次讀取兩個軸的 `get_ticks_position()`、`majorTicks`、
+  `get_major_ticks(5)` 與 `get_tick_padding()`；
+- `held_ticks`：一個 Axes，先取得兩個軸的主刻度；工作是移動 x 範圍 20 次，每次繪製後讀取這些刻度的標籤。
+
+每個版本各在全新行程執行，每輪交替順序：
+
+```bash
+python tests/bench/tick_reads.py --rounds 9 --base-source /path/to/matplotlib-rs/python \
+    --output tests/output/tick-reads
+```
+
+- 版本：`mpl`（Matplotlib）、`rs`（預設）與 `base`（`--base-source` 指定的另一份 `python` 目錄）。
+- `rs` 的畫布與 `held_ticks` 讀到的標籤必須與 Matplotlib 相同，否則以非零狀態結束；`base` 是否相同只會列出。
+
+九輪中位數（工作時間，毫秒；Matplotlib 3.11.2 → `4ed2d94` → 之後）：
+
+- `many_ticks`：12,997.4 → 2,710.1 → **1,376.7**；
+- `tick_reads`：8.9 → 1,680.3 → **54.7**。
+
+`4ed2d94` 在 `held_ticks` 讀到的標籤與 Matplotlib 不同。作法與其他數據見[報告](../../docs/benchmarks/tick-reads.md)。
+
 ## 一般四格圖
 
 `phases.py` 與 `best_of.sh` 使用較小的 2 × 2 subplot 工作負載，詳見專案根目錄 README。

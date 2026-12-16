@@ -77,6 +77,9 @@ pub struct Tick {
     pub is_x: bool,
     pub major: bool,
     pub loc: f64,
+    /// Whether `update_position` has set `loc` (matplotlib's `_loc` is the
+    /// int 0 of `_get_tick` until then).
+    pub positioned: bool,
     pub size: f64,
     pub width: f64,
     pub base_pad: f64,
@@ -209,6 +212,7 @@ impl Tick {
             is_x,
             major,
             loc,
+            positioned: false,
             size,
             width,
             base_pad,
@@ -272,7 +276,9 @@ impl Tick {
             a.base.transform_set = true;
             b.base.transform_set = true;
         }
-        t.update_position(loc);
+        // (XTick and YTick set the positions above after Tick.__init__ has
+        // called update_position(loc))
+        t.loc = loc;
         t
     }
 
@@ -315,6 +321,22 @@ impl Tick {
             self.label2.lk().y = loc;
         }
         self.loc = loc;
+        self.positioned = true;
+    }
+
+    /// What `_update_ticks` does to a tick: `update_position(loc)` and the
+    /// label texts.  Returns whether any of it changed.
+    pub fn update(&mut self, loc: f64, label: &str) -> bool {
+        let same = |v: f64| v.to_bits() == loc.to_bits();
+        let mut changed = !self.positioned || !same(self.loc);
+        for l in [&self.label1, &self.label2] {
+            let l = l.lk();
+            changed |= !same(if self.is_x { l.x } else { l.y }) || l.text != label;
+        }
+        self.update_position(loc);
+        self.label1.lk().text = label.to_owned();
+        self.label2.lk().text = label.to_owned();
+        changed
     }
 
     /// `Tick._apply_params(**kw)` for the parameters in `kw`.
@@ -430,6 +452,7 @@ impl Tick {
         self.gridline.lk().update_from(&src.gridline.lk());
         self.visible = src.visible;
         self.loc = src.loc;
+        self.positioned = src.positioned;
         self.size = src.size;
         self.width = src.width;
         self.base_pad = src.base_pad;
@@ -528,6 +551,9 @@ pub struct Axis {
     pub is_default_label: bool,
     /// clip box of the tick gridlines (set via `set_clip_path(axes.patch)`)
     pub clip_box: ClipBoxSpec,
+    /// Counts the `update_ticks` calls that moved or relabelled a tick, so
+    /// that the Python views of the ticks know when to read them again.
+    pub ticks_gen: u64,
 }
 
 pub const OFFSETTEXTPAD: f64 = 3.0;
@@ -567,6 +593,7 @@ impl Axis {
             autoscale_on: true,
             is_default_label: true,
             clip_box: ClipBoxSpec::AxesBbox,
+            ticks_gen: 0,
         };
         a.init();
         a
@@ -723,6 +750,27 @@ impl Axis {
         self.ensure_ticks(true, n);
     }
 
+    /// `majorTicks[:count]` or `minorTicks[:count]` (`count` None: the whole
+    /// list), grown to `count` ticks as `get_major_ticks(count)` does; the
+    /// ticks are neither moved nor labelled (see `update_ticks`).
+    pub fn tick_list(&mut self, major: bool, count: Option<usize>) -> &mut [Tick] {
+        self.ensure_ticks(major, count.unwrap_or(0));
+        let ticks = if major { &mut self.major_ticks } else { &mut self.minor_ticks };
+        let ticks = ticks.as_deref_mut().unwrap_or(&mut []);
+        let n = count.map_or(ticks.len(), |n| n.min(ticks.len()));
+        &mut ticks[..n]
+    }
+
+    /// The tick of the major or minor tick list whose label1 is `label1`,
+    /// looked for at index `idx` first.
+    pub fn find_tick_mut(&mut self, major: bool, idx: usize, label1: &Shared<Text>) -> Option<&mut Tick> {
+        let ticks = if major { &mut self.major_ticks } else { &mut self.minor_ticks };
+        let ticks = ticks.as_mut()?;
+        let same = |t: &Tick| std::sync::Arc::ptr_eq(&t.label1, label1);
+        let i = if ticks.get(idx).is_some_and(same) { idx } else { ticks.iter().position(same)? };
+        Some(&mut ticks[i])
+    }
+
     pub fn ensure_minor_ticks(&mut self, n: usize) {
         self.ensure_ticks(false, n);
     }
@@ -866,10 +914,12 @@ impl Axis {
             let labels = self.major_formatter.format_ticks(&major_locs, &info);
             self.ensure_major_ticks(major_locs.len());
             let ticks = self.major_ticks.as_mut().unwrap();
-            for (i, (&loc, label)) in major_locs.iter().zip(labels.iter()).enumerate() {
-                ticks[i].update_position(loc);
-                ticks[i].label1.lk().text = label.clone();
-                ticks[i].label2.lk().text = label.clone();
+            let mut changed = false;
+            for (t, (&loc, label)) in ticks.iter_mut().zip(major_locs.iter().zip(labels.iter())) {
+                changed |= t.update(loc, label);
+            }
+            if changed {
+                self.ticks_gen = self.ticks_gen.wrapping_add(1);
             }
             nmaj = major_locs.len();
         }
@@ -893,10 +943,12 @@ impl Axis {
             let labels = self.minor_formatter.format_ticks(&minor_locs, &info);
             self.ensure_minor_ticks(minor_locs.len());
             let ticks = self.minor_ticks.as_mut().unwrap();
-            for (i, (&loc, label)) in minor_locs.iter().zip(labels.iter()).enumerate() {
-                ticks[i].update_position(loc);
-                ticks[i].label1.lk().text = label.clone();
-                ticks[i].label2.lk().text = label.clone();
+            let mut changed = false;
+            for (t, (&loc, label)) in ticks.iter_mut().zip(minor_locs.iter().zip(labels.iter())) {
+                changed |= t.update(loc, label);
+            }
+            if changed {
+                self.ticks_gen = self.ticks_gen.wrapping_add(1);
             }
             nmin = minor_locs.len();
         }
