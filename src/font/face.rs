@@ -184,6 +184,15 @@ impl FtFont {
         render_outline(&mut outline, Some(self.size))
     }
 
+    /// `FT_Load_Glyph` + `FT_Render_Glyph(FT_RENDER_MODE_MONO)`, as 0 or 255
+    /// (see [`render_outline_mono`]).
+    pub fn render_glyph_mono(&self, gid: u32) -> Result<GlyphBitmap, FontError> {
+        let mut outline = self.load_glyph(gid)?;
+        // the TrueType and CFF loaders ask for high precision below 24 ppem
+        let flags = if self.size.y_ppem < 24 { super::raster::OUTLINE_HIGH_PRECISION } else { 0 };
+        render_outline_mono(&mut outline, flags, Some(self.size))
+    }
+
     /// Metrics of `FT_Load_Glyph(gid, FT_LOAD_NO_HINTING)` as matplotlib's
     /// `FT2Font.load_glyph` reports them (26.6, `linearHoriAdvance` 16.16).
     pub fn glyph_metrics(&self, gid: u32) -> Result<GlyphMetrics, FontError> {
@@ -611,6 +620,42 @@ pub fn render_outline(outline: &mut Outline, size: Option<SizeMetrics>) -> Resul
         grays::render_to_bitmap(outline, bm.width, bm.rows, &mut bm.buffer);
     }
     outline.translate(-x_shift, -y_shift);
+    Ok(bm)
+}
+
+/// `ft_glyphslot_preset_bitmap` + `ft_raster1_render` for MONO mode (the
+/// outline's *flags*, `FT_OUTLINE_*`, choose the precision and drop-out
+/// control), with the bitmap converted to 8 bits as matplotlib's Agg
+/// backend uses it: 0 or 255 (`FT_Bitmap_Convert`, then times 0xff).
+pub fn render_outline_mono(outline: &mut Outline, flags: u32, size: Option<SizeMetrics>) -> Result<GlyphBitmap, FontError> {
+    let (x_left, y_top, width, height) = super::raster::mono_pixel_box(outline.cbox());
+    let too_big = width >= 0x10000
+        || height >= 0x10000
+        || x_left < -0x1000000
+        || x_left + width >= 0x1000000
+        || y_top - height < -0x1000000
+        || y_top >= 0x1000000
+        || size.map(|s| width > 10 * s.x_ppem as i64 || height > 10 * s.y_ppem as i64).unwrap_or(false);
+    if too_big {
+        return Err(FontError("Raster_Overflow".into()));
+    }
+    let mut bm = GlyphBitmap { left: x_left as i32, top: y_top as i32, width: width as u32, rows: height as u32, buffer: Vec::new() };
+    if bm.rows == 0 || bm.width == 0 {
+        return Ok(bm);
+    }
+    let pitch = (((width + 15) >> 4) << 1) as usize;
+    let mut bits = vec![0u8; pitch * bm.rows as usize];
+    let x_shift = -64 * x_left;
+    let y_shift = 64 * (height - y_top);
+    outline.translate(x_shift, y_shift);
+    let res = super::raster::render(outline, flags, &mut bits, bm.width, bm.rows, pitch);
+    outline.translate(-x_shift, -y_shift);
+    res.map_err(|e| FontError(format!("{e:?}")))?;
+    let w = bm.width as usize;
+    bm.buffer = Vec::with_capacity(w * bm.rows as usize);
+    for row in bits.chunks_exact(pitch) {
+        bm.buffer.extend((0..w).map(|x| if row[x >> 3] & (0x80 >> (x & 7)) != 0 { 255 } else { 0 }));
+    }
     Ok(bm)
 }
 

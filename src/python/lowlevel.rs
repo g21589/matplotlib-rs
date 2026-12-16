@@ -978,9 +978,12 @@ impl PyFont {
         self.inner.set_transform(m, (delta[0], delta[1]));
     }
 
-    /// Returns (left, top, buffer[rows, width]).
-    fn _render_glyph<'py>(&self, py: Python<'py>, gid: u32) -> PyResult<(i32, i32, Bound<'py, numpy::PyArray2<u8>>)> {
-        let bm = self.inner.render_glyph(gid).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    /// Returns (left, top, buffer[rows, width]); with *mono*, FreeType's
+    /// monochrome rendering, as 0 or 255.
+    #[pyo3(signature = (gid, mono=false))]
+    fn _render_glyph<'py>(&self, py: Python<'py>, gid: u32, mono: bool) -> PyResult<(i32, i32, Bound<'py, numpy::PyArray2<u8>>)> {
+        let bm = if mono { self.inner.render_glyph_mono(gid) } else { self.inner.render_glyph(gid) }
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let arr = numpy::PyArray1::from_slice(py, &bm.buffer).reshape([bm.rows as usize, bm.width as usize])?;
         Ok((bm.left, bm.top, arr))
     }

@@ -295,8 +295,8 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 - **Pie charts and violin plots** gain less than bar charts. Pie charts still create one Python object per wedge, and violin plots spend most of their time in the density estimate, whose exponential and sums still come from NumPy.
 - **Idle worker threads.** After the first parallel draw, a process keeps `MPLRS_THREADS - 1` idle worker threads. Forked child processes start their own.
 - **Lazy artists in layouts.** Tight and constrained layouts create the lazy bars, boxplot artists and lines of `plot` only when they could change the layout: in an Axes whose patch is hidden (such as the twin of `twinx`) when floating-point rounding puts their clip box slightly outside the Axes box, and when a side of the clip box is zero. `get_default_bbox_extra_artists()` creates them when their clip box differs from the Axes box, because it returns them. The output is the same; only the speedup is lost.
-- **Non-antialiased text.** Text drawn with `antialiased=False` (or `text.antialiased: False`) differs from Matplotlib by a few pixels. Matplotlib renders these glyphs with FreeType's monochrome rasterizer, and matplotlib-rs thresholds the antialiased coverage at 50%.
-- **Title position next to other Axes.** Matplotlib places an Axes' title above the top tick labels (and the y-axis offset text) of its twin Axes (`twinx`, `twiny`), of its child Axes (insets, `secondary_xaxis`) and of the Axes that `fig.align_titles()` aligns it with. The Rust core looks only at the title's own Axes, so in those cases the title can sit lower than in Matplotlib.
+- **Text hinting.** matplotlib-rs draws glyph outlines without hinting, as `text.hinting: no_hinting` does (the comparisons use it). With Matplotlib's default `text.hinting: default` (FreeType's native hinting) and the other hinting modes, Matplotlib's glyphs have slightly different shapes and advances, so text can differ by a pixel or so, and with it whatever is placed by the size of text, such as tight layouts.
+- **Titles over several offset texts.** An Axes' title goes above the top x-axis of its twins, its child Axes and the Axes that `fig.align_titles()` aligns it with, as in Matplotlib. When the y-axis offset texts of more than one of these Axes overlap the title, Matplotlib uses the one it meets last in a set of Axes, whose order depends on the Axes' memory addresses, so unrelated objects created earlier in the program can change it. matplotlib-rs iterates the same kind of set over its own Axes objects, so there the title can sit at the height of another offset text than in Matplotlib.
 
 ## Configuration
 
@@ -334,10 +334,10 @@ Every comparison uses **Matplotlib 3.11.2** as the reference, with the Agg backe
 
 | Check | Result |
 | --- | --- |
-| Plotting cases ([`tests/compare`][compare]), on every CI run | 59/59 identical in PNG, SVG, PDF and EPS |
+| Plotting cases ([`tests/compare`][compare]), on every CI run | 61/61 identical in PNG, SVG, PDF and EPS |
 | Large-data chart benchmark | 24/24 chart types pixel-identical |
-| Python 3.10 with only NumPy installed, compared with Matplotlib on Python 3.12 | All 59 plotting cases identical. The minimum supported NumPy, 1.25.2, is tested too. |
-| Low-level renderer and font tests against Matplotlib's C++ Agg and FreeType | Renderer, path collections, TrueType and CFF glyphs and the `ft2font` API are identical |
+| Python 3.10 with only NumPy installed, compared with Matplotlib on Python 3.12 | All 61 plotting cases identical. The minimum supported NumPy, 1.25.2, is tested too. |
+| Low-level renderer and font tests against Matplotlib's C++ Agg and FreeType | Renderer, path collections, TrueType and CFF glyphs (antialiased and monochrome) and the `ft2font` API are identical |
 | Embedded bitmap strikes (`EBLC`/`EBDT`) against FreeType | `FT2Font` sizes, glyph metrics and paths, `set_text` extents and `_layout` are identical for fonts in every index and image format, compound glyphs included |
 | kiwi port compared with kiwisolver | 6 constrained layouts are bit-identical when kiwisolver's variables lie in memory in creation order (usual with glibc) and within 1e-12 otherwise, and 400 random systems agree within 1e-9 |
 | `mpl2014` port compared with ContourPy | 3,600 line and fill results from 200 random fields are bit-identical |

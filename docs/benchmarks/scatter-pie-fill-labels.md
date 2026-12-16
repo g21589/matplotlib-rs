@@ -140,7 +140,7 @@ NumPy 的捨入也不會產生極值（導數在 [0, 1] 上遠離 0）。這種�
 
 - `antialiased=False` 的文字與 Matplotlib 有數個像素不同：Matplotlib 以 FreeType 的單色光柵器（`RenderMode.MONO`）
   繪製字形，本專案以 50% 覆蓋率為門檻轉換反鋸齒的結果。要逐像素相同需要移植 FreeType 的單色光柵器。
-  尚未修正（兩份 README 的已知限制已記錄）。
+  之後已移植並修正，見[標題位置與單色文字](titles-mono-text.md)。
 - 由 Rust 核心繪製的文字（`ax.text`、標題、軸標籤、`fig.text`）繪製後沒有設定 `_renderer`，`Text.contains`
   因此回傳 False，設了 `picker` 的這些文字收不到 pick 事件（Matplotlib 會收到）。已修正，見
   [後續修正](#後續修正原生繪製文字的-renderer-與-pick-事件)。
@@ -187,9 +187,9 @@ NumPy 的捨入也不會產生極值（導數在 [0, 1] 上遠離 0）。這種�
 - **`tick_top()` 的標題位置。** Rust 計算軸的 tight bbox 時，沒有排除空字串 offset 文字退化成一點的框
   （Matplotlib 3.11 的 `Bbox._is_finite()` 會排除）。刻度標籤在上方時，標題因此比 Matplotlib 高約 4 個像素。
 
-尚未修正（兩份 README 的已知限制已記錄）：Matplotlib 的 `_update_title_position` 也會參考雙軸（`twinx`、`twiny`）、
+當時尚未修正：Matplotlib 的 `_update_title_position` 也會參考雙軸（`twinx`、`twiny`）、
 子 Axes（inset、`secondary_xaxis`）與 `fig.align_titles()` 對齊的 Axes。Rust 核心只看標題所在的 Axes，
-因此這些情況下標題比 Matplotlib 低。
+因此這些情況下標題比 Matplotlib 低。之後已修正，見[標題位置與單色文字](titles-mono-text.md)。
 
 驗證：
 

@@ -71,8 +71,53 @@ def main():
                         if mb.buffer.shape == rbuf.shape:
                             print("   maxdiff", np.abs(mb.buffer.astype(int) - rbuf).max())
                         nfail += 1
-    print(f"font diff: {nfail} failures, {nglyph} glyph renders compared")
+                    if not same_mono(mf, rf, gid):
+                        print(f"mono glyph mismatch {fname} size={size} dpi={dpi} gid={gid} "
+                              f"angle={angle} delta={delta}")
+                        nfail += 1
+    n, nmono = mono_all_glyphs(rng)
+    nfail += n
+    print(f"font diff: {nfail} failures, {nglyph} glyph renders compared "
+          f"(and {nglyph + nmono} monochrome renders)")
     return nfail
+
+
+def same_mono(mf, rf, gid):
+    """Whether FreeType's monochrome rendering of *gid* (non-antialiased
+    text; matplotlib's Agg backend scales its 0/1 to 0/255) is the same."""
+    try:
+        mb = mf._render_glyph(gid, LoadFlags.NO_HINTING, RenderMode.MONO)
+    except RuntimeError:
+        mb = None
+    try:
+        rb = rf._render_glyph(gid, True)
+    except ValueError:
+        rb = None
+    if mb is None or rb is None:
+        return mb is rb
+    return (mb.left, mb.top) == tuple(rb[:2]) and np.array_equal(mb.buffer * 255, rb[2])
+
+
+def mono_all_glyphs(rng):
+    """Every glyph of two fonts in monochrome, with and without high
+    precision (below 24 ppem) and with drop-out control at small sizes."""
+    nfail = n = 0
+    for fname in ["DejaVuSans.ttf", "DejaVuSerif-Italic.ttf"]:
+        path = os.path.join(FONTDIR, fname)
+        mf = FT2Font(path)
+        rf = RsFont(path)
+        for size, dpi in [(4, 72), (10, 100), (30, 100)]:
+            mf.set_size(size, dpi)
+            rf.set_size(size, dpi)
+            for gid in range(mf.num_glyphs):
+                delta = [int(rng.integers(0, 64)), int(rng.integers(0, 64))]
+                mf._set_transform([[0x10000, 0], [0, 0x10000]], delta)
+                rf._set_transform([[0x10000, 0], [0, 0x10000]], delta)
+                n += 1
+                if not same_mono(mf, rf, gid):
+                    print(f"mono glyph mismatch {fname} size={size} dpi={dpi} gid={gid} delta={delta}")
+                    nfail += 1
+    return nfail, n
 
 
 if __name__ == "__main__":

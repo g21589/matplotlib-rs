@@ -7,6 +7,7 @@ pub mod face;
 pub mod grays;
 pub mod names;
 pub mod outline;
+pub mod raster;
 pub mod sbit;
 pub mod sfnt;
 

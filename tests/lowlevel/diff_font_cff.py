@@ -52,6 +52,22 @@ def decompose(points, tags, contours):
     return np.array(verts, float).reshape(-1, 2) / 64, np.array(codes, np.uint8)
 
 
+def same_mono(mf, rf, gid):
+    """Whether FreeType's monochrome rendering of *gid* (non-antialiased
+    text; matplotlib's Agg backend scales its 0/1 to 0/255) is the same."""
+    try:
+        mb = mf._render_glyph(gid, LoadFlags.NO_HINTING, RenderMode.MONO)
+    except RuntimeError:
+        mb = None
+    try:
+        rb = rf._render_glyph(gid, True)
+    except ValueError:
+        rb = None
+    if mb is None or rb is None:
+        return mb is rb
+    return (mb.left, mb.top) == tuple(rb[:2]) and np.array_equal(mb.buffer * 255, rb[2])
+
+
 def main():
     if not FONTS:
         print("cff font diff: no OpenType CFF (.otf) fonts installed, nothing compared")
@@ -88,7 +104,12 @@ def main():
                           f"mpl={mm} rs={rm} ncodes {len(mc)} {len(rc)}")
                     nfail += 1
                     continue
-                if size != 33.3 or gid % 7:
+                if gid % 7:
+                    continue
+                if not same_mono(mf, rf, gid):
+                    print(f"mono bitmap mismatch {os.path.basename(path)} {size}/{dpi} gid={gid}")
+                    nfail += 1
+                if size != 33.3:
                     continue
                 mb = mf._render_glyph(gid, LoadFlags.NO_HINTING, RenderMode.NORMAL)
                 rl, rt, rbuf = rf._render_glyph(gid)
@@ -111,6 +132,9 @@ def main():
                 rl, rt, rbuf = rf._render_glyph(gid)
                 if (mb.left, mb.top) != (rl, rt) or not np.array_equal(mb.buffer, rbuf):
                     print(f"rotated bitmap mismatch {os.path.basename(path)} gid={gid} angle={angle}")
+                    nfail += 1
+                if not same_mono(mf, rf, gid):
+                    print(f"rotated mono bitmap mismatch {os.path.basename(path)} gid={gid} angle={angle}")
                     nfail += 1
             mf.set_size(size, dpi)
             rf.set_size(size, dpi)

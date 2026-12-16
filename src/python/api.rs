@@ -1621,6 +1621,13 @@ fn stamped(r: &mut Renderer, stamp: u64) -> Option<Arc<crate::mpl::text::StampTo
     outer
 }
 
+/// The extents of the axes *uid* that the Rust core gives to the Python draw
+/// of a related axes (see `Axes::title_extents`): (top, offset text box).
+#[pyfunction]
+fn title_extents(uid: u64) -> Option<(f64, Option<(f64, f64, f64, f64)>)> {
+    crate::mpl::axes::stashed_title_extents(uid).map(|(top, ot)| (top, ot.map(|b| (b.x0, b.y0, b.x1, b.y1))))
+}
+
 /// Those of *stamps* (of native draws, see `Text.drawn_stamp`) that some
 /// text still carries, or whose draw is in progress.
 #[pyfunction]
@@ -2828,14 +2835,15 @@ impl PyAxes {
             let s = crate::mpl::figure::snapshot_for(l.key).ok_or_else(|| PyValueError::new_err("no draw in progress"))?;
             let mut r = Renderer::metrics_only(s.canvas.0, s.canvas.1, l.fig.dpi);
             let ctx = l.fig.clone();
-            l.axes().get_tightbbox(&mut r, &ctx, for_layout_only)
+            let mut kids = crate::mpl::figure::LentKids { key: l.key };
+            l.axes().get_tightbbox(&mut r, &ctx, for_layout_only, &mut kids)
         } else {
             let mut fig = self.lk();
-            let ctx = fig.ctx();
             let (w, h) = fig.canvas_size();
-            let mut r = Renderer::metrics_only(w as f64, h as f64, ctx.dpi);
+            let mut r = Renderer::metrics_only(w as f64, h as f64, fig.dpi);
             let _snap = fig.publish_snapshot();
-            axes_mut(&mut fig, self.uid)?.get_tightbbox(&mut r, &ctx, for_layout_only)
+            fig.with_axes_kids(self.uid, |a, ctx, kids| a.get_tightbbox(&mut r, ctx, for_layout_only, kids))
+                .ok_or_else(|| PyValueError::new_err("the Axes does not belong to this figure"))?
         };
         super::ext::take_error()?;
         Ok(b.map(|b| (b.x0, b.y0, b.x1, b.y1)))
@@ -3003,6 +3011,24 @@ impl PyAxes {
         self.with(|a, _| if x { a.shared_x.clone() } else { a.shared_y.clone() })
     }
 
+    /// The axes whose decorations place the titles (see
+    /// `Axes::title_axes`), in the order matplotlib iterates them.
+    fn set_title_axes(&self, uids: Vec<u64>) -> PyResult<()> {
+        self.with(|a, _| a.title_axes = uids)
+    }
+
+    /// The window extent of the axes' "outline" spine, for the titles (see
+    /// `Axes::outline_box`).
+    fn set_outline_box(&self, extents: Option<(f64, f64, f64, f64)>) -> PyResult<()> {
+        self.with(|a, _| a.outline_box = extents.map(|p| Bbox::new(p.0, p.1, p.2, p.3)))
+    }
+
+    /// The active positions the `apply_aspect` of a twinned axes gives it
+    /// and its twins, as (uid, extents) (see `Axes::own_position`).
+    fn set_own_position(&self, positions: Vec<(u64, (f64, f64, f64, f64))>) -> PyResult<()> {
+        self.with(|a, _| a.own_position = positions.into_iter().map(|(u, p)| (u, Bbox::new(p.0, p.1, p.2, p.3))).collect())
+    }
+
     fn twinned(&self) -> PyResult<Vec<u64>> {
         self.with(|a, _| a.twinned.clone())
     }
@@ -3163,6 +3189,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(encode_png, m)?)?;
     m.add_function(wrap_pyfunction!(live_stamps, m)?)?;
+    m.add_function(wrap_pyfunction!(title_extents, m)?)?;
     let _ = f64_vec;
     Ok(())
 }

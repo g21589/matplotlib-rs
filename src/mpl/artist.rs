@@ -514,4 +514,10 @@ pub trait ExtArtist: Send + Sync + std::fmt::Debug {
     fn tightbbox(&self, _renderer: &mut super::renderer::Renderer, _for_axes: bool) -> Option<super::transforms::Bbox> {
         None
     }
+    /// For an axes drawn by the embedding layer, what `_update_title_position`
+    /// takes from it for the titles of a related axes (see
+    /// `Axes::title_extents`): the top and the y axis offset text box.
+    fn title_extents(&self, _renderer: &mut super::renderer::Renderer) -> Option<(f64, Option<super::transforms::Bbox>)> {
+        None
+    }
 }

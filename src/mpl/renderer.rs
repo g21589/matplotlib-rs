@@ -179,13 +179,8 @@ struct GlyphCache {
 
 impl GlyphCache {
     fn rasterize(font: &FtFont, gid: u32, aa: bool) -> Option<GlyphBitmap> {
-        let mut bm = font.render_glyph(gid).ok()?;
-        if !aa {
-            for v in &mut bm.buffer {
-                *v = if *v >= 128 { 255 } else { 0 };
-            }
-        }
-        Some(bm)
+        // (non-antialiased text: FreeType's monochrome rasterizer)
+        if aa { font.render_glyph(gid) } else { font.render_glyph_mono(gid) }.ok()
     }
 
     fn bitmap(&mut self, font: &FtFont, gid: u32, aa: bool) -> Option<(&GlyphBitmap, i32, i32)> {

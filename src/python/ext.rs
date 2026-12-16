@@ -109,6 +109,21 @@ impl ExtArtist for PyExt {
             }
         })
     }
+
+    fn title_extents(&self, r: &mut Renderer) -> Option<(f64, Option<Bbox>)> {
+        Python::attach(|py| {
+            let res = with_target(py, r, |t| {
+                self.obj.bind(py).call_method1("_rs_title_extents", (t,))?.extract::<(f64, Option<(f64, f64, f64, f64)>)>()
+            });
+            match res {
+                Ok((top, ot)) => Some((top, ot.map(|(x0, y0, x1, y1)| Bbox::new(x0, y0, x1, y1)))),
+                Err(e) => {
+                    record_error(e);
+                    None
+                }
+            }
+        })
+    }
 }
 
 /// The Python object of an external artist created from Python.
