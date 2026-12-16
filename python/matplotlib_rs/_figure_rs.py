@@ -15,7 +15,7 @@ from . import patches as mpatches
 from . import text as mtext
 from . import transforms as mtransforms
 from .backend_bases import DrawEvent
-from .axes._base_rs import _FlushBbox, _rs_after_draw, _rs_native
+from .axes._base_rs import _FlushBbox, _rs_after_draw, _rs_native, _rs_title_axes
 
 
 class _FlushAffine2D(mtransforms.Affine2D):
@@ -188,8 +188,10 @@ def _patch_figure(FigureBase, Figure, SubFigure):
                         pass
                     # We don't want to raise an error here, but we also don't
                     # want to fail to draw the figure.
-                for ax in _rs_all_axes(self):
+                all_axes = _rs_all_axes(self)
+                for ax in all_axes:
                     ax._rs_prepare_draw(renderer)
+                _rs_title_axes(all_axes)
                 _rs_sync_subfigs(self)
                 self._rs_sync_all(renderer)
                 stamp = mtext._rs_draw_begin(self, renderer)

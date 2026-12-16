@@ -428,6 +428,33 @@ python tests/bench/labels_layout.py --rounds 5 --base-source /path/to/matplotlib
 2,000 根長條加 `bar_label` 1.637 → 0.592 → **0.521 秒**。作法與其他案例的數據見
 [報告](../../docs/benchmarks/scatter-pie-fill-labels.md)。
 
+## 雙軸與對齊的標題、單色文字
+
+`titles_text.py` 量測五種工作負載（8 × 6 英吋、100 dpi）的建圖、首次繪製，以及之後 10 次重繪的中位數：
+
+- `twin_titles`：3 × 3 個 Axes，各有 `twinx`、有 offset 文字的 `twiny` 與左中右三個標題；
+- `aligned_titles`：3 × 3 個 Axes 加 `fig.align_titles()`，交錯使用上方刻度與 `secondary_xaxis`，中間的 Axes 有一個 inset；
+- `colorbar_titles`：2 × 2 張影像，各有一個有延伸、有標題的 colorbar；
+- `mono_text`：400 個 `antialiased=False` 的文字；
+- `aa_text`：同樣的文字但反鋸齒，作為對照。
+
+每個版本各在全新行程執行，每輪交替順序：
+
+```bash
+python tests/bench/titles_text.py --rounds 9 --base-source /path/to/matplotlib-rs/python \
+    --output tests/output/titles-text
+```
+
+- 版本：`mpl`（Matplotlib）、`rs`（預設）與 `base`（`--base-source` 指定的另一份 `python` 目錄）。
+- `rs` 的畫布必須與 Matplotlib 相同，否則以非零狀態結束；`base` 是否相同只會列出。
+
+九輪中位數（建圖＋首次繪製／重繪，毫秒；Matplotlib 3.11.2 → `12b0616` → 之後）：
+
+- `twin_titles`：506.6／302.3 → 219.8／8.2 → **219.1／8.5**；
+- `mono_text`：914.7／351.7 → 236.8／36.6 → **233.6／38.9**。
+
+`12b0616` 只有 `aa_text` 的畫布與 Matplotlib 相同。作法與其他數據見[報告](../../docs/benchmarks/titles-mono-text.md)。
+
 ## 一般四格圖
 
 `phases.py` 與 `best_of.sh` 使用較小的 2 × 2 subplot 工作負載，詳見專案根目錄 README。

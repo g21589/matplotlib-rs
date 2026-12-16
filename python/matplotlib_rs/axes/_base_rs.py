@@ -9,6 +9,7 @@ the Rust core can draw itself (lines, patches, texts) are handed over as
 Rust handles; any other artist is drawn by its own ``draw`` method.
 """
 
+import contextlib
 import functools
 import math
 import weakref
@@ -96,11 +97,11 @@ def _rs_attach(ax, a):
         ax._rs.add_child_raw(a)
 
 
-def _rs_after_draw(axs):
-    """Mirror what the native draw of the axes *axs* (and their child axes)
-    changed in their Python texts: the positions of the titles
-    (``_update_title_position``) and of the axis labels, and the offset
-    texts (as matplotlib's ``Axis.draw`` sets them)."""
+def _rs_after_draw(axs, children=True):
+    """Mirror what the native draw of the axes *axs* (and their child axes,
+    with *children*) changed in their Python texts: the positions of the
+    titles (``_update_title_position``) and of the axis labels, and the
+    offset texts (as matplotlib's ``Axis.draw`` sets them)."""
     for ax in axs:
         if _rs_py_drawn(ax):
             continue
@@ -119,7 +120,65 @@ def _rs_after_draw(axs):
         for t, s in ((texts[5], xoffset), (texts[6], yoffset)):
             if s != t.__dict__.get("_text"):
                 t.__dict__["_text"] = s
-        _rs_after_draw(ax.child_axes)
+        if ax.__dict__.get("_rs_own_position"):
+            # twins: the position of the last of them drawn
+            p = ax._rs.get_position(False, False)
+            if p != tuple(ax._position.get_points().ravel().tolist()):
+                ax._position.set_points(np.array([p[:2], p[2:]], float))
+        if children:
+            _rs_after_draw(ax.child_axes)
+
+
+def _rs_title_related(axs):
+    """The Axes that place the titles of the axes *axs*, drawn without their
+    figure, but are not drawn with them: their twins and the Axes of
+    ``align_titles``, whose decorations ``_update_title_position`` updates."""
+    from ._base import _AxesBase
+    twins = _AxesBase._twinned_axes
+    drawn = set(axs)
+    related = {}
+    for ax in axs:
+        if _rs_py_drawn(ax):
+            continue
+        auto = ax._autotitlepos
+        if auto is not None and not auto:
+            continue
+        if not any(t.get_text() for t in (ax.title, ax._left_title, ax._right_title)):
+            continue
+        fig = ax.get_figure(root=False)
+        group = fig._align_label_groups["title"] if fig is not None else None
+        for a in [*twins.get_siblings(ax),
+                  *(group.get_siblings(ax) if group is not None else ())]:
+            if a not in drawn and not _rs_py_drawn(a):
+                related[a] = None
+    return list(related)
+
+
+def _rs_title_axes(axs):
+    """Give the Rust axes of each of *axs* the Axes whose decorations place
+    its titles: its child Axes, twins and the Axes of ``align_titles``, in
+    the order ``_update_title_position`` iterates their set (as uids)."""
+    from ._base import _AxesBase
+    twins = _AxesBase._twinned_axes
+    for ax in axs:
+        d = ax.__dict__
+        rs = d.get("_rs")
+        if rs is None:
+            continue
+        fig = ax.get_figure(root=False)
+        group = fig._align_label_groups["title"] if fig is not None else None
+        order = None
+        if ax.child_axes or ax in twins or (group is not None and ax in group):
+            related = set()
+            related.update(ax.child_axes)
+            related.update(twins.get_siblings(ax))
+            if group is not None:
+                related.update(group.get_siblings(ax))
+            order = [a.__dict__["_rs"].uid for a in related
+                     if a.__dict__.get("_rs") is not None]
+        if order or d.get("_rs_title_axes"):
+            rs.set_title_axes(order or [])
+            d["_rs_title_axes"] = bool(order)
 
 
 def _rs_detach(ax, a):
@@ -892,11 +951,79 @@ def _patch_axes_base(cls):
         self._unstale_viewLim()
         locator = self.get_axes_locator()
         self.apply_aspect(locator(self, renderer) if locator else None)
+        # apply_aspect sets the positions of all twins, which follow the
+        # last of them applied: each applies them again as it is drawn.
+        d = self.__dict__
+        twins = self._twinned_axes
+        if self in twins:
+            d["_rs"].set_own_position([
+                (a.__dict__["_rs"].uid, tuple(a._position.get_points().ravel().tolist()))
+                for a in twins.get_siblings(self) if a.__dict__.get("_rs") is not None])
+            d["_rs_own_position"] = True
+        elif d.get("_rs_own_position"):
+            d["_rs"].set_own_position([])
+            d["_rs_own_position"] = False
+        self._rs_sync_title_decorations()
+
+    cls._rs_prepare_draw = _rs_prepare_draw
+
+    def _rs_sync_title_decorations(self):
+        """Give the Rust axes what places titles besides its axes: a
+        colorbar's outline (with its extensions), and the tickers."""
+        d = self.__dict__
+        outline = self.spines._dict.get("outline")
+        if outline is not None:
+            d["_rs"].set_outline_box(
+                tuple(map(float, outline.get_window_extent().extents)))
+            d["_rs_outline_box"] = True
+        elif d.get("_rs_outline_box"):
+            d["_rs"].set_outline_box(None)
+            d["_rs_outline_box"] = False
         for axis in self._axis_map.values():
             axis._rs_sync_tickers()
         martist._DIRTY.add(self)
 
-    cls._rs_prepare_draw = _rs_prepare_draw
+    cls._rs_sync_title_decorations = _rs_sync_title_decorations
+
+    def _rs_prepare_related(self):
+        """What ``_update_title_position`` of an Axes drawn without its
+        figure does to this twin or Axes of ``align_titles`` of it (see
+        ``_rs_title_related``): the tight bbox of its x axis (on top) and y
+        axis, when shown, unstales its view limits; it isn't drawn."""
+        self._rs_sync_title_decorations()
+        # (from the Rust axis: Axis.get_ticks_position would unstale the
+        # view limits here, as it reads the ticks)
+        on_top = (self.__dict__["_rs"].axis_get("x", "ticks_position") in ("top", "unknown")
+                  or self.xaxis.get_label_position() == "top")
+        if (on_top and self.xaxis.get_visible()) or self.yaxis.get_visible():
+            self._unstale_viewLim()
+
+    cls._rs_prepare_related = _rs_prepare_related
+
+    def _rs_title_extents(self, target):
+        """What ``_update_title_position`` takes from this Python-drawn axes
+        to place the titles of a related axes drawn by the Rust core: the top
+        of its x-axis decorations on top (else of its box, or colorbar
+        outline) and the extents of its y-axis offset text, or None."""
+        with contextlib.ExitStack() as stack:
+            renderer = target
+            if isinstance(target, _mplrs.RendererAgg):
+                renderer = stack.enter_context(martist._rs_renderer_for(target))
+            bb = None
+            if (self.xaxis.get_ticks_position() in ['top', 'unknown'] or
+                    self.xaxis.get_label_position() == 'top'):
+                bb = self.xaxis.get_tightbbox(renderer)
+            if bb is None:
+                bb = self.spines.get("outline", self).get_window_extent()
+            self.yaxis.get_tightbbox(renderer)  # update offsetText
+            offset = None
+            if (self.yaxis.offsetText.get_visible()
+                    and self.yaxis.offsetText.get_text()):
+                offset = tuple(map(float, self.yaxis.offsetText.get_tightbbox(
+                    renderer).extents))
+        return float(bb.ymax), offset
+
+    cls._rs_title_extents = _rs_title_extents
 
     def draw(self, renderer):
         # Normally drawn by the Rust core as part of the figure.
@@ -906,7 +1033,16 @@ def _patch_axes_base(cls):
             return
         from .._foreign import is_foreign, metrics
         with metrics(renderer):
-            self._rs_prepare_draw(renderer)
+            axs = [self]
+            for ax in axs:
+                axs.extend(ax.child_axes)
+            # (the child axes apply their aspect as they are drawn)
+            for ax in axs:
+                ax._rs_prepare_draw(renderer)
+            related = _rs_title_related(axs)
+            for ax in related:
+                ax._rs_prepare_related()
+            _rs_title_axes(axs)
             fig = self.get_figure(root=True)
             fig._rs_sync_all(renderer)
             stamp = mtext._rs_draw_begin(fig, renderer)
@@ -917,6 +1053,7 @@ def _patch_axes_base(cls):
                     elif not renderer._rs_disabled:
                         self._rs.draw_into(renderer._renderer, stamp)
                 _rs_after_draw([self])
+                _rs_after_draw(related, children=False)
             finally:
                 mtext._rs_draw_end(fig)
         self.stale = False

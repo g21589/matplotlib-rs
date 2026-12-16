@@ -22,8 +22,8 @@ PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v
 Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 發布流程在只有 NumPy 的乾淨環境測試每個 wheel；CI 實測 Linux x86_64 與 Windows x86_64（3.11、3.14、3.15），macOS 等其他平台尚未驗證。
 許多 Windows 字型（如 Calibri、Courier New）與中日韓字型在部分像素大小內嵌點陣字；在這些大小 FreeType 會載入點陣字形，而 Matplotlib 3.11.2 以只作用於外框的變換移動每個字形，Agg 輸出因此遺失這些文字。本專案在這些大小繪製外框；`FT2Font` API（`set_size`、`load_glyph`、`set_text`、`_layout`）則與 FreeType 一樣使用點陣字。
-`antialiased=False`（或 `text.antialiased: False`）的文字與 Matplotlib 有數個像素不同：Matplotlib 以 FreeType 的單色光柵器繪製這些字形，本專案則以 50% 覆蓋率為門檻轉換反鋸齒的結果。
-Matplotlib 會把 Axes 的標題放在雙軸（`twinx`、`twiny`）、子 Axes（inset、`secondary_xaxis`）以及 `fig.align_titles()` 對齊的 Axes 的頂端刻度標籤（與 y 軸 offset 文字）之上；Rust 核心只看標題所在的 Axes，這些情況下標題可能比 Matplotlib 低。
+本專案繪製字形時不做 hinting，等同 `text.hinting: no_hinting`（比對使用這個設定）；Matplotlib 預設的 `text.hinting: default`（FreeType 原生 hinting）與其他 hinting 模式下，字形外觀與字寬略有不同，文字可能差一兩個像素，依文字大小決定的位置（例如 tight layout）也會跟著不同。
+Axes 的標題與 Matplotlib 一樣放在雙軸、子 Axes 與 `fig.align_titles()` 對齊的 Axes 的頂端 x 軸之上；若其中有多個 Axes 的 y 軸 offset 文字與標題重疊，Matplotlib 採用它走訪 Axes 集合時最後遇到的那一個；集合的順序取決於各 Axes 的記憶體位址，程式先前建立的其他物件就可能改變它。本專案以相同方式走訪自己的 Axes 物件組成的集合，因此這種情況下標題可能對齊到與 Matplotlib 不同的那個 offset 文字。
 
 從 release 原始碼安裝：
 

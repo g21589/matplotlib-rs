@@ -468,6 +468,20 @@ pub struct Axes {
     pub twinned: Vec<u64>,
     /// child axes (`Axes.child_axes`, e.g. insets), drawn among the children
     pub child_axes: Vec<u64>,
+    /// The axes whose decorations place the titles (`_update_title_position`:
+    /// child axes, twins and the axes of `align_titles`), self included, in
+    /// the order matplotlib iterates their set; empty for self alone.
+    pub title_axes: Vec<u64>,
+    /// For a twinned axes: the active positions its own `apply_aspect`
+    /// gives it and its twins (`_set_position` sets those of all twins, so
+    /// they follow the last of them applied), as (uid, position).
+    pub own_position: Vec<(u64, Bbox)>,
+    /// The window extent of the axes' "outline" spine (a colorbar's, with
+    /// its extensions), which `_update_title_position` takes for its box.
+    pub outline_box: Option<Bbox>,
+    /// The last [`Axes::title_extents`] of a figure draw: (draw, position,
+    /// outline box, extents).
+    title_memo: Option<(u64, Bbox, Option<Bbox>, (f64, Option<Bbox>))>,
     /// `transSubfigure` of the subfigure holding the axes (None: the figure's)
     pub trans_subfigure: Option<super::artist::ExtT>,
     /// Axes drawn entirely by the embedding layer (non-rectilinear
@@ -545,6 +559,10 @@ impl Axes {
             shared_y: Vec::new(),
             twinned: Vec::new(),
             child_axes: Vec::new(),
+            title_axes: Vec::new(),
+            own_position: Vec::new(),
+            outline_box: None,
+            title_memo: None,
             trans_subfigure: None,
             rasterization_zorder: None,
             ext_draw: None,
@@ -1215,8 +1233,89 @@ impl Axes {
         }
     }
 
-    /// `_update_title_position`.
-    pub fn update_title_position(&mut self, renderer: &mut Renderer, fig: &FigCtx) {
+    /// What `_update_title_position` takes from an axes whose decorations
+    /// place the titles (this one or a related one): the top of its x axis
+    /// decorations on top, else of its box, and the box of its y axis offset
+    /// text if that is shown.
+    ///
+    /// While a figure is drawn (see [`TitleMemo`]), the extents of an axes
+    /// whose position and outline haven't changed are those computed last:
+    /// the axes of `align_titles` each ask for those of all the others.
+    pub fn title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx) -> (f64, Option<Bbox>) {
+        if let Some(e) = self.ext_draw.clone() {
+            if let Some(x) = e.title_extents(renderer) {
+                return x;
+            }
+            return (self.bbox(fig).ymax(), None);
+        }
+        let draw = TITLE_MEMO.with(|m| m.get());
+        if draw != 0 {
+            if let Some((d, pos, outline, extents)) = self.title_memo {
+                if d == draw && pos == self.position && outline == self.outline_box {
+                    return extents;
+                }
+            }
+        }
+        let extents = self.compute_title_extents(renderer, fig);
+        if draw != 0 {
+            self.title_memo = Some((draw, self.position, self.outline_box, extents));
+        }
+        extents
+    }
+
+    fn compute_title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx) -> (f64, Option<Bbox>) {
+        let tc = self.trans_ctx(fig);
+        let mut bb = None;
+        let tp = self.xaxis.ticks_position();
+        if tp == "top" || tp == "unknown" || self.xaxis.label_position == "top" {
+            let sidx = self.label_spine_idx(true);
+            let me: *mut Axes = self;
+            let ac = self.axis_ctx(true, &tc, fig);
+            // SAFETY: the closure only touches the spines and y axis
+            // of `self`, disjoint from the x axis borrowed mutably.
+            bb = self.xaxis.get_tightbbox(renderer, &ac, |_a| unsafe { (*me).spine_window_extent_noaxis(sidx, fig) }, false);
+        }
+        // (else the extent of a colorbar's outline, or of the axes)
+        let top = bb.or(self.outline_box).unwrap_or_else(|| self.bbox(fig)).ymax();
+        // (get_tightbbox updates the offset text)
+        let sidx = self.label_spine_idx(false);
+        let me: *mut Axes = self;
+        let ac = self.axis_ctx(false, &tc, fig);
+        let _ = self.yaxis.get_tightbbox(renderer, &ac, |_a| unsafe { (*me).spine_window_extent_noaxis(sidx, fig) }, false);
+        let ot = self.yaxis.offset_text.clone();
+        let ot = ot.lk();
+        let obb = (ot.base.visible && !ot.text.is_empty()).then(|| ot.get_window_extent(renderer, &tc));
+        (top, obb)
+    }
+
+    /// The extents (see [`Axes::title_extents`]) of the axes that place the
+    /// titles, in the order of `title_axes`; *kids* reaches the other axes.
+    fn related_title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx, kids: &mut dyn ChildAxesDraw) -> Vec<(f64, Option<Bbox>)> {
+        if self.title_axes.is_empty() {
+            return vec![self.title_extents(renderer, fig)];
+        }
+        let mut out = Vec::with_capacity(self.title_axes.len());
+        for uid in self.title_axes.clone() {
+            if uid == self.uid {
+                out.push(self.title_extents(renderer, fig));
+            } else {
+                kids.with_axes(uid, &mut |a| out.push(a.title_extents(renderer, fig)));
+            }
+        }
+        out
+    }
+
+    /// The `apply_aspect` a twinned axes does as it is drawn: it sets the
+    /// active positions of the axes and its twins (see `own_position`).
+    pub fn apply_own_position(&mut self, kids: &mut dyn ChildAxesDraw) {
+        let own = std::mem::take(&mut self.own_position);
+        apply_positions(&own, self, kids);
+        self.own_position = own;
+    }
+
+    /// `_update_title_position`; *kids* reaches the other axes of the figure
+    /// (twins, child axes, axes whose titles are aligned with these).
+    pub fn update_title_position(&mut self, renderer: &mut Renderer, fig: &FigCtx, kids: &mut dyn ChildAxesDraw) {
         if self.autotitlepos == Some(false) {
             return;
         }
@@ -1224,43 +1323,26 @@ impl Axes {
         if !titles.iter().any(|t| !t.lk().text.is_empty()) {
             return;
         }
-        let tc = self.trans_ctx(fig);
-        let mut top = f64::NEG_INFINITY;
-        {
-            let mut bb = None;
-            let tp = self.xaxis.ticks_position();
-            if tp == "top" || tp == "unknown" || self.xaxis.label_position == "top" {
-                let sidx = self.label_spine_idx(true);
-                let me: *mut Axes = self;
-                let ac = self.axis_ctx(true, &tc, fig);
-                // SAFETY: the closure only touches the spines and y axis
-                // of `self`, disjoint from the x axis borrowed mutably.
-                bb = self.xaxis.get_tightbbox(
-                    renderer,
-                    &ac,
-                    |_a| unsafe { (*me).spine_window_extent_noaxis(sidx, fig) },
-                    false,
-                );
-            }
-            let bb = bb.unwrap_or_else(|| self.bbox(fig));
-            top = pymax(top, bb.ymax());
+        // matplotlib applies the aspect of the child axes first (which
+        // matters for twinned ones)
+        for uid in self.child_axes.clone() {
+            let mut own = Vec::new();
+            kids.with_axes(uid, &mut |c| own = c.own_position.clone());
+            apply_positions(&own, self, kids);
         }
+        let extents = self.related_title_extents(renderer, fig, kids);
+        let tc = self.trans_ctx(fig);
+        let mut top = extents.iter().fold(f64::NEG_INFINITY, |m, e| pymax(m, e.0));
         let axes_inv = tc.trans_axes.clone().unwrap().inverted();
         for title in &titles {
             let x = title.lk().x;
             title.lk().y = 1.0;
             if !title.lk().text.is_empty() {
-                // offset text of the y axis overlapping the title
-                let sidx = self.label_spine_idx(false);
-                let me: *mut Axes = self;
-                let ac = self.axis_ctx(false, &tc, fig);
-                let _ = self.yaxis.get_tightbbox(renderer, &ac, |_a| unsafe { (*me).spine_window_extent_noaxis(sidx, fig) }, false);
-                let ot = self.yaxis.offset_text.clone();
-                let ot = ot.lk();
-                if ot.base.visible && !ot.text.is_empty() {
-                    let bb = ot.get_window_extent(renderer, &tc);
-                    let tb = title.lk().get_window_extent(renderer, &tc);
-                    if Bbox::intersection(&bb, &tb).is_some() {
+                // an offset text of a y axis overlapping the title (the
+                // last one matplotlib meets)
+                let tb = title.lk().get_window_extent(renderer, &tc);
+                for bb in extents.iter().filter_map(|e| e.1.as_ref()) {
+                    if Bbox::intersection(bb, &tb).is_some() {
                         top = bb.ymax();
                     }
                 }
@@ -1315,12 +1397,17 @@ impl Axes {
             return;
         }
         if let Some(e) = self.ext_draw.clone() {
+            // matplotlib's code places the titles of a Python-drawn axes;
+            // it can't reach the other axes of the figure while the figure
+            // is drawn, so it is given their extents
+            let _stash = self.stash_title_extents(renderer, fig, kids);
             kids.lend(&self.child_axes, &mut || e.draw(renderer));
             return;
         }
         self.unstale_viewlim(fig);
         renderer.open_group("axes", self.base.gid.as_deref());
         self.apply_aspect(None, fig);
+        self.apply_own_position(kids);
         // children + spines + axes + titles + legend, sorted by zorder
         #[derive(Clone)]
         enum Item {
@@ -1351,7 +1438,7 @@ impl Axes {
                 items.push((self.spines[i].patch.base.zorder, Item::Spine(i)));
             }
         }
-        self.update_title_position(renderer, fig);
+        self.update_title_position(renderer, fig, kids);
         if self.axison {
             items.push((self.xaxis.zorder, Item::Axis(true)));
             items.push((self.yaxis.zorder, Item::Axis(false)));
@@ -1474,9 +1561,91 @@ pub trait ChildAxesDraw {
     fn lend(&mut self, _uids: &[u64], f: &mut dyn FnMut()) {
         f()
     }
+    /// Run `f` on the axes `uid` of the figure, unless it can't be reached
+    /// (it is being drawn, around the axes being drawn, or isn't there).
+    fn with_axes(&mut self, _uid: u64, _f: &mut dyn FnMut(&mut Axes)) {}
 }
 
 pub struct NoChildAxes;
+
+/// Set the active positions *own* (see `Axes::own_position`) of `me` and of
+/// the axes *kids* reaches.
+fn apply_positions(own: &[(u64, Bbox)], me: &mut Axes, kids: &mut dyn ChildAxesDraw) {
+    for &(u, p) in own {
+        if u == me.uid {
+            me.position = p;
+        } else {
+            kids.with_axes(u, &mut |a| a.position = p);
+        }
+    }
+}
+
+thread_local! {
+    /// The figure draw in progress on this thread for [`Axes::title_extents`]
+    /// (0: none).
+    static TITLE_MEMO: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+static TITLE_MEMO_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A figure draw, during which [`Axes::title_extents`] keeps its result for
+/// an axes whose position and outline stay the same (its ticks, labels and
+/// view limits don't change while it is drawn).  Dropping it ends the draw.
+pub struct TitleMemo(u64);
+
+impl TitleMemo {
+    pub fn begin() -> TitleMemo {
+        let draw = TITLE_MEMO_DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        TitleMemo(TITLE_MEMO.with(|m| m.replace(draw)))
+    }
+}
+
+impl Drop for TitleMemo {
+    fn drop(&mut self) {
+        TITLE_MEMO.with(|m| m.set(self.0));
+    }
+}
+
+thread_local! {
+    /// The extents (see [`Axes::title_extents`]) of the axes related to a
+    /// Python-drawn axes being drawn: (uid, top, offset text box).
+    static TITLE_EXTENTS: std::cell::RefCell<Vec<(u64, f64, Option<Bbox>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The extents of axes *uid* given to the Python draw of a related axes, if
+/// one is in progress on this thread.
+pub fn stashed_title_extents(uid: u64) -> Option<(f64, Option<Bbox>)> {
+    TITLE_EXTENTS.with(|s| s.borrow().iter().rev().find(|e| e.0 == uid).map(|e| (e.1, e.2)))
+}
+
+/// Takes the extents it stands for out of the stash when dropped.
+pub struct TitleStash(usize);
+
+impl Drop for TitleStash {
+    fn drop(&mut self) {
+        TITLE_EXTENTS.with(|s| s.borrow_mut().truncate(self.0));
+    }
+}
+
+impl Axes {
+    /// Stash the extents of the axes that place the titles of this
+    /// (Python-drawn) axes, those drawn by the Rust core, for its draw.
+    fn stash_title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx, kids: &mut dyn ChildAxesDraw) -> TitleStash {
+        let n = TITLE_EXTENTS.with(|s| s.borrow().len());
+        for uid in self.title_axes.clone() {
+            if uid == self.uid {
+                continue;
+            }
+            kids.with_axes(uid, &mut |a| {
+                if a.ext_draw.is_none() {
+                    let (top, ot) = a.title_extents(renderer, fig);
+                    TITLE_EXTENTS.with(|s| s.borrow_mut().push((uid, top, ot)));
+                }
+            });
+        }
+        TitleStash(n)
+    }
+}
 
 impl ChildAxesDraw for NoChildAxes {
     fn zorder(&self, _uid: u64) -> Option<f64> {
@@ -1589,7 +1758,7 @@ impl Axes {
     }
 
     /// `get_tightbbox(renderer, for_layout_only)`.
-    pub fn get_tightbbox(&mut self, renderer: &mut Renderer, fig: &FigCtx, for_layout_only: bool) -> Option<Bbox> {
+    pub fn get_tightbbox(&mut self, renderer: &mut Renderer, fig: &FigCtx, for_layout_only: bool, kids: &mut dyn ChildAxesDraw) -> Option<Bbox> {
         if !self.base.visible {
             return None;
         }
@@ -1609,7 +1778,7 @@ impl Axes {
                 }
             }
         }
-        self.update_title_position(renderer, fig);
+        self.update_title_position(renderer, fig, kids);
         bb.push(self.bbox(fig));
         for t in [&self.title, &self.left_title, &self.right_title] {
             let t = t.lk();

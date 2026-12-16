@@ -51,15 +51,27 @@ pub struct SubFig {
     pub subfigs: Vec<u64>,
 }
 
-/// Draws child axes (which live among the figure's detached axes).
+/// Draws child axes (which live among the figure's detached axes), and
+/// reaches the other axes of the figure.
 struct DetachedAxesDraw<'a> {
     detached: &'a mut Vec<Axes>,
     fig: &'a FigCtx,
     /// `Figure::key`
     key: usize,
+    /// the figure's axes before and after the one being drawn (all of them
+    /// before it when none is)
+    before: &'a mut [Axes],
+    after: &'a mut [Axes],
 }
 
 impl ChildAxesDraw for DetachedAxesDraw<'_> {
+    fn with_axes(&mut self, uid: u64, f: &mut dyn FnMut(&mut Axes)) {
+        let found = self.before.iter_mut().chain(self.after.iter_mut()).chain(self.detached.iter_mut()).find(|a| a.uid == uid);
+        if let Some(a) = found {
+            f(a);
+        }
+    }
+
     fn zorder(&self, uid: u64) -> Option<f64> {
         self.detached.iter().find(|a| a.uid == uid).map(|a| a.base.zorder)
     }
@@ -172,11 +184,17 @@ pub fn lent_take(key: usize, uid: u64) -> Option<LentAxes> {
 }
 
 /// Draws the child axes of a lent axes (lent too).
-struct LentKids {
-    key: usize,
+pub struct LentKids {
+    pub key: usize,
 }
 
 impl ChildAxesDraw for LentKids {
+    fn with_axes(&mut self, uid: u64, f: &mut dyn FnMut(&mut Axes)) {
+        if let Some(mut a) = lent_take(self.key, uid) {
+            f(a.axes());
+        }
+    }
+
     fn zorder(&self, uid: u64) -> Option<f64> {
         LENT.with(|l| l.borrow().iter().find(|e| e.0 == self.key && e.2.uid == uid).map(|e| e.2.base.zorder))
     }
@@ -412,19 +430,29 @@ impl Figure {
 
     /// Draw one axes (with its child axes), as `Axes.draw` does.
     pub fn draw_axes(&mut self, uid: u64, renderer: &mut Renderer) -> bool {
+        let _memo = super::axes::TitleMemo::begin();
+        self.with_axes_kids(uid, |ax, fig, kids| ax.draw_with(renderer, fig, kids)).is_some()
+    }
+
+    /// Run `f` on axes `uid` with the context of the figure and the other
+    /// axes of the figure (its child axes, its twins, ...) reachable.
+    pub fn with_axes_kids<R>(&mut self, uid: u64, f: impl FnOnce(&mut Axes, &FigCtx, &mut dyn ChildAxesDraw) -> R) -> Option<R> {
         let fig = self.ctx();
         if let Some(i) = self.axes_index(uid) {
-            let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig: &fig, key: self.key };
-            self.axes[i].draw_with(renderer, &fig, &mut kids);
-            true
+            let (before, rest) = self.axes.split_at_mut(i);
+            let (ax, after) = rest.split_first_mut()?;
+            let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig: &fig, key: self.key, before, after };
+            Some(f(ax, &fig, &mut kids))
         } else if let Some(i) = self.detached.iter().position(|a| a.uid == uid) {
             let mut ax = self.detached.remove(i);
-            let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig: &fig, key: self.key };
-            ax.draw_with(renderer, &fig, &mut kids);
+            let r = {
+                let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig: &fig, key: self.key, before: &mut self.axes[..], after: &mut [] };
+                f(&mut ax, &fig, &mut kids)
+            };
             self.detached.insert(i, ax);
-            true
+            Some(r)
         } else {
-            false
+            None
         }
     }
 
@@ -628,6 +656,7 @@ impl Figure {
         let fig = self.ctx();
         let tc = self.trans_ctx();
         let _snap = self.publish_snapshot();
+        let _memo = super::axes::TitleMemo::begin();
         let clip = ClipCtx { axes_bbox: None, trans: &tc };
         self.patch.draw(renderer, &tc, &clip);
         self.draw_container(renderer, &fig, &tc, None);
@@ -721,11 +750,13 @@ impl Figure {
         for (_, _, it) in items {
             match it {
                 Item::Axes(i) => {
-                    let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig, key: self.key };
-                    self.axes[i].draw_with(renderer, fig, &mut kids);
+                    let (before, rest) = self.axes.split_at_mut(i);
+                    let (ax, after) = rest.split_first_mut().expect("axes index");
+                    let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig, key: self.key, before, after };
+                    ax.draw_with(renderer, fig, &mut kids);
                 }
                 Item::LocalAxes(u) => {
-                    let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig, key: self.key };
+                    let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig, key: self.key, before: &mut self.axes[..], after: &mut [] };
                     kids.draw(u, renderer);
                 }
                 Item::Child(i) => match &children[i] {
@@ -917,9 +948,12 @@ impl Figure {
                 _ => {}
             }
         }
-        for ax in self.axes.iter_mut() {
+        for i in 0..self.axes.len() {
+            let (before, rest) = self.axes.split_at_mut(i);
+            let (ax, after) = rest.split_first_mut().expect("axes index");
             if ax.base.visible {
-                if let Some(b) = ax.get_tightbbox(renderer, &fig, false) {
+                let mut kids = DetachedAxesDraw { detached: &mut self.detached, fig: &fig, key: self.key, before, after };
+                if let Some(b) = ax.get_tightbbox(renderer, &fig, false, &mut kids) {
                     if b.width() != 0.0 || b.height() != 0.0 {
                         bb.push(b);
                     }

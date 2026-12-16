@@ -2438,8 +2438,15 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
         if fig is not None and self.figure is None:
             self.set_figure(fig)
         self._text = g("text")
-        self._x = g("x")
-        self._y = g("y")
+        # (read again, an equal value keeps its type, e.g. the int 1 that
+        # matplotlib gives the x of an offset text)
+        d = self.__dict__
+        x, y = g("x"), g("y")
+        first = self._rs_snap is None
+        if first or x != d.get("_x"):
+            self._x = x
+        if first or y != d.get("_y"):
+            self._y = y
         self._color = g("color")
         fam, style, variant, weight, stretch, size, fname, mff = g("fontproperties")
         self._fontproperties = FontProperties(

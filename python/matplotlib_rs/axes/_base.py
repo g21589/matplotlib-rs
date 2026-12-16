@@ -31,6 +31,7 @@ from matplotlib_rs.rcsetup import cycler, validate_axisbelow
 import matplotlib_rs.spines as mspines
 import matplotlib_rs.table as mtable
 import matplotlib_rs.text as mtext
+from matplotlib_rs import _mplrs
 import matplotlib_rs.ticker as mticker
 import matplotlib_rs.transforms as mtransforms
 from matplotlib_rs.axes import _base_rs
@@ -760,6 +761,23 @@ class _process_plot_var_args:
             return list(result)
         else:
             return [l[0] for l in result]
+
+
+def _rs_given_title_extents(ax):
+    """
+    What ``_update_title_position`` takes from *ax* (the top, and the bbox of
+    its y-axis offset text or None), if the Rust core gave it: while it draws
+    a figure, it gives the extents of the Axes it draws itself to the
+    Python-drawn Axes whose titles they place, which can't reach them then.
+    """
+    rs = ax.__dict__.get("_rs")
+    if rs is None:
+        return None
+    given = _mplrs.title_extents(rs.uid)
+    if given is None:
+        return None
+    top, ot = given
+    return top, (None if ot is None else mtransforms.Bbox.from_extents(*ot))
 
 
 @_api.define_aliases({"facecolor": ["fc"]})
@@ -3492,6 +3510,10 @@ class _AxesBase(martist.Artist):
 
         top = -np.inf
         for ax in axs:
+            given = _rs_given_title_extents(ax)
+            if given is not None:
+                top = max(top, given[0])
+                continue
             bb = None
             if (ax.xaxis.get_ticks_position() in ['top', 'unknown'] or
                     ax.xaxis.get_label_position() == 'top'):
@@ -3507,6 +3529,13 @@ class _AxesBase(martist.Artist):
             title.set_position((x, 1.0))
             if title.get_text():
                 for ax in axs:
+                    given = _rs_given_title_extents(ax)
+                    if given is not None:
+                        bb = given[1]
+                        if (bb is not None and
+                                bb.intersection(title.get_tightbbox(renderer), bb)):
+                            top = bb.ymax
+                        continue
                     ax.yaxis.get_tightbbox(renderer)  # update offsetText
                     # A hidden offset text (e.g. on the shared y axis of an
                     # inner subplot) is not drawn, so it must not move the
