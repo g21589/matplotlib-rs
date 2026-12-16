@@ -1,0 +1,1021 @@
+{
+ "description": "Reading ticks without autoscaling or updating them, tick objects kept across draws and scale changes, and tick lists fingerprinted by identity; see tick-reads.md. Nine rounds of fresh processes, for Matplotlib 3.11.2 (mpl), matplotlib-rs at commit 4ed2d94 with its own extension module (base) and this code (rs). tick_reads: tests/bench/tick_reads.py, times in seconds (build, work, draw = canvas.draw() after the work, total), with the SHA-256 of each canvas and of the tick labels read (held_ticks).",
+ "environment": {
+  "python": "3.13.18",
+  "numpy": "2.3.5",
+  "matplotlib": "3.11.2",
+  "machine": "x86_64",
+  "cpus": 4,
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "MPLRS_THREADS": 4,
+  "rounds": 9,
+  "base_commit": "4ed2d94"
+ },
+ "tick_reads": {
+  "rounds": 9,
+  "summary": {
+   "many_ticks": {
+    "median_seconds": {
+     "mpl": {
+      "build": 1.9745803569994678,
+      "work": 12.99738985499971,
+      "draw": 5.531119449000471,
+      "total": 20.57430157699946
+     },
+     "rs": {
+      "build": 0.7238648520005881,
+      "work": 1.3767348169994875,
+      "draw": 0.0988392589997602,
+      "total": 2.1833276019997356
+     },
+     "base": {
+      "build": 1.0199194309998347,
+      "work": 2.710128583000369,
+      "draw": 0.09558317299979535,
+      "total": 3.8540692259994103
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   },
+   "grid_layout": {
+    "median_seconds": {
+     "mpl": {
+      "build": 0.057551840000087395,
+      "work": 0.18439537999984168,
+      "draw": 0.13857023699983984,
+      "total": 0.38867089199993643
+     },
+     "rs": {
+      "build": 0.13209432700023171,
+      "work": 0.1634611870003937,
+      "draw": 0.009541858999909891,
+      "total": 0.3050973730005353
+     },
+     "base": {
+      "build": 0.13248926600044797,
+      "work": 0.2257014260003416,
+      "draw": 0.005016561000047659,
+      "total": 0.3636253479999141
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   },
+   "tick_reads": {
+    "median_seconds": {
+     "mpl": {
+      "build": 0.0071663049993730965,
+      "work": 0.008890246000191837,
+      "draw": 0.017689432999759447,
+      "total": 0.03374598399932438
+     },
+     "rs": {
+      "build": 0.07524674399974174,
+      "work": 0.054665349000060814,
+      "draw": 0.0060032979999959935,
+      "total": 0.13742284999989351
+     },
+     "base": {
+      "build": 0.0806166510001276,
+      "work": 1.6802832900002613,
+      "draw": 0.004940843000440509,
+      "total": 1.7579621820004832
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   },
+   "held_ticks": {
+    "median_seconds": {
+     "mpl": {
+      "build": 0.01714374699986365,
+      "work": 0.26996002400028374,
+      "draw": 0.012473361999582266,
+      "total": 0.29957713299972966
+     },
+     "rs": {
+      "build": 0.07774586200048361,
+      "work": 0.03279819999988831,
+      "draw": 0.0011874380006702268,
+      "total": 0.11099192500023491
+     },
+     "base": {
+      "build": 0.0780747019998671,
+      "work": 0.03257772000051773,
+      "draw": 0.0012323459995968733,
+      "total": 0.1118847679999817
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": false
+    }
+   }
+  },
+  "runs": {
+   "many_ticks": {
+    "mpl": [
+     {
+      "build": 1.978843556999891,
+      "work": 12.831099758000164,
+      "draw": 5.0926449610005875,
+      "total": 19.902588276000643,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.0820291279997036,
+      "work": 13.094424986999911,
+      "draw": 5.551141119000022,
+      "total": 20.727595233999637,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.9183267739999792,
+      "work": 13.164365695000015,
+      "draw": 5.596923478999997,
+      "total": 20.67961594799999,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.9749659019998944,
+      "work": 12.59659178199945,
+      "draw": 5.525572808000106,
+      "total": 20.09713049199945,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.9684396480006399,
+      "work": 12.428689415000008,
+      "draw": 5.027674760000082,
+      "total": 19.42480382300073,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.9501435210004274,
+      "work": 12.509786773000087,
+      "draw": 5.099211472000206,
+      "total": 19.55914176600072,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.9745803569994678,
+      "work": 13.57014154800072,
+      "draw": 5.7188580909996745,
+      "total": 21.263579995999862,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.0147990259993094,
+      "work": 13.185095069999988,
+      "draw": 5.531119449000471,
+      "total": 20.73101354499977,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.9654207619996669,
+      "work": 12.99738985499971,
+      "draw": 5.611490960000083,
+      "total": 20.57430157699946,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.7613913350005532,
+      "work": 1.4696405499998946,
+      "draw": 0.10932593799952883,
+      "total": 2.3403578229999766,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.7608066799994049,
+      "work": 1.4814468490003492,
+      "draw": 0.10916785199970036,
+      "total": 2.3514213809994544,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.7185950940001931,
+      "work": 1.3361310419995789,
+      "draw": 0.09041626199996244,
+      "total": 2.1451423979997344,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.709579217999817,
+      "work": 1.3225370939999266,
+      "draw": 0.09265861499989114,
+      "total": 2.1247749269996348,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.7077535260004879,
+      "work": 1.3767348169994875,
+      "draw": 0.0988392589997602,
+      "total": 2.1833276019997356,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.7038698690003002,
+      "work": 1.3428075639994859,
+      "draw": 0.09335232000012184,
+      "total": 2.140029752999908,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.7626863609993961,
+      "work": 1.4714840710003045,
+      "draw": 0.10819054799958394,
+      "total": 2.3423609799992846,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.7489505379999173,
+      "work": 1.4531885200003671,
+      "draw": 0.1045069310002873,
+      "total": 2.3066459890005717,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.7238648520005881,
+      "work": 1.3521115599996847,
+      "draw": 0.09473586599960981,
+      "total": 2.1707122779998826,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "base": [
+     {
+      "build": 1.091066700999363,
+      "work": 2.710128583000369,
+      "draw": 0.09558317299979535,
+      "total": 3.8967784569995274,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.0829335600001286,
+      "work": 2.817564642999969,
+      "draw": 0.10888555299970903,
+      "total": 4.0093837559998065,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.0199194309998347,
+      "work": 2.7352796939994732,
+      "draw": 0.0988701010001023,
+      "total": 3.8540692259994103,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.0161991540007875,
+      "work": 2.5728888139992705,
+      "draw": 0.08883576600055676,
+      "total": 3.677923734000615,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.0022802680005043,
+      "work": 2.565903519999665,
+      "draw": 0.09328379799990216,
+      "total": 3.6614675860000716,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9972630280008161,
+      "work": 2.5737318259998574,
+      "draw": 0.08844575900002383,
+      "total": 3.6594406130006973,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.1048975730000166,
+      "work": 2.8505271350004477,
+      "draw": 0.10841306899965275,
+      "total": 4.063837777000117,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.0830896219995338,
+      "work": 2.812027792000663,
+      "draw": 0.10692666599970835,
+      "total": 4.002044079999905,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.0089252699999633,
+      "work": 2.545273888000338,
+      "draw": 0.08663514999989275,
+      "total": 3.640834308000194,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ]
+   },
+   "grid_layout": {
+    "mpl": [
+     {
+      "build": 0.057551840000087395,
+      "work": 0.19068672899993544,
+      "draw": 0.14474957099992025,
+      "total": 0.3929881399999431,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.061842338999667845,
+      "work": 0.18825831600042875,
+      "draw": 0.13857023699983984,
+      "total": 0.38867089199993643,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05456633799985866,
+      "work": 0.17485196800043923,
+      "draw": 0.1286781009994229,
+      "total": 0.3580964069997208,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.053833941999982926,
+      "work": 0.16726452300008532,
+      "draw": 0.12210425600005692,
+      "total": 0.34320272100012517,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05623289599952841,
+      "work": 0.1719900879998022,
+      "draw": 0.12626011200063658,
+      "total": 0.3544830959999672,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.058338013000138744,
+      "work": 0.18439537999984168,
+      "draw": 0.14723028099979274,
+      "total": 0.38996367399977316,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06147855000017444,
+      "work": 0.18771195199951762,
+      "draw": 0.1451586570001382,
+      "total": 0.39434915899983025,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.061789620999661565,
+      "work": 0.19095382300019992,
+      "draw": 0.1424669689995426,
+      "total": 0.39521041299940407,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.052135341000393964,
+      "work": 0.16427469799964456,
+      "draw": 0.11823867900056939,
+      "total": 0.3346487180006079,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.13720257099976152,
+      "work": 0.1705122070006837,
+      "draw": 0.009686822999356082,
+      "total": 0.3174016009998013,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11875678500018694,
+      "work": 0.15629357999932836,
+      "draw": 0.00882766199993057,
+      "total": 0.28387802699944586,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11286521600050037,
+      "work": 0.14175808699928893,
+      "draw": 0.008655751000333112,
+      "total": 0.2632790540001224,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.1275132790005955,
+      "work": 0.1496981769996637,
+      "draw": 0.008870671999829938,
+      "total": 0.28608212800008914,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.12124682200010284,
+      "work": 0.1534741679997751,
+      "draw": 0.009229219000189914,
+      "total": 0.28395020900006784,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.13209432700023171,
+      "work": 0.1634611870003937,
+      "draw": 0.009541858999909891,
+      "total": 0.3050973730005353,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.13592113000049721,
+      "work": 0.16844999299974006,
+      "draw": 0.009794564999538125,
+      "total": 0.3141656879997754,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.135049935999632,
+      "work": 0.16362158800075122,
+      "draw": 0.011239913999816054,
+      "total": 0.30991143800019927,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.1388632680000228,
+      "work": 0.1698488969996106,
+      "draw": 0.009704990000500402,
+      "total": 0.3184171550001338,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.1344026449996818,
+      "work": 0.2260449969999172,
+      "draw": 0.005077386000266415,
+      "total": 0.3655250279998654,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.1380854700000782,
+      "work": 0.26073782599996775,
+      "draw": 0.006293315999755578,
+      "total": 0.40511661199980153,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11672477499996603,
+      "work": 0.20508075300040218,
+      "draw": 0.004770124999595282,
+      "total": 0.3265756529999635,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.12222285300049407,
+      "work": 0.2093279859991526,
+      "draw": 0.004902964000393695,
+      "total": 0.33645380300004035,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11475850299939339,
+      "work": 0.21198546800042095,
+      "draw": 0.004972374999852036,
+      "total": 0.3317163459996664,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.13290736099952483,
+      "work": 0.2257014260003416,
+      "draw": 0.005016561000047659,
+      "total": 0.3636253479999141,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.13248926600044797,
+      "work": 0.22944602400002623,
+      "draw": 0.005025339999519929,
+      "total": 0.3669606299999941,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.13897120199999335,
+      "work": 0.23406548799994198,
+      "draw": 0.005469978000292031,
+      "total": 0.37850666800022736,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11883669200051372,
+      "work": 0.20481593799922848,
+      "draw": 0.004684662000727258,
+      "total": 0.32833729200046946,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ]
+   },
+   "tick_reads": {
+    "mpl": [
+     {
+      "build": 0.008007800999621395,
+      "work": 0.010133288000361063,
+      "draw": 0.019964549000178522,
+      "total": 0.03810563800016098,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.006677287999991677,
+      "work": 0.008416869000029692,
+      "draw": 0.01671793700006674,
+      "total": 0.03181209400008811,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.006504312999823014,
+      "work": 0.007910690000244358,
+      "draw": 0.01658336899981805,
+      "total": 0.03099837199988542,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.006790752000597422,
+      "work": 0.008405453999330348,
+      "draw": 0.01701494200005982,
+      "total": 0.03221114799998759,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.0071663049993730965,
+      "work": 0.008890246000191837,
+      "draw": 0.017689432999759447,
+      "total": 0.03374598399932438,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.007864070999858086,
+      "work": 0.009892686999592115,
+      "draw": 0.021707398999751604,
+      "total": 0.039464156999201805,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.007903587000328116,
+      "work": 0.009976516000278934,
+      "draw": 0.01987679199919512,
+      "total": 0.03775689499980217,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.006749363000380981,
+      "work": 0.008504168999934336,
+      "draw": 0.01758397200046602,
+      "total": 0.03283750400078134,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.007858174999455514,
+      "work": 0.01025533899974107,
+      "draw": 0.020258310000826896,
+      "total": 0.03837182400002348,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.08496823299992684,
+      "work": 0.054727779000131704,
+      "draw": 0.00711864400000195,
+      "total": 0.1468146560000605,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07025737499952811,
+      "work": 0.054665349000060814,
+      "draw": 0.005368973000258848,
+      "total": 0.13029169699984777,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.0699622759993872,
+      "work": 0.05288904500048375,
+      "draw": 0.0053557450000880635,
+      "total": 0.128207065999959,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07524674399974174,
+      "work": 0.05617280800015578,
+      "draw": 0.0060032979999959935,
+      "total": 0.13742284999989351,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07041503300024488,
+      "work": 0.05232140899988735,
+      "draw": 0.00573143500059814,
+      "total": 0.12846787700073037,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.0822204830001283,
+      "work": 0.054186700000173005,
+      "draw": 0.006282090000240714,
+      "total": 0.14268927300054202,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.08325609599978634,
+      "work": 0.054713141999855,
+      "draw": 0.006436851000216848,
+      "total": 0.14440608899985818,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.08256510199953482,
+      "work": 0.05390649000037229,
+      "draw": 0.00663663099931,
+      "total": 0.1431082229992171,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07171178499993403,
+      "work": 0.05545349499971053,
+      "draw": 0.0055254920007428154,
+      "total": 0.13269077200038737,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.08452659100021265,
+      "work": 1.7371956999995746,
+      "draw": 0.004996489999939513,
+      "total": 1.8267187809997267,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.0692970369991599,
+      "work": 1.7012850490000346,
+      "draw": 0.005100845000015397,
+      "total": 1.77568293099921,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07154467100008333,
+      "work": 1.631558443999893,
+      "draw": 0.004371113999695808,
+      "total": 1.707474228999672,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07235645599939744,
+      "work": 1.6524672969999301,
+      "draw": 0.004555295000500337,
+      "total": 1.729379047999828,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06868838599984883,
+      "work": 1.6802832900002613,
+      "draw": 0.005443285999717773,
+      "total": 1.754414961999828,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.08324118800010183,
+      "work": 1.6899183319992517,
+      "draw": 0.004935421000482165,
+      "total": 1.7780949409998357,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.08113955199951306,
+      "work": 1.6441670849999355,
+      "draw": 0.004940843000440509,
+      "total": 1.730247479999889,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.0806166510001276,
+      "work": 1.6730082900003254,
+      "draw": 0.00433724100003019,
+      "total": 1.7579621820004832,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.08246490500005166,
+      "work": 1.6919427659995563,
+      "draw": 0.0051813480004057055,
+      "total": 1.7795890190000136,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ]
+   },
+   "held_ticks": {
+    "mpl": [
+     {
+      "build": 0.02119448099983856,
+      "work": 0.30962195200027054,
+      "draw": 0.01347096799963765,
+      "total": 0.34428740099974675,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.015624257000126818,
+      "work": 0.2509039260003192,
+      "draw": 0.011165889999574574,
+      "total": 0.2776940730000206,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.015816140999959316,
+      "work": 0.25977424399934534,
+      "draw": 0.011365459000444389,
+      "total": 0.28695584399974905,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.0161605570001484,
+      "work": 0.2683457859993723,
+      "draw": 0.011376931000086188,
+      "total": 0.2958832739996069,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.019168077999893285,
+      "work": 0.2957952409997233,
+      "draw": 0.013569503999860899,
+      "total": 0.3285328229994775,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.018789429000207747,
+      "work": 0.2924551950000023,
+      "draw": 0.012674059999881138,
+      "total": 0.32391868400009116,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.01714374699986365,
+      "work": 0.26996002400028374,
+      "draw": 0.012473361999582266,
+      "total": 0.29957713299972966,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.01955059700048878,
+      "work": 0.3051204929997766,
+      "draw": 0.013507173000107286,
+      "total": 0.3381782630003727,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.016265420999843627,
+      "work": 0.25886741599970264,
+      "draw": 0.01157436100038467,
+      "total": 0.28670719799993094,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.0751461650006604,
+      "work": 0.03011375899950508,
+      "draw": 0.0010567550007181126,
+      "total": 0.1063166790008836,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.08590413199999603,
+      "work": 0.039806322000004,
+      "draw": 0.0013617429995065322,
+      "total": 0.12707219699950656,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.07899924800040026,
+      "work": 0.03420372599975963,
+      "draw": 0.0011959490002482198,
+      "total": 0.1143989230004081,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.07774586200048361,
+      "work": 0.02941993799959164,
+      "draw": 0.0010409590004201164,
+      "total": 0.10820675900049537,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.07664684700012003,
+      "work": 0.03314624999984517,
+      "draw": 0.0011988280002697138,
+      "total": 0.11099192500023491,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.07218971000020247,
+      "work": 0.029478287000529235,
+      "draw": 0.0010791129998324323,
+      "total": 0.10274711000056413,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.08777371399992262,
+      "work": 0.03967144499983988,
+      "draw": 0.0013876169996365206,
+      "total": 0.12883277599939902,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.0726953310004319,
+      "work": 0.029623965999235224,
+      "draw": 0.0010417690000394941,
+      "total": 0.10336106599970663,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.07858909900005528,
+      "work": 0.03279819999988831,
+      "draw": 0.0011874380006702268,
+      "total": 0.11257473700061382,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.07374714100023994,
+      "work": 0.028956969999853754,
+      "draw": 0.0011657790000754176,
+      "total": 0.10386989000016911,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     },
+     {
+      "build": 0.08652508799968928,
+      "work": 0.03716382299990073,
+      "draw": 0.0014590589998988435,
+      "total": 0.12514796999948885,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     },
+     {
+      "build": 0.07175428300070053,
+      "work": 0.02817260499978147,
+      "draw": 0.0010084030000143684,
+      "total": 0.10093529100049636,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     },
+     {
+      "build": 0.07170515999951022,
+      "work": 0.029597768000712676,
+      "draw": 0.0011436249997132109,
+      "total": 0.1024465529999361,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     },
+     {
+      "build": 0.0780747019998671,
+      "work": 0.03257772000051773,
+      "draw": 0.0012323459995968733,
+      "total": 0.1118847679999817,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     },
+     {
+      "build": 0.08396747599999799,
+      "work": 0.03619722800067393,
+      "draw": 0.0014411859992833342,
+      "total": 0.12160588999995525,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     },
+     {
+      "build": 0.07729463499981648,
+      "work": 0.03126894100023492,
+      "draw": 0.0011965280000367784,
+      "total": 0.10976010400008818,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     },
+     {
+      "build": 0.08368343700021796,
+      "work": 0.0356509269995513,
+      "draw": 0.0013270879999254248,
+      "total": 0.12066145199969469,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     },
+     {
+      "build": 0.08600944699992397,
+      "work": 0.037008317000072566,
+      "draw": 0.0014759430005142349,
+      "total": 0.12449370700051077,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "efd84875b67845cdcc5bc4d0b08a20aabf37f9e783df6bdfedb4474e13c88b81"
+     }
+    ]
+   }
+  }
+ }
+}

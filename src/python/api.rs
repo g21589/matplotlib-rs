@@ -2123,11 +2123,9 @@ impl PyAxes {
             Scale::Linear | Scale::Custom { .. } => {}
         }
         // The Python layer applies the scale to shared axes and autoscales.
-        self.with(|a, _| {
-            let ax = a.axis_mut(x);
-            ax.set_scale(sc);
-            ax.reset_ticks();
-        })
+        // (As in matplotlib, the ticks stay: their transforms follow the
+        // scale.)
+        self.with(|a, _| a.axis_mut(x).set_scale(sc))
     }
 
     fn get_scale(&self, axis: &str) -> PyResult<String> {
@@ -2573,8 +2571,8 @@ impl PyAxes {
     /// Update ticks and return the tick label handles (label1 and label2 of
     /// each tick), like `get_ticklabels(minor, which)`; `visible_only`
     /// filters like matplotlib.
-    #[pyo3(signature = (axis, which="major", visible_only=true, count=None))]
-    fn get_ticklabels(&self, axis: &str, which: &str, visible_only: bool, count: Option<usize>) -> PyResult<Vec<PyText>> {
+    #[pyo3(signature = (axis, which="major", visible_only=true))]
+    fn get_ticklabels(&self, axis: &str, which: &str, visible_only: bool) -> PyResult<Vec<PyText>> {
         let x = axis_of(axis)?;
         self.unstaled(|a, ctx| {
             let tc = a.trans_ctx(ctx);
@@ -2597,13 +2595,13 @@ impl PyAxes {
                 out.extend(l2);
             };
             if which == "major" || which == "both" {
-                let n = ax.get_majorticklocs(&ac).len().max(count.unwrap_or(0));
+                let n = ax.get_majorticklocs(&ac).len();
                 ax.ensure_major_ticks(n);
                 let t = ax.major_ticks.clone().unwrap_or_default();
                 collect(&t, n);
             }
             if which == "minor" || which == "both" {
-                let n = ax.get_minorticklocs(&ac).len().max(count.unwrap_or(0));
+                let n = ax.get_minorticklocs(&ac).len();
                 ax.ensure_minor_ticks(n);
                 let t = ax.minor_ticks.clone().unwrap_or_default();
                 collect(&t, n);
@@ -2612,84 +2610,100 @@ impl PyAxes {
         })
     }
 
-    /// Update the ticks (as `get_ticklabels` does) and return a fingerprint
-    /// of the tick objects: their identities and states.  Equal fingerprints
-    /// mean the tick handles and everything about them are unchanged.
-    #[pyo3(signature = (axis, major=true, count=None))]
-    fn ticks_signature(&self, axis: &str, major: bool, count: Option<usize>) -> PyResult<u64> {
-        use std::hash::{Hash, Hasher};
+    /// `Axis._update_ticks()`: move and label the ticks for the current
+    /// view limits.  Returns `ticks_gen`.
+    fn update_ticks(&self, axis: &str) -> PyResult<u64> {
         let x = axis_of(axis)?;
         self.unstaled(|a, ctx| {
             let tc = a.trans_ctx(ctx);
             let ac = a.axis_ctx(x, &tc, ctx);
             let ax = if x { &mut a.xaxis } else { &mut a.yaxis };
             ax.update_ticks(&ac);
-            let (n, ticks) = if major {
-                let n = ax.get_majorticklocs(&ac).len().max(count.unwrap_or(0));
-                ax.ensure_major_ticks(n);
-                (n, ax.major_ticks.clone().unwrap_or_default())
-            } else {
-                let n = ax.get_minorticklocs(&ac).len().max(count.unwrap_or(0));
-                ax.ensure_minor_ticks(n);
-                (n, ax.minor_ticks.clone().unwrap_or_default())
-            };
+            ax.ticks_gen
+        })
+    }
+
+    /// The number of times the ticks of the axis have been moved or
+    /// relabelled (see `Axis::ticks_gen`).
+    fn ticks_gen(&self, axis: &str) -> PyResult<u64> {
+        let x = axis_of(axis)?;
+        self.with(|a, _| a.axis(x).ticks_gen)
+    }
+
+    /// matplotlib's `majorTicks[:count]` (`minorTicks[:count]` for `major`
+    /// false; `count` None: the whole list): made with one tick on first
+    /// use and grown to `count` ticks as `get_major_ticks(count)` does.
+    /// Like these it neither moves nor labels the ticks (`update_ticks`
+    /// does) and leaves the view limits alone.  Returns a fingerprint of the
+    /// ticks (which ticks they are: the artists of a tick are never
+    /// replaced), the `ticks_gen` of the axis and, unless the fingerprint is
+    /// `known`, the label1s, label2s, tick1lines, tick2lines and gridlines of
+    /// the ticks.
+    #[allow(clippy::type_complexity)]
+    #[pyo3(signature = (axis, major=true, count=None, known=None))]
+    fn tick_list(
+        &self,
+        axis: &str,
+        major: bool,
+        count: Option<usize>,
+        known: Option<u64>,
+    ) -> PyResult<(u64, u64, Option<(Vec<PyText>, Vec<PyText>, Vec<PyLine2D>, Vec<PyLine2D>, Vec<PyLine2D>)>)> {
+        use std::hash::{Hash, Hasher};
+        let x = axis_of(axis)?;
+        self.with(|a, _| {
+            let ax = a.axis_mut(x);
+            let gen = ax.ticks_gen;
+            let ticks: &[crate::mpl::axis::Tick] = ax.tick_list(major, count);
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            n.hash(&mut h);
-            for t in ticks.iter().take(n) {
-                for p in [&t.label1, &t.label2] {
-                    (Arc::as_ptr(p) as usize).hash(&mut h);
-                    super::model::state_hash(&*p.lk()).hash(&mut h);
-                }
-                for p in [&t.tick1line, &t.tick2line, &t.gridline] {
-                    (Arc::as_ptr(p) as usize).hash(&mut h);
-                    super::model::state_hash(&*p.lk()).hash(&mut h);
-                }
+            ticks.len().hash(&mut h);
+            for t in ticks {
+                (Arc::as_ptr(&t.label1) as usize).hash(&mut h);
             }
-            h.finish()
+            let sig = h.finish();
+            if known == Some(sig) {
+                return (sig, gen, None);
+            }
+            let text = |f: fn(&crate::mpl::axis::Tick) -> &Shared<Text>| -> Vec<PyText> {
+                ticks.iter().map(|t| PyText { inner: f(t).clone() }).collect()
+            };
+            let line = |f: fn(&crate::mpl::axis::Tick) -> &Shared<crate::mpl::lines::Line2D>| -> Vec<PyLine2D> {
+                ticks.iter().map(|t| PyLine2D { inner: f(t).clone() }).collect()
+            };
+            (sig, gen, Some((text(|t| &t.label1), text(|t| &t.label2), line(|t| &t.tick1line),
+                             line(|t| &t.tick2line), line(|t| &t.gridline))))
         })
     }
 
-    /// Tick line handles (tick1line, tick2line per tick).
-    #[pyo3(signature = (axis, minor=false, count=None))]
-    fn get_ticklines(&self, axis: &str, minor: bool, count: Option<usize>) -> PyResult<Vec<PyLine2D>> {
+    /// `Tick.get_loc()` of the tick whose label1 is `label1` (at index `idx`
+    /// when unchanged): its location and whether `update_position` has set
+    /// it; None for a tick no longer in the tick lists of the axis.
+    fn tick_loc(&self, axis: &str, major: bool, idx: usize, label1: PyRef<'_, PyText>) -> PyResult<Option<(f64, bool)>> {
         let x = axis_of(axis)?;
-        self.unstaled(|a, ctx| {
-            let tc = a.trans_ctx(ctx);
-            let ac = a.axis_ctx(x, &tc, ctx);
-            let ax = if x { &mut a.xaxis } else { &mut a.yaxis };
-            let n = if minor { ax.get_minorticklocs(&ac).len().max(count.unwrap_or(0)) } else { ax.get_majorticklocs(&ac).len().max(count.unwrap_or(0)) };
-            let ticks = if minor {
-                ax.ensure_minor_ticks(n);
-                ax.minor_ticks.clone().unwrap_or_default()
-            } else {
-                ax.ensure_major_ticks(n);
-                ax.major_ticks.clone().unwrap_or_default()
-            };
-            let mut out = Vec::new();
-            for t in ticks.iter().take(n) {
-                out.push(PyLine2D { inner: t.tick1line.clone() });
-                out.push(PyLine2D { inner: t.tick2line.clone() });
+        self.with(|a, _| a.axis_mut(x).find_tick_mut(major, idx, &label1.inner).map(|t| (t.loc, t.positioned)))
+    }
+
+    /// `Tick.update_position(loc)` of the tick whose label1 is `label1` (at
+    /// index `idx` when unchanged); false for a tick no longer in the tick
+    /// lists of the axis.
+    fn tick_update_position(&self, axis: &str, major: bool, idx: usize, label1: PyRef<'_, PyText>, loc: f64) -> PyResult<bool> {
+        let x = axis_of(axis)?;
+        self.with(|a, _| match a.axis_mut(x).find_tick_mut(major, idx, &label1.inner) {
+            Some(t) => {
+                t.update_position(loc);
+                true
             }
-            out
+            None => false,
         })
     }
 
-    #[pyo3(signature = (axis, minor=false, count=None))]
-    fn get_gridlines(&self, axis: &str, minor: bool, count: Option<usize>) -> PyResult<Vec<PyLine2D>> {
+    /// `update_position(loc)` of the first major or minor ticks, one for each
+    /// location of `locs` (the list is grown to that many ticks).
+    fn tick_list_update_positions(&self, axis: &str, major: bool, locs: Vec<f64>) -> PyResult<()> {
         let x = axis_of(axis)?;
-        self.unstaled(|a, ctx| {
-            let tc = a.trans_ctx(ctx);
-            let ac = a.axis_ctx(x, &tc, ctx);
-            let ax = if x { &mut a.xaxis } else { &mut a.yaxis };
-            let n = if minor { ax.get_minorticklocs(&ac).len().max(count.unwrap_or(0)) } else { ax.get_majorticklocs(&ac).len().max(count.unwrap_or(0)) };
-            let ticks = if minor {
-                ax.ensure_minor_ticks(n);
-                ax.minor_ticks.clone().unwrap_or_default()
-            } else {
-                ax.ensure_major_ticks(n);
-                ax.major_ticks.clone().unwrap_or_default()
-            };
-            ticks.iter().take(n).map(|t| PyLine2D { inner: t.gridline.clone() }).collect()
+        self.with(|a, _| {
+            for (t, &loc) in a.axis_mut(x).tick_list(major, Some(locs.len())).iter_mut().zip(&locs) {
+                t.update_position(loc);
+            }
         })
     }
 
@@ -3036,15 +3050,18 @@ impl PyAxes {
     /// What a draw sets on the titles, the axis labels and the offset texts
     /// of this axes (for `_rs_after_draw`): the positions of the title, the
     /// left and right titles, the x and y labels and the x and y offset
-    /// texts as 14 floats, then the x and y offset strings.
-    fn drawn_text_state(&self) -> PyResult<(Vec<f64>, String, String)> {
+    /// texts as 14 floats, then the x and y offset strings, then the
+    /// `ticks_gen` of the x and y axes.
+    #[allow(clippy::type_complexity)]
+    fn drawn_text_state(&self) -> PyResult<(Vec<f64>, String, String, (u64, u64))> {
         let read = |a: &mut Axes| {
             let mut xy = Vec::with_capacity(14);
             for t in [&a.title, &a.left_title, &a.right_title, &a.xaxis.label, &a.yaxis.label, &a.xaxis.offset_text, &a.yaxis.offset_text] {
                 let t = t.lk();
                 xy.extend([t.x, t.y]);
             }
-            (xy, a.xaxis.offset_text.lk().text.clone(), a.yaxis.offset_text.lk().text.clone())
+            (xy, a.xaxis.offset_text.lk().text.clone(), a.yaxis.offset_text.lk().text.clone(),
+             (a.xaxis.ticks_gen, a.yaxis.ticks_gen))
         };
         if let Some(mut l) = self.lent() {
             return Ok(read(l.axes()));

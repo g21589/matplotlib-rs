@@ -100,12 +100,16 @@ def _rs_attach(ax, a):
 def _rs_after_draw(axs, children=True):
     """Mirror what the native draw of the axes *axs* (and their child axes,
     with *children*) changed in their Python texts: the positions of the
-    titles (``_update_title_position``) and of the axis labels, and the
-    offset texts (as matplotlib's ``Axis.draw`` sets them)."""
+    titles (``_update_title_position``) and of the axis labels, the offset
+    texts (as matplotlib's ``Axis.draw`` sets them) and the tick labels."""
     for ax in axs:
         if _rs_py_drawn(ax):
             continue
-        xy, xoffset, yoffset = ax._rs.drawn_text_state()
+        xy, xoffset, yoffset, gens = ax._rs.drawn_text_state()
+        for axis, gen in zip((ax.xaxis, ax.yaxis), gens):
+            sync = getattr(axis, "_rs_sync_tick_views", None)
+            if sync is not None:
+                sync(gen)
         texts = (ax.title, ax._left_title, ax._right_title, ax.xaxis.label,
                  ax.yaxis.label, ax.xaxis.offsetText, ax.yaxis.offsetText)
         for i, t in enumerate(texts):
@@ -905,6 +909,11 @@ def _patch_axes_base(cls):
             for a in children._existing():
                 if isinstance(a, mtext.Text):
                     a._rs_keep_renderer()
+        for axis in self.__dict__.get("_axis_map", {}).values():
+            # (the views of the ticks that cla drops keep their locations)
+            forget = getattr(axis, "_rs_forget_ticks", None)
+            if forget is not None:
+                forget()
         rs.cla()
         orig_clear(self)
         if not _rs_py_drawn(self):
@@ -991,8 +1000,8 @@ def _patch_axes_base(cls):
         ``_rs_title_related``): the tight bbox of its x axis (on top) and y
         axis, when shown, unstales its view limits; it isn't drawn."""
         self._rs_sync_title_decorations()
-        # (from the Rust axis: Axis.get_ticks_position would unstale the
-        # view limits here, as it reads the ticks)
+        # (read from the Rust axis, as Axis.get_ticks_position reads it,
+        # without making views of the ticks)
         on_top = (self.__dict__["_rs"].axis_get("x", "ticks_position") in ("top", "unknown")
                   or self.xaxis.get_label_position() == "top")
         if (on_top and self.xaxis.get_visible()) or self.yaxis.get_visible():
