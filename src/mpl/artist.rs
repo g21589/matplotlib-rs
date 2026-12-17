@@ -515,6 +515,24 @@ pub fn parse_joinstyle(s: &str) -> LineJoin {
     }
 }
 
+/// The name of the cap style *c* (`CapStyle`), as `parse_capstyle` takes it.
+pub fn capstyle_name(c: LineCap) -> &'static str {
+    match c {
+        LineCap::Butt => "butt",
+        LineCap::Square => "projecting",
+        LineCap::Round => "round",
+    }
+}
+
+/// The name of the join style *j* (`JoinStyle`), as `parse_joinstyle` takes it.
+pub fn joinstyle_name(j: LineJoin) -> &'static str {
+    match j {
+        LineJoin::Miter | LineJoin::MiterRevert | LineJoin::MiterRound => "miter",
+        LineJoin::Round => "round",
+        LineJoin::Bevel => "bevel",
+    }
+}
+
 /// Shared, mutable artist storage (artists are referenced from Python
 /// handles as well as from their container).
 pub type Shared<T> = std::sync::Arc<std::sync::Mutex<T>>;

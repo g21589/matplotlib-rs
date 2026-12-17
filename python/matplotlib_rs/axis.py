@@ -942,11 +942,35 @@ class Axis(martist.Artist):
         if reset:
             self._rs_forget_ticks()  # (the Rust core resets the ticks)
         self.axes._rs.tick_params(self.axis_name, which, bool(reset), _rs_tick_kw(kwtrans))
+        if any(_rs_cycle_kw(kw) for kw in (self._major_tick_kw, self._minor_tick_kw)):
+            martist._CYCLE_AXES.add(self)
+        elif martist._CYCLE_AXES:
+            martist._CYCLE_AXES.discard(self)
         for t in list(self._text_cache.values()):
             t._rs_refresh()
         for ln in list(self._line_cache.values()):
             ln._rs_refresh()
         self.stale = True
+
+    def _rs_sync(self):
+        # (queued, see `artist._rs_cycle_changed`, when the colours of the
+        # property cycle change)
+        if self in martist._CYCLE_PENDING:
+            martist._CYCLE_PENDING.discard(self)
+            self._rs_cycle_sync()
+
+    def _rs_cycle_sync(self):
+        """Give the Rust axis again the colours of the tick parameters that
+        are entries of the property cycle (matplotlib's ticks resolve them
+        as they draw)."""
+        for which, kw in (("major", self._major_tick_kw), ("minor", self._minor_tick_kw)):
+            cycle = _rs_cycle_kw(kw)
+            if cycle:
+                self.axes._rs.tick_params(self.axis_name, which, False, _rs_tick_kw(cycle))
+        for t in list(self._text_cache.values()):
+            t._rs_refresh()
+        for ln in list(self._line_cache.values()):
+            ln._rs_refresh()
 
     def get_tick_params(self, which='major'):
         _api.check_in_list(['major', 'minor'], which=which)
@@ -1866,6 +1890,13 @@ def _rs_line_extra(props):
             if key in d:
                 out[key] = d[key]
     return out
+
+
+def _rs_cycle_kw(kw):
+    """The tick parameters of *kw* that are colours of the property cycle."""
+    return {k: v for k, v in kw.items()
+            if (k in ("color", "labelcolor") or k.startswith("grid_"))
+            and martist._is_cycle_color(v)}
 
 
 def _rs_tick_kw(kw):

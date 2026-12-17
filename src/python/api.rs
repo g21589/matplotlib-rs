@@ -1892,6 +1892,17 @@ impl PyArtistBatch {
         Ok(batch.slots[slot].set_facecolors(faces))
     }
 
+    /// Give the lines of slot *slot* the colours of the line *line* (see
+    /// `ArtistBatch::set_line_colors`); False if the slot has no lines.
+    fn set_line_colors(&self, slot: usize, line: &Bound<'_, PyLine2D>) -> PyResult<bool> {
+        let src = line.borrow().inner.lk().clone();
+        let mut batch = self.inner.lk();
+        if slot >= batch.slots.len() {
+            return err("no such slot");
+        }
+        Ok(batch.set_line_colors(slot, &src))
+    }
+
     /// The handles of the artists of slot *slot* (independent artists, as
     /// `copy_many` makes them).  They are not children of the Axes, which
     /// draws the batch, until `Axes.explode_batch`.

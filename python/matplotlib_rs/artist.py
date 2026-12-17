@@ -12,6 +12,7 @@ import re
 import sys
 import threading
 import warnings
+import weakref
 
 import numpy as np
 
@@ -190,26 +191,30 @@ def _sync_dirty(fig):
     if fig is None or fig._rs_drawing_depth:
         return
     dirty = fig._rs_dirty
+    # (one artist at a time: those not synced yet stay in the queue, so that
+    # one re-read during the sync of another (`_RsOwned._rs_refresh`) is
+    # synced first)
     while dirty:
-        items = list(dirty)
-        dirty.clear()
-        for a in items:
-            if a.get_figure(root=True) is not fig:
-                continue  # removed or moved since the last sync
-            # move the artist between native and Python drawing first; the
-            # state of artists drawn by Python is not mirrored
-            switch = a.__dict__.get("_rs_switch")
-            if switch is not None:
-                switch(a)
-            native = a.__dict__.get("_rs_native_in")
-            if native is False:
-                continue
-            if (native is None and not isinstance(a, _RsOwned)
-                    and isinstance(a.__dict__.get("_h"), _PLAIN_HANDLES)):
-                continue  # never handed to the Rust model
-            sync = getattr(a, "_rs_sync", None)
-            if sync is not None:
-                sync()
+        try:
+            a = dirty.pop()
+        except KeyError:  # (only dead references were left)
+            break
+        if a.get_figure(root=True) is not fig:
+            continue  # removed or moved since the last sync
+        # move the artist between native and Python drawing first; the
+        # state of artists drawn by Python is not mirrored
+        switch = a.__dict__.get("_rs_switch")
+        if switch is not None:
+            switch(a)
+        native = a.__dict__.get("_rs_native_in")
+        if native is False:
+            continue
+        if (native is None and not isinstance(a, _RsOwned)
+                and isinstance(a.__dict__.get("_h"), _PLAIN_HANDLES)):
+            continue  # never handed to the Rust model
+        sync = getattr(a, "_rs_sync", None)
+        if sync is not None:
+            sync()
 
 
 # Rust twins of plain lines, texts and patches: only those given to the Rust
@@ -294,6 +299,71 @@ def _rs_same(a, b):
         return bool(a == b)
     except Exception:
         return False
+
+
+# Colours given as entries of the property cycle ("C1") are resolved by
+# matplotlib as Text and Line2D draw (they keep the colour they are given),
+# by the Rust model as the artists are synced.  The artists with such
+# colours are synced again, before the next draw, when the colours of the
+# cycle change (see `_rcpush`), as are the axes whose tick parameters have
+# such colours (`axis.Axis._rs_cycle_sync`).
+_CYCLE_COLORED = weakref.WeakSet()
+_CYCLE_AXES = weakref.WeakSet()
+_CYCLE_PENDING = weakref.WeakSet()  # (axes to sync)
+_CN = re.compile(r"\AC[0-9]+\Z")
+
+
+def _is_cycle_color(c):
+    """Whether colour *c* (or ``(c, alpha)``) is an entry of the property
+    cycle, "CN"."""
+    if isinstance(c, tuple) and len(c) == 2:
+        c = c[0]
+    return isinstance(c, str) and c[:1] == "C" and _CN.match(c) is not None
+
+
+def _rs_cycle_colors(a, colors):
+    """Note whether *colors*, those of artist *a* its sync resolves, have
+    entries of the property cycle."""
+    try:
+        if any(map(_is_cycle_color, colors)):
+            _CYCLE_COLORED.add(a)
+        elif _CYCLE_COLORED:
+            _CYCLE_COLORED.discard(a)
+    except TypeError:  # (an unhashable artist)
+        pass
+
+
+_COLOR_ATTRS = ("_color", "_gapcolor", "_markeredgecolor", "_markerfacecolor",
+                "_markerfacecoloralt")
+
+
+def _rs_has_cycle_colors(a):
+    """Whether Text or Line2D *a* has colours of the property cycle (which
+    the artists drawn from it as a batch would not follow)."""
+    d = a.__dict__
+    return any(_is_cycle_color(d.get(k)) for k in _COLOR_ATTRS)
+
+
+def _rs_cycle_changed():
+    """The colours of the property cycle changed: see `_CYCLE_COLORED`."""
+    for a in list(_CYCLE_COLORED):
+        _DIRTY.add(a)
+    for axis in list(_CYCLE_AXES):
+        _CYCLE_PENDING.add(axis)
+        _DIRTY.add(axis)
+
+
+def _rs_color_read(raw, value):
+    """The colour a view of an artist of the Rust model keeps when it reads
+    the colour *value* there: its own colour *raw*, as it was given (e.g.
+    "C1"), if that is *value*."""
+    if raw is None or isinstance(value, str) or isinstance(raw, np.ndarray):
+        return value
+    from . import colors as mcolors
+    try:
+        return raw if mcolors.to_rgba(raw) == tuple(value) else value
+    except (ValueError, TypeError):
+        return value
 
 
 class _RsOwned:

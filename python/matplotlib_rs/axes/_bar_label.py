@@ -18,6 +18,7 @@ independently mutable Annotations, added to the Axes in order.
 import weakref
 
 from .. import _mplrs, cbook, text as mtext
+from ..artist import _rs_has_cycle_colors
 from .. import transforms as mtransforms
 from ._base_rs import _RsChildren, _rs_py_drawn
 
@@ -68,7 +69,8 @@ def _template(ax, a):
             or not isinstance(a.__dict__.get("_h"), _mplrs.Text)
             or type(a.__dict__.get("_transform")) is not mtransforms.IdentityTransform
             or a._renderer is not None
-            or a._remove_method != ax._children.remove):
+            or a._remove_method != ax._children.remove
+            or _rs_has_cycle_colors(a)):
         return None
     d = a.__dict__.copy()
     d.pop("_callbacks", None)  # (each copy creates its own on first use)

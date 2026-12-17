@@ -263,6 +263,39 @@ def _rs_detach(ax, a):
         rs.remove_child(a._h if a.__dict__.get("_rs_native_in") else a)
 
 
+class _BatchCycle:
+    """
+    The slots of a `_Pending` whose lines have colours of the property cycle
+    ("C1"), which matplotlib resolves as the lines draw: the batch has them
+    as its prototypes resolved them.  Synced, as the artists with such
+    colours are (see `.artist._rs_cycle_changed`), when the colours of the
+    cycle change: the prototypes resolve them anew, and the batch and the
+    handles made from it take them (all unchanged while the batch is not
+    exploded).  The artists created once the batch is exploded are synced
+    on their own (`_Pending._cycle_artists`).
+    """
+
+    def __init__(self, pending, slots):
+        self._pending = weakref.ref(pending)
+        self.slots = slots
+
+    def get_figure(self, root=True):
+        pending = self._pending()
+        axes = None if pending is None else pending._axref()
+        return None if axes is None else axes.get_figure(root=root)
+
+    def _rs_sync(self):
+        pending = self._pending()
+        if pending is None or pending.dead:
+            return
+        for s in self.slots:
+            if pending.exploded and pending.made[s] is not None:
+                continue
+            prototype = pending.slots[s]["prototype"]
+            prototype._h.set_many(prototype._rs_props())
+            pending.batch.set_line_colors(s, prototype._h)
+
+
 class _Pending:
     """
     The artists of a plotting call (the components of a boxplot), created
@@ -322,15 +355,36 @@ class _Pending:
         #: (slot, labels): the labels of the first artists of a slot (see
         #: `set_labels`)
         self.labels = None
+        #: the slots whose lines have colours of the property cycle (see
+        #: `_BatchCycle`)
+        self.cycle = None
+        cycle = [s for s, slot in enumerate(slots)
+                 if martist._rs_has_cycle_colors(slot["prototype"])]
+        if cycle:
+            self.cycle = _BatchCycle(self, cycle)
+            martist._CYCLE_COLORED.add(self.cycle)
 
     def __len__(self):
         return self.n * len(self.slots)
+
+    def _cycle_artists(self, s):
+        """Note the artists created for slot *s* once the batch is exploded:
+        on their own, they are synced again when the colours of the
+        property cycle change, as other artists with such colours."""
+        made = self.made[s]
+        cycle = self.cycle
+        if made is not None and cycle is not None and s in cycle.slots:
+            for a in made:
+                martist._CYCLE_COLORED.add(a)
 
     def explode(self):
         """Hand the Rust axes the handles of the artists instead of the batch."""
         if self.exploded:
             return
         self.exploded = True
+        if self.cycle is not None:
+            for s in self.cycle.slots:
+                self._cycle_artists(s)
         children = self.axes._children
         if isinstance(children, _RsChildren) and self in children._packed:
             children._packed.remove(self)
@@ -354,6 +408,8 @@ class _Pending:
             made = self.made[s] = self.slots[s]["make"](
                 self.batch.handles(s), self._switch, self.dead)
             self._dress(s, made)
+            if self.exploded:
+                self._cycle_artists(s)
         return made
 
     def _dress(self, s, made, stand_in=False):

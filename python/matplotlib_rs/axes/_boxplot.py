@@ -135,6 +135,10 @@ class _BoxplotArtists:
         a._remove_method = self.axes._children.remove
         a._rs_native_in = True
         a._rs_switch = self.switch
+        if prototype in artist._CYCLE_COLORED:
+            # (its colours of the property cycle are resolved anew when they
+            # change, as its prototype's would be: see artist._rs_cycle_colors)
+            artist._CYCLE_COLORED.add(a)
         # State is already installed in the native handle. Future mutations
         # use the same dirty/switch machinery as conventionally added artists.
         list.append(self.axes._children, a)

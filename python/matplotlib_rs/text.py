@@ -496,7 +496,9 @@ class Text(Artist):
             artist._DIRTY.discard(self)
         d["text"] = text
         d["wrap"] = False
-        d["color"] = mcolors.to_rgba(self.get_color())
+        color = self.get_color()
+        d["color"] = mcolors.to_rgba(color)
+        artist._rs_cycle_colors(self, (color,))
         d["fontproperties"] = _rs_fontprops(self._fontproperties)
         d["ha"] = self._horizontalalignment
         d["va"] = self._verticalalignment
@@ -2447,7 +2449,7 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
             self._x = x
         if first or y != d.get("_y"):
             self._y = y
-        self._color = g("color")
+        self._color = artist._rs_color_read(None if first else d.get("_color"), g("color"))
         fam, style, variant, weight, stretch, size, fname, mff = g("fontproperties")
         self._fontproperties = FontProperties(
             family=fam, style=style, variant=variant, weight=weight,

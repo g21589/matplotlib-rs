@@ -982,6 +982,9 @@ class Line2D(Artist):
         d["markeredgecolor"] = _rs_color(self._markeredgecolor)
         d["markerfacecolor"] = _rs_color(self._markerfacecolor)
         d["markerfacecoloralt"] = _rs_color(self._markerfacecoloralt)
+        _martist._rs_cycle_colors(self, (
+            self._color, self._gapcolor, self._markeredgecolor, self._markerfacecolor,
+            self._markerfacecoloralt))
         d["antialiased"] = bool(self._antialiased)
         d["drawstyle"] = self._drawstyle if self._drawstyle != "steps" else "steps-pre"
         d["markevery"] = _rs_markevery(self._markevery, len(d["xdata"]))
@@ -1862,16 +1865,24 @@ class _RsLine2D(_martist._RsOwned, _martist._RsOwnedTransformMixin, Line2D):
             self.set_linestyle(g("linestyle"))
         except (ValueError, TypeError):
             pass
-        self.set_color(g("color"))
+        own = self.__dict__.get
+        keep = _martist._rs_color_read
+        self.set_color(keep(own("_color"), g("color")))
+        self._gapcolor = keep(own("_gapcolor"), g("gapcolor"))
+        dash_cap, solid_cap, dash_join, solid_join = g("styles")
+        self.set_dash_capstyle(dash_cap)
+        self.set_solid_capstyle(solid_cap)
+        self.set_dash_joinstyle(dash_join)
+        self.set_solid_joinstyle(solid_join)
         m = g("marker")
         fs = g("fillstyle")
         if m != "path":
             self._marker = MarkerStyle(_RS_NAMED_MARKERS.get(m, m), fs)
         self.set_markersize(g("markersize"))
         self.set_markeredgewidth(g("markeredgewidth"))
-        self.set_markeredgecolor(g("markeredgecolor"))
-        self.set_markerfacecolor(g("markerfacecolor"))
-        self.set_markerfacecoloralt(g("markerfacecoloralt"))
+        self.set_markeredgecolor(keep(own("_markeredgecolor"), g("markeredgecolor")))
+        self.set_markerfacecolor(keep(own("_markerfacecolor"), g("markerfacecolor")))
+        self.set_markerfacecoloralt(keep(own("_markerfacecoloralt"), g("markerfacecoloralt")))
         self.set_drawstyle(g("drawstyle"))
         self._antialiased = g("antialiased")
         self._visible = g("visible")

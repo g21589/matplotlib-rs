@@ -68,7 +68,8 @@ def _eligible(ax, n):
 
 def _template(ax, prototype):
     """The attribute dict shared (by copy) by the copies of *prototype*."""
-    if not _rs_native(prototype) or prototype.get_mouseover():
+    if (not _rs_native(prototype) or prototype.get_mouseover()
+            or artist._rs_has_cycle_colors(prototype)):
         return None
     artist._DIRTY.discard(prototype)
     prototype._h.set_many(prototype._rs_props())

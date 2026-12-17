@@ -7,7 +7,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods, PyList, PyTuple, PyWeakrefReference};
 
 use crate::agg::pixfmt::Rgba;
-use crate::mpl::artist::{shared, ClipBoxSpec, Lock, Shared, TSpec};
+use crate::mpl::artist::{capstyle_name, joinstyle_name, shared, ClipBoxSpec, Lock, Shared, TSpec};
 use crate::mpl::colors::ColorSpec;
 use crate::mpl::fonts::{self, FontEntry, NumOrName};
 use crate::mpl::lines::{DrawStyle, Line2D};
@@ -353,6 +353,19 @@ fn line_get<'py>(py: Python<'py>, l: &mut Line2D, name: &str) -> PyResult<Bound<
         "transform" => tspec_to(py, &l.base.transform)?,
         "sketch_params" => l.base.sketch.into_pyobject(py)?.into_any(),
         "path_effects" => super::effects::effects_to(py, &l.base.path_effects)?,
+        "gapcolor" => match l.gapcolor {
+            Some(c) => colorspec_py(py, c)?,
+            None => py.None().into_bound(py),
+        },
+        // (dash_capstyle, solid_capstyle, dash_joinstyle, solid_joinstyle)
+        "styles" => (
+            capstyle_name(l.dash_capstyle),
+            capstyle_name(l.solid_capstyle),
+            joinstyle_name(l.dash_joinstyle),
+            joinstyle_name(l.solid_joinstyle),
+        )
+            .into_pyobject(py)?
+            .into_any(),
         _ => return Err(PyKeyError::new_err(format!("Line2D has no property {name:?}"))),
     })
 }
