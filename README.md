@@ -28,7 +28,7 @@ import matplotlib.pyplot as plt   # your existing code, unchanged
 - **[Grouped boxplots](#grouped-boxplots-from-summary-statistics).** Draw boxes from summary statistics with a shared fill per group and a vertical label for every box.
 - **Drop-in replacement.** It implements the Matplotlib 3.11 API, both `pyplot` and the object-oriented interface. A single call makes `import matplotlib` and `import mpl_toolkits` load matplotlib-rs. You can also run an unmodified script with `python -m matplotlib_rs script.py`.
 - **Identical output.** In every test case, PNG output is pixel-identical to Matplotlib 3.11.2, and SVG, PDF and EPS output matches the reference content.
-- **Fast.** A bar chart with 20,000 bars is built and drawn 77× faster than with Matplotlib. A typical 2 × 2 figure with legends saves 6–7× faster, and 50,000 boxplots draw over 300× faster. Rasterization, colormapping, resampling, histograms, contours and PNG compression all run on multiple threads.
+- **Fast.** A bar chart with 20,000 bars is built and drawn about 300× faster than with Matplotlib. A typical 2 × 2 figure with legends saves 7.7× faster, and 50,000 boxplots draw over 300× faster. Rasterization, colormapping, resampling, histograms, contours and PNG compression all run on multiple threads.
 - **Only NumPy.** You don't need Pillow, kiwisolver or ContourPy. Image files are read and written in Rust. The Rust ports of kiwi and of ContourPy's default algorithm, and the bundled qhull, reproduce the original results bit for bit.
 - **Checked before every release.** A release goes out only after the full CI suite passes, every wheel works in a clean environment that has only NumPy, and a performance check passes.
 
@@ -133,25 +133,25 @@ These are local medians of five runs against commit `8605cec` with identical RGB
 
 ## Performance
 
-These timings compare matplotlib-rs 0.0.7 with Matplotlib 3.11.2. Every run checks that the two canvases are pixel-identical. Chart timings include creating the figure and drawing it for the first time.
+These timings compare matplotlib-rs (December 2026, after 0.1.2) with Matplotlib 3.11.2. Every run checks that the two canvases are pixel-identical. Chart timings include creating the figure and drawing it for the first time.
 
-| Workload | Matplotlib 3.11.2 | matplotlib-rs 0.0.7 | Speedup |
+| Workload | Matplotlib 3.11.2 | matplotlib-rs | Speedup |
 | --- | ---: | ---: | ---: |
-| 2 × 2 figure, four legends at `loc="best"`, `tight_layout`, save as PNG | 176.2 ms | **26.1 ms** | 6.8× |
-| Bar chart, 20,000 bars | 9.355 s | **0.121 s** | 77× |
-| Histogram, 2,000,000 values in 10,000 bins | 4.454 s | **0.082 s** | 54× |
-| Boxplot, 1,000 boxes × 200 values | 3.519 s | **0.077 s** | 46× |
-| `imshow`, 4000 × 4000 image | 1.550 s | **0.232 s** | 6.7× |
-| Histogram, 10,000,000 values | 0.265 s | **0.053 s** | 5.0× |
-| `hist2d`, 2,000,000 points | 0.519 s | **0.124 s** | 4.2× |
-| Scatter, 200,000 points with per-point size and color | 2.286 s | **0.736 s** | 3.1× |
-| `contourf`, 1000 × 1000 grid | 1.113 s | **0.422 s** | 2.6× |
-| Line, 1,000,000 points | 0.127 s | 0.118 s | 1.1× |
-| Pie, 500 wedges | 0.281 s | 0.285 s | 1.0× |
+| 2 × 2 figure, four legends at `loc="best"`, `tight_layout`, save as PNG | 152.6 ms | **19.8 ms** | 7.7× |
+| Bar chart, 20,000 bars | 7.294 s | **0.024 s** | 305× |
+| Histogram, 2,000,000 values in 10,000 bins | 3.628 s | **0.032 s** | 114× |
+| Boxplot, 1,000 boxes × 200 values | 2.962 s | **0.047 s** | 63× |
+| `hist2d`, 2,000,000 points | 0.328 s | **0.063 s** | 5.2× |
+| Pie, 500 wedges | 0.221 s | **0.044 s** | 5.1× |
+| Histogram, 10,000,000 values | 0.209 s | **0.043 s** | 4.9× |
+| Scatter, 200,000 points with per-point size and color | 1.773 s | **0.462 s** | 3.8× |
+| `imshow`, 4000 × 4000 image | 0.659 s | **0.187 s** | 3.5× |
+| `contourf`, 1000 × 1000 grid | 0.928 s | **0.342 s** | 2.7× |
+| Line, 1,000,000 points | 0.115 s | **0.073 s** | 1.6× |
 
-Each value is the median of five fresh processes on a 4-vCPU Intel Xeon VM at 2.10 GHz, running Linux x86_64, CPython 3.13 and NumPy 2.5.3. Your results will depend on your hardware and workload.
+Each value is the median of five fresh processes on a 4-vCPU Intel Xeon VM at 2.30 GHz, running Linux x86_64, CPython 3.13 and NumPy 2.3.5. Your results will depend on your hardware and workload.
 
-The biggest gains come where Matplotlib creates one Python object per element, such as bars, histogram bins and boxes, and from multi-threaded image, colormap, contour and path-collection work. Where Matplotlib already does the work in C++, for example simplifying long lines, the two are about even.
+The biggest gains come where Matplotlib creates one Python object per element, such as bars, histogram bins and boxes, and from multi-threaded image, colormap, contour and path-collection work. Where Matplotlib already does the work in C++, for example simplifying long lines, the gain is smallest.
 
 **Large boxplots.** A single `boxplot` call with 50,000 boxes takes 158.5 s to build and draw in Matplotlib and 0.53 s in matplotlib-rs, 301× faster. Peak memory falls from 4,123 MiB to 211 MiB. matplotlib-rs creates the `Line2D` and `PathPatch` artists only when your code reads them, and they behave like ordinary artists. These figures come from 0.0.6, as the median of five runs; Matplotlib was run once.
 
@@ -169,6 +169,7 @@ The biggest gains come where Matplotlib creates one Python object per element, s
 
 The reports below give the methodology, per-round data, raw JSON and limitations. They are currently written in Traditional Chinese.
 
+- [The table above, with all 24 chart types (December 2026)][bench-readme]
 - [24 chart types with large data][bench-basic]
 - [Collections, pies, violins, fills, bar labels and lazy artists in layouts][bench-fills-labels]
 - [Lazy plot lines and the best place of legends][bench-lazy-lines]
@@ -181,7 +182,7 @@ To reproduce the benchmarks, install the reference Matplotlib from `requirements
 
 ```bash
 python tests/bench/grouped_bxp.py --groups 900 --boxes 6
-python tests/bench/basic_charts.py --rounds 3
+python tests/bench/basic_charts.py --rounds 5
 python tests/bench/lazy_lines.py --rounds 5
 python tests/bench/legends.py --rounds 5
 python tests/bench/boxplot_lazy.py --boxes 5400 50000 --rounds 5 --mpl
@@ -297,7 +298,7 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 - **Fonts with embedded bitmaps.** Many Windows fonts (such as Calibri and Courier New) and CJK fonts contain bitmaps for some pixel sizes. At those sizes FreeType loads bitmap glyphs, and Matplotlib 3.11.2 loses that text in Agg output, because it moves each glyph with a transform that FreeType applies to outlines only. matplotlib-rs draws the outlines there. The `FT2Font` API (`set_size`, `load_glyph`, `set_text`, `_layout`) uses the bitmaps as FreeType does.
 - **Embedded images.** Images embedded in SVG and PDF files are compressed by matplotlib-rs rather than Pillow. Their bytes differ from Matplotlib's files, but they decode to the same pixels.
 - **Image codecs.** AVIF and palette TIFF files can't be read. JPEG and AVIF use different codecs from Pillow, so their output isn't guaranteed to be identical. For images with more than 256 colors, GIF palettes differ from Pillow's, and file sizes differ by 1–25%.
-- **Pie charts and violin plots** gain less than bar charts. Pie charts still create one Python object per wedge, and violin plots spend most of their time in the density estimate, whose exponential and sums still come from NumPy.
+- **Pie charts and violin plots** gain less than bar charts: they build and draw about 5× and 3× faster than in Matplotlib. Pie charts still create one Python object per wedge. Violin plots spend about half their time in the density estimate, whose exponentials and sums come from NumPy so that the results are bit-identical.
 - **Pickling.** Artists and figures can't be pickled or deep-copied yet, nor can the transforms and tickers of an Axes: their state lives partly in the Rust core, and `pickle.dumps(fig)` raises `TypeError`. Colormaps, norms, `rcParams`, and transforms, paths and tickers that belong to no figure pickle as in Matplotlib.
 - **Module names.** After `install()`, `import matplotlib` gives matplotlib-rs's modules, whose classes keep their own module names. A default repr therefore reads `<matplotlib_rs.ticker.AutoLocator object at ...>` rather than `<matplotlib.ticker.AutoLocator object at ...>`, and so does text that prints it (one gallery figure does).
 - **Idle worker threads.** After the first parallel draw, a process keeps `MPLRS_THREADS - 1` idle worker threads. Forked child processes start their own.
@@ -446,6 +447,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [mplrc]: https://github.com/g21589/matplotlib-rs/blob/HEAD/tests/mplrc/matplotlibrc
 [compare]: https://github.com/g21589/matplotlib-rs/tree/HEAD/tests/compare
 [ci-doc]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/CI.md
+[bench-readme]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/readme-2026-12.md
 [bench-basic]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/basic-charts.md
 [bench-threads]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/threads-legends-lines.md
 [bench-lazy]: https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/benchmarks/boxplots-lazy.md
