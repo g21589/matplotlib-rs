@@ -255,7 +255,7 @@ matplotlib-rs provides everything Matplotlib normally installs alongside it:
 | Pillow (image files, images embedded in PDF and SVG, `PillowWriter`) | Image reading and writing is done in Rust (see [Image file formats](#image-file-formats)) |
 | fontTools, packaging | fontTools is needed only for Type 42 fonts. Version parsing is built in. |
 
-matplotlib-rs never imports Pillow, even if it's installed. You can still pass PIL images to functions such as `imshow`.
+matplotlib-rs never imports Pillow for its own work, even if it's installed. You can still pass PIL images to functions such as `imshow`. Because `import matplotlib` imports `PIL.Image` and `PIL.PngImagePlugin`, scripts written for Matplotlib may read them as attributes of `PIL` after only `import PIL`. After `install()`, matplotlib-rs imports those modules the first time a script reads them.
 
 ### Image file formats
 
@@ -288,11 +288,18 @@ Encode and decode times compared with Pillow 13.0.0, in milliseconds (median of 
 ### Known limitations
 
 - **Validated scope.** Testing covers non-interactive rendering with Agg and the vector backends on Linux x86_64 and Windows x86_64. GUI backends, interactive use, external TeX and movie tools, and other platforms (such as macOS) haven't been tested yet.
-- **Official gallery.** In the last full run (0.0.1), the PNG output of 508 of 544 image-producing gallery scripts (93.4%) was identical to Matplotlib's. The other 36 had pixel differences, and no script failed with an error. The details are in the [0.0.1 validation report][release-001].
+- **Official gallery.** In the last full run (December 2026), 532 of the 549 gallery scripts that Matplotlib runs in the test environment (96.9%) saved PNG files identical to Matplotlib's, and no script failed with an error. Of the other 17:
+  - 12 are identical when their random data is seeded.
+  - 3 also differ between two Matplotlib runs: they draw a measured time, object addresses or a layout that varies from run to run.
+  - 2 call `rcdefaults()` or `style.use('default')`, which turn on text hinting (see **Text hinting** below).
+
+  The 32 other scripts fail under Matplotlib itself in the test environment, which lacks LaTeX, GUI toolkits and some packages and data files. The [0.0.1 validation report][release-001] describes the first full run.
 - **Fonts with embedded bitmaps.** Many Windows fonts (such as Calibri and Courier New) and CJK fonts contain bitmaps for some pixel sizes. At those sizes FreeType loads bitmap glyphs, and Matplotlib 3.11.2 loses that text in Agg output, because it moves each glyph with a transform that FreeType applies to outlines only. matplotlib-rs draws the outlines there. The `FT2Font` API (`set_size`, `load_glyph`, `set_text`, `_layout`) uses the bitmaps as FreeType does.
 - **Embedded images.** Images embedded in SVG and PDF files are compressed by matplotlib-rs rather than Pillow. Their bytes differ from Matplotlib's files, but they decode to the same pixels.
 - **Image codecs.** AVIF and palette TIFF files can't be read. JPEG and AVIF use different codecs from Pillow, so their output isn't guaranteed to be identical. For images with more than 256 colors, GIF palettes differ from Pillow's, and file sizes differ by 1–25%.
 - **Pie charts and violin plots** gain less than bar charts. Pie charts still create one Python object per wedge, and violin plots spend most of their time in the density estimate, whose exponential and sums still come from NumPy.
+- **Pickling.** Artists and figures can't be pickled or deep-copied yet, nor can the transforms and tickers of an Axes: their state lives partly in the Rust core, and `pickle.dumps(fig)` raises `TypeError`. Colormaps, norms, `rcParams`, and transforms, paths and tickers that belong to no figure pickle as in Matplotlib.
+- **Module names.** After `install()`, `import matplotlib` gives matplotlib-rs's modules, whose classes keep their own module names. A default repr therefore reads `<matplotlib_rs.ticker.AutoLocator object at ...>` rather than `<matplotlib.ticker.AutoLocator object at ...>`, and so does text that prints it (one gallery figure does).
 - **Idle worker threads.** After the first parallel draw, a process keeps `MPLRS_THREADS - 1` idle worker threads. Forked child processes start their own.
 - **Renderers lent to artists drawn by Python.** As in Matplotlib, figures, renderers and fonts can be used and released in any thread. The one exception is the renderer that a figure draw passes to the artists that Python draws during it, which only the drawing thread can use: from another thread, it raises a `RuntimeError`.
 - **Lazy artists in layouts.** Tight and constrained layouts create the lazy bars, boxplot artists and lines of `plot` only when they could change the layout: in an Axes whose patch is hidden (such as the twin of `twinx`) when floating-point rounding puts their clip box slightly outside the Axes box, and when a side of the clip box is zero. `get_default_bbox_extra_artists()` creates them when their clip box differs from the Axes box, because it returns them. The output is the same; only the speedup is lost.
@@ -344,7 +351,7 @@ Every comparison uses **Matplotlib 3.11.2** as the reference, with the Agg backe
 | `mpl2014` port compared with ContourPy | 3,600 line and fill results from 200 random fields are bit-identical |
 | Bundled qhull compared with Matplotlib's `_qhull` | 150 point sets give identical triangles and neighbor arrays |
 | Image resampling compared with Matplotlib's `_image.resample` | All 7,880 cases are bit-identical |
-| Official Matplotlib gallery (0.0.1) | 508/544 scripts pixel-identical, with no runtime errors |
+| Official Matplotlib gallery (December 2026) | 532 of 549 scripts pixel-identical, and 544 with their random data seeded. No runtime errors |
 
 The [CI/CD documentation][ci-doc] describes how these checks run. The [0.0.1 validation report][release-001] covers the original full validation, including the gallery run and the remaining differences.
 
