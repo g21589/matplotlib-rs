@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 650 128" role="img" aria-labelledby="title">
+  <title id="title">matplotlib-rs</title>
+  <defs>
+    <linearGradient id="spectrum" gradientUnits="userSpaceOnUse" x1="16" y1="0" x2="112" y2="0">
+      <stop stop-color="#02d9d2"/>
+      <stop offset=".23" stop-color="#34f2cc"/>
+      <stop offset=".46" stop-color="#d3f78b"/>
+      <stop offset=".62" stop-color="#ffcf38"/>
+      <stop offset=".8" stop-color="#ff8920"/>
+      <stop offset="1" stop-color="#ff421a"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="62" fill="#04133e"/>
+  <g fill="none" stroke="#326fa1" stroke-width=".9">
+    <circle cx="64" cy="64" r="51"/>
+    <circle cx="64" cy="64" r="33"/>
+    <path d="M13 64H115 M64 13V115 M28 28L100 100 M28 100L100 28"/>
+  </g>
+  <path d="M16 85C26 76 31 53 42 53S53 73 62 73C71 73 74 41 87 41S104 75 112 84"
+        stroke="url(#spectrum)" stroke-width="6.8" stroke-linecap="round" fill="none"/>
+  <circle cx="87" cy="41" r="4.5" fill="#fffbea" stroke="#04133e" stroke-width="1.6"/>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      g[fill="#0b1c41"] { fill: #f0f6ff }
+      path[fill="#e7541f"] { fill: #ff834e }
+    }
+  </style>
+  <!-- Geometric lowercase lettering, drawn as outlines to keep the spacing independent of fonts. -->
+  <g fill="#0b1c41" fill-rule="evenodd">
+    <path d="M153 44H163V49C166 45 170 43 175 43C181 43 185 45 188 50C191 46 196 43 202 43C212 43 218 49 218 60V86H207V62C207 55 205 52.5 200 52.5C195 52.5 191 56 191 62V86H180V62C180 55 178 52.5 173 52.5C168 52.5 164 56 164 62V86H153Z"/>
+    <path d="M258 44H268V86H258V80.5C255 84.5 250 87 244 87C232 87 224 77.5 224 65C224 52.5 232 43 244 43C250 43 255 45.5 258 49.5ZM246.5 52.5C239.7 52.5 235 57.5 235 65S239.7 77.5 246.5 77.5S258 72.5 258 65S253.3 52.5 246.5 52.5Z"/>
+    <path id="t" d="M280 32H291V44H302V53H291V71C291 75.5 293 77 297 77C299 77 301 76.5 302 76V85C299.5 86.2 297 86.7 294 86.7C285 86.7 280 82.5 280 73V53H273V44H280Z"/>
+    <path d="M309 44H319V49.5C322 45.5 327 43 333 43C345 43 353 52.5 353 65C353 77.5 345 87 333 87C327.5 87 323 85 320 81V102H309ZM330.5 52.5C323.7 52.5 319 57.5 319 65S323.7 77.5 330.5 77.5S342 72.5 342 65S337.3 52.5 330.5 52.5Z"/>
+    <path d="M360 27H371V86H360Z"/>
+    <path d="M400 43C413 43 422.5 52.5 422.5 65S413 87 400 87S377.5 77.5 377.5 65S387 43 400 43ZM400 52.5C393.2 52.5 388.5 57.5 388.5 65S393.2 77.5 400 77.5S411.5 72.5 411.5 65S406.8 52.5 400 52.5Z"/>
+    <use href="#t" x="152"/>
+    <path d="M461 27H472V86H461ZM481 44H492V86H481Z"/>
+    <circle cx="486.5" cy="32" r="6.1"/>
+    <path d="M501 27H512V49C515 45 519.5 43 525 43C537 43 545 52.5 545 65C545 77.5 537 87 525 87C519 87 514 84.5 511 80.5V86H501ZM522.5 52.5C515.7 52.5 511 57.5 511 65S515.7 77.5 522.5 77.5S534 72.5 534 65S529.3 52.5 522.5 52.5Z"/>
+  </g>
+  <path fill="#e7541f" d="M551 58H573V67H551ZM581 44H591V51C594 45.5 599 42.5 606 43.5V54C598 53 592 56.5 592 66V86H581ZM610 80L615.5 72.8C619.5 76.2 624.7 78.3 630 78.3C634 78.3 636 77 636 74.5C636 68.2 612 72.3 612 56.5C612 48.2 619.2 43 629 43C635.6 43 641.5 45 645.5 48.5L640.5 55.7C637.2 53.2 632.7 51.6 628.6 51.6C624.8 51.6 622.5 53 622.5 55.3C622.5 61.5 646.5 57.5 646.5 73.2C646.5 82 639.3 87 629.3 87C621.5 87 614.7 84.5 610 80Z"/>
+</svg>

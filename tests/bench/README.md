@@ -1,5 +1,23 @@
 # 繪圖效能量測
 
+## 發行版速度與峰值記憶體
+
+[對照表與原始數據](../../docs/benchmarks/comparison.md)涵蓋 Matplotlib 3.11.2 的 37 種圖表、8 個變體與 61 支腳本。
+`chart_comparison.py` 直接比較兩個已安裝的 wheel。請在 Linux 的乾淨 Python 3.12 虛擬環境中，從專案根目錄執行。
+
+```bash
+python -m pip install -r requirements-ci.txt matplotlib-rs==0.1.2
+python -I tests/bench/chart_comparison.py --rounds 5
+python tests/bench/plot_comparison.py tests/output/comparison.json tests/output/comparison.png
+```
+
+預設循序執行全部案例。可用 `--suite large` 單跑 24 個大量資料案例、`--suite extra` 單跑其餘 21 個圖種，或 `--suite scripts` 單跑比對腳本。
+用 `--cases line scatter` 等參數指定案例名稱，用 `--output 路徑.json` 另存各組資料。繪製總覽圖需要同時含有 `large` 和 `extra` 的完整結果。
+
+第一組與第二組只計建圖至首次繪製的時間，腳本則連同匯入和 PNG 存檔一起計時。記憶體記錄整個行程到該時點的峰值 RSS（KiB）。
+`identical` 為兩套實作的輸出比對結果。若兩者有差異，該值為 `false`。行程出錯則為 `null`，並記下錯誤訊息。這兩種情況都會繼續量測其他案例，最後回傳退出碼 1。
+若同一實作每輪像素不一致，程式會在該案例停止。
+
 ## 套件啟動與記憶體
 
 先用 `sh scripts/dev_build.sh --locked` 編譯本機的 Rust extension。
