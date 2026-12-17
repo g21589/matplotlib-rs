@@ -2469,6 +2469,8 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
         self._wrap = g("wrap")
         self._clipon = g("clip_on")
         self._in_layout = g("in_layout")
+        self._sketch = g("sketch_params")
+        self._path_effects = g("path_effects")
 
     def contains(self, mouseevent):
         # the draws of the Rust text may have moved it (e.g. an axis label)

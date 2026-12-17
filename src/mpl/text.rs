@@ -522,15 +522,18 @@ impl Text {
             rotation_mode: &self.rotation_mode,
         };
         let mtext = if layout.lines.len() == 1 { Some(&mtext) } else { None };
-        for line in &layout.lines {
-            let x = line.xy.0 + posx;
-            let mut y = line.xy.1 + posy;
-            if let Some(canvash) = flip {
-                y = canvash - y;
+        // (textrenderer = PathEffectRenderer(self.get_path_effects(), renderer))
+        renderer.with_effects(self.base.path_effects.as_ref(), |renderer| {
+            for line in &layout.lines {
+                let x = line.xy.0 + posx;
+                let mut y = line.xy.1 + posy;
+                if let Some(canvash) = flip {
+                    y = canvash - y;
+                }
+                let (clean, ismath) = self.preprocess_math(&line.text);
+                renderer.draw_text_for(&gc, x, y, &clean, &self.fontproperties, angle, ismath, mtext);
             }
-            let (clean, ismath) = self.preprocess_math(&line.text);
-            renderer.draw_text_for(&gc, x, y, &clean, &self.fontproperties, angle, ismath, mtext);
-        }
+        });
         renderer.close_group("text");
         Some(layout.bbox.translated(posx, posy))
     }

@@ -1401,7 +1401,12 @@ def _rs_scale_transform(kind, params, values):
             return values
         if kind == "invpy":
             t = t.inverted()
-        return np.ascontiguousarray(t.transform(values), dtype=float).reshape(-1)
+        out = t.transform(values)
+        if np.ma.isMaskedArray(out):
+            # (masked values are NaN in matplotlib's paths, and outside any
+            # view interval)
+            out = out.astype(float).filled(np.nan)
+        return np.ascontiguousarray(out, dtype=float).reshape(-1)
     t = _rs_scale_transforms.get((kind, params))
     if t is None:
         from . import scale as mscale

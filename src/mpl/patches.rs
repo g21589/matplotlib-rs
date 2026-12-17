@@ -662,20 +662,23 @@ impl Patch {
     ) {
         renderer.open_group("patch", self.base.gid.as_deref());
         let (mut gc, lw) = self.edge_gc(clip);
-        if self.draws_gaps(lw) {
-            if let Some(g) = self.gapcolor {
-                gc.set_foreground(g);
-                let (o, gaps) = inverse_dash_pattern(&self.dash_pattern);
-                gc.set_dashes(o, gaps);
-                for (p, t, f) in args {
-                    renderer.draw_path(&gc, p, t, *f);
+        // (PathEffectRenderer(self.get_path_effects(), renderer))
+        renderer.with_effects(self.base.path_effects.as_ref(), |renderer| {
+            if self.draws_gaps(lw) {
+                if let Some(g) = self.gapcolor {
+                    gc.set_foreground(g);
+                    let (o, gaps) = inverse_dash_pattern(&self.dash_pattern);
+                    gc.set_dashes(o, gaps);
+                    for (p, t, f) in args {
+                        renderer.draw_path(&gc, p, t, *f);
+                    }
                 }
             }
-        }
-        self.finish_edge_gc(&mut gc, lw);
-        for (p, t, f) in args {
-            renderer.draw_path(&gc, p, t, *f);
-        }
+            self.finish_edge_gc(&mut gc, lw);
+            for (p, t, f) in args {
+                renderer.draw_path(&gc, p, t, *f);
+            }
+        });
         renderer.close_group("patch");
     }
 

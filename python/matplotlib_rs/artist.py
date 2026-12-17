@@ -241,6 +241,7 @@ def _rs_base_props(a, d, *, patch=False):
     d["snap"] = a._snap
     d["in_layout"] = bool(a._in_layout)
     d["sketch_params"] = a._sketch
+    d["path_effects"] = a._path_effects
     d["gid"] = None if a._gid is None else str(a._gid)
     d["url"] = None if a._url is None else str(a._url)
     d["animated"] = bool(a._animated)

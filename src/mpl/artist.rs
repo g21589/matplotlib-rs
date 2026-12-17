@@ -265,9 +265,47 @@ pub struct ArtistBase {
     /// instead of this artist's address, if not 0: for artists that only
     /// exist while they are drawn (see `batch`)
     pub clip_ident: usize,
+    /// `get_path_effects()`, if not empty
+    pub path_effects: Option<std::sync::Arc<dyn super::renderer::PathEffects>>,
+}
+
+static RC_PATH_EFFECTS: std::sync::RwLock<Option<std::sync::Arc<dyn super::renderer::PathEffects>>> =
+    std::sync::RwLock::new(None);
+
+/// Set `rcParams["path.effects"]` (None: no effects), which artists made
+/// afterwards take.
+pub fn set_rc_path_effects(e: Option<std::sync::Arc<dyn super::renderer::PathEffects>>) {
+    *RC_PATH_EFFECTS.write().unwrap_or_else(|e| e.into_inner()) = e;
+}
+
+/// `rcParams["path.effects"]`.
+pub fn rc_path_effects() -> Option<std::sync::Arc<dyn super::renderer::PathEffects>> {
+    RC_PATH_EFFECTS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// (rc version + 1, `rcParams["path.sketch"]`): 0 before the first read
+static RC_SKETCH: std::sync::RwLock<(u64, Option<(f64, f64, f64)>)> = std::sync::RwLock::new((0, None));
+
+/// `rcParams["path.sketch"]` (read again only after an rc change).
+pub fn rc_sketch() -> Option<(f64, f64, f64)> {
+    let version = super::rc::rc_version() + 1;
+    {
+        let c = RC_SKETCH.read().unwrap_or_else(|e| e.into_inner());
+        if c.0 == version {
+            return c.1;
+        }
+    }
+    let v = match super::rc::rc().get("path.sketch") {
+        Some(super::rc::RcValue::NumList(v)) if v.len() == 3 => Some((v[0], v[1], v[2])),
+        _ => None,
+    };
+    *RC_SKETCH.write().unwrap_or_else(|e| e.into_inner()) = (version, v);
+    v
 }
 
 impl Default for ArtistBase {
+    /// The properties of a new artist: as `Artist.__init__`, its sketch
+    /// parameters and path effects are those of the rcParams.
     fn default() -> Self {
         ArtistBase {
             visible: true,
@@ -280,13 +318,14 @@ impl Default for ArtistBase {
             gid: None,
             url: None,
             snap: None,
-            sketch: None,
+            sketch: rc_sketch(),
             transform: TSpec::Identity,
             transform_set: false,
             animated: false,
             in_layout: true,
             rasterized: false,
             clip_ident: 0,
+            path_effects: rc_path_effects(),
         }
     }
 }

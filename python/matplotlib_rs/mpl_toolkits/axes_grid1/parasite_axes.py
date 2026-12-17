@@ -7,6 +7,8 @@ from .mpl_axes import Axes
 
 
 class ParasiteAxesBase:
+    # matplotlib_rs: drawn in Python, by its host (see HostAxesBase.draw)
+    _rs_draw_in_python = True
 
     def __init__(self, parent_axes, aux_transform=None,
                  *, viewlim_mode=None, **kwargs):
@@ -82,6 +84,8 @@ ParasiteAxes = parasite_axes_class_factory(Axes)
 
 
 class HostAxesBase:
+    # matplotlib_rs: drawn in Python, with the children of its parasites
+    _rs_draw_in_python = True
     def __init__(self, *args, **kwargs):
         self.parasites = []
         super().__init__(*args, **kwargs)

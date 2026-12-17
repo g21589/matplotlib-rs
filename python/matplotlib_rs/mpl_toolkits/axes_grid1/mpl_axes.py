@@ -63,9 +63,12 @@ class SimpleAxisArtist(Artist):
         self._axisnum = axisnum
         self.line = spine
 
-        if isinstance(axis, XAxis):
+        # matplotlib_rs: host and parasite axes, drawn in Python, have the
+        # x- and y-axis classes of _axis_py
+        from matplotlib_rs import _axis_py
+        if isinstance(axis, (XAxis, _axis_py.XAxis)):
             self._axis_direction = ["bottom", "top"][axisnum-1]
-        elif isinstance(axis, YAxis):
+        elif isinstance(axis, (YAxis, _axis_py.YAxis)):
             self._axis_direction = ["left", "right"][axisnum-1]
         else:
             raise ValueError(

@@ -212,7 +212,9 @@ class LazyBoxplotTests(unittest.TestCase):
         fig.canvas.draw()
         ax.get_tightbbox()
         self.assertEqual(created(ax) + created(other), 0)
-        self.assertEqual(len(ax._rs.children()), 4)  # (the boxplot, two lines, the legend)
+        # (the boxplot and the two lines; the legend, ``legend_``, is drawn
+        # apart, after the child axes of its zorder)
+        self.assertEqual(len(ax._rs.children()), 3)
         # reading a component creates its artists only
         self.assertIsInstance(result["boxes"][3], rs.patches.PathPatch)
         self.assertEqual(created(ax), 1)

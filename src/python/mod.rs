@@ -4,6 +4,7 @@ pub mod api;
 pub mod codecs;
 pub mod collections;
 pub mod contour;
+pub mod effects;
 pub mod ext;
 pub mod foreign;
 pub mod colormap;
@@ -31,6 +32,7 @@ fn _mplrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     kiwi::register(m)?;
     contour::register(m)?;
     foreign::register(m)?;
+    effects::register(m)?;
     hist::register(m)?;
     kde::register(m)?;
     colormap::register(m)?;

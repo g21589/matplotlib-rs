@@ -25,6 +25,44 @@ pub struct GridKw {
     pub zorder: Option<f64>,
     pub visible: Option<bool>,
     pub antialiased: Option<bool>,
+    /// any other `Line2D` property (path effects, cap styles, ...)
+    pub extra: Option<GridExtra>,
+}
+
+/// Grid line properties without a field of their own in `GridKw`: a line
+/// they are set on, and their names (see `Line2D::copy_prop`).
+#[derive(Clone, Debug)]
+pub struct GridExtra {
+    pub line: std::sync::Arc<Line2D>,
+    pub names: Vec<String>,
+}
+
+impl PartialEq for GridExtra {
+    fn eq(&self, other: &GridExtra) -> bool {
+        std::sync::Arc::ptr_eq(&self.line, &other.line) && self.names == other.names
+    }
+}
+
+impl GridExtra {
+    /// Set these properties on the gridline *l*.
+    pub fn apply(&self, l: &mut Line2D) {
+        for n in &self.names {
+            l.copy_prop(&self.line, n);
+        }
+    }
+
+    /// These properties, then those of *o* (`dict.update`).
+    fn updated(&self, o: &GridExtra) -> GridExtra {
+        let mut line = (*self.line).clone();
+        let mut names = self.names.clone();
+        for n in &o.names {
+            line.copy_prop(&o.line, n);
+            if !names.contains(n) {
+                names.push(n.clone());
+            }
+        }
+        GridExtra { line: std::sync::Arc::new(line), names }
+    }
 }
 
 /// `Axis._major_tick_kw` / `_minor_tick_kw`.
@@ -59,6 +97,12 @@ impl TickKw {
             ($($f:ident),*) => { $( if o.grid.$f.is_some() { self.grid.$f = o.grid.$f.clone(); } )* };
         }
         upg!(color, alpha, linestyle, dashes, linewidth, zorder, visible, antialiased);
+        if let Some(e) = &o.grid.extra {
+            self.grid.extra = Some(match &self.grid.extra {
+                Some(mine) => mine.updated(e),
+                None => e.clone(),
+            });
+        }
     }
 }
 
@@ -190,6 +234,9 @@ impl Tick {
         }
         if let Some(aa) = kw.grid.antialiased {
             grid.antialiased = aa;
+        }
+        if let Some(e) = &kw.grid.extra {
+            e.apply(&mut grid);
         }
         grid.interpolation_steps = GRIDLINE_INTERPOLATION_STEPS;
         let mk_label = |visible: bool| {
@@ -441,6 +488,9 @@ impl Tick {
         if let Some(aa) = g.antialiased {
             gl.antialiased = aa;
         }
+        if let Some(e) = &g.extra {
+            e.apply(&mut gl);
+        }
     }
 
     /// `_copy_tick_props(src, self)`.
@@ -500,6 +550,7 @@ pub fn text_update_from(dst: &mut Text, src: &Text) {
     dst.base.clip_path = src.base.clip_path.clone();
     dst.base.label = src.base.label.clone();
     dst.base.sketch = src.base.sketch;
+    dst.base.path_effects = src.base.path_effects.clone();
     dst.color = src.color;
     dst.multialignment = src.multialignment.clone();
     dst.va = src.va.clone();
@@ -554,6 +605,20 @@ pub struct Axis {
     /// Counts the `update_ticks` calls that moved or relabelled a tick, so
     /// that the Python views of the ticks know when to read them again.
     pub ticks_gen: u64,
+    /// What the locators and formatters read of their axis when that is
+    /// another axis (``locator.axis``: a shared axis, whose tick helpers are
+    /// those of the axis it shares): its view and data intervals, minpos and
+    /// tick space.
+    pub helper_axis: Option<HelperAxisInfo>,
+}
+
+/// See `Axis::helper_axis`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HelperAxisInfo {
+    pub view: (f64, f64),
+    pub data: (f64, f64),
+    pub minpos: f64,
+    pub tick_space: i64,
 }
 
 pub const OFFSETTEXTPAD: f64 = 3.0;
@@ -594,6 +659,7 @@ impl Axis {
             is_default_label: true,
             clip_box: ClipBoxSpec::AxesBbox,
             ticks_gen: 0,
+            helper_axis: None,
         };
         a.init();
         a
@@ -677,6 +743,8 @@ impl Axis {
     pub fn set_scale(&mut self, scale: Scale) {
         let (majloc, minloc, majfmt, minfmt) = scale.default_locators_and_formatters(self.is_x);
         self.scale = scale;
+        // (the new tick helpers belong to this axis)
+        self.helper_axis = None;
         self.major_locator = majloc;
         self.minor_locator = minloc;
         self.major_formatter = majfmt;
@@ -691,10 +759,17 @@ impl Axis {
         self.scale.transform()
     }
 
-    fn scale_t(&self, v: f64) -> f64 {
+    /// The scale's transform of each of *vals*, in place (with one
+    /// evaluation for a scale implemented in Python).
+    fn scale_many(&self, vals: &mut [f64]) {
         match self.scale.transform() {
-            Some(t) => t.apply(v),
-            None => v,
+            Some(t @ super::transforms::ScaleTransform::Custom { .. }) => t.apply_slice(vals),
+            Some(t) => {
+                for v in vals.iter_mut() {
+                    *v = t.apply(*v);
+                }
+            }
+            None => {}
         }
     }
 
@@ -859,15 +934,25 @@ impl Axis {
     }
 
     pub fn axis_info(&self, ctx: &AxisCtx) -> AxisInfo {
+        let (view, data, minpos, tick_space) = match &self.helper_axis {
+            Some(h) => (h.view, h.data, h.minpos, h.tick_space),
+            None => (ctx.view, ctx.data, ctx.minpos, self.tick_space(ctx.trans)),
+        };
         AxisInfo {
-            view: ctx.view,
-            data: ctx.data,
-            minpos: ctx.minpos,
-            tick_space: self.tick_space(ctx.trans),
+            view,
+            data,
+            minpos,
+            tick_space,
             axis_name: if self.is_x { 'x' } else { 'y' },
             scale: self.scale.name().to_string(),
             major_locs: Vec::new(),
         }
+    }
+
+    /// `axis_info` of this axis itself (what a helper axis gives to the
+    /// axes that share its tick helpers).
+    pub fn own_axis_info(&self, ctx: &AxisCtx) -> HelperAxisInfo {
+        HelperAxisInfo { view: ctx.view, data: ctx.data, minpos: ctx.minpos, tick_space: self.tick_space(ctx.trans) }
     }
 
     pub fn get_majorticklocs(&self, ctx: &AxisCtx) -> Vec<f64> {
@@ -883,17 +968,21 @@ impl Axis {
         if !self.remove_overlapping_locs {
             return minor;
         }
-        let tmaj: Vec<f64> = major.iter().map(|&v| self.scale_t(v)).collect();
-        let (a, b) = (self.scale_t(ctx.view.0), self.scale_t(ctx.view.1));
+        self.without_major_locs(&major, &minor, ctx.view)
+    }
+
+    /// The *minor* locations that don't duplicate one of *major* in the
+    /// scale's coordinates, with the view interval *view* as scale
+    /// (`get_minorticklocs`).
+    fn without_major_locs(&self, major: &[f64], minor: &[f64], view: (f64, f64)) -> Vec<f64> {
+        let (nj, nn) = (major.len(), minor.len());
+        let mut tv: Vec<f64> = [view.0, view.1].into_iter().chain(major.iter().copied()).chain(minor.iter().copied()).collect();
+        self.scale_many(&mut tv);
+        let (a, b) = (tv[0], tv[1]);
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
         let tol = (hi - lo) * 1e-5;
-        minor
-            .into_iter()
-            .filter(|&m| {
-                let tm = self.scale_t(m);
-                !tmaj.iter().any(|&t| (tm - t).abs() <= tol)
-            })
-            .collect()
+        let (tmaj, tmin) = (&tv[2..2 + nj], &tv[2 + nj..2 + nj + nn]);
+        minor.iter().zip(tmin).filter(|&(_, &tm)| !tmaj.iter().any(|&t| (tm - t).abs() <= tol)).map(|(&m, _)| m).collect()
     }
 
     fn tick_group_visible(kw: &TickKw) -> bool {
@@ -931,14 +1020,7 @@ impl Axis {
             info.major_locs = major_locs.clone();
             let mut minor_locs = self.minor_locator.call(&info);
             if self.remove_overlapping_locs {
-                let tmaj: Vec<f64> = major_locs.iter().map(|&v| self.scale_t(v)).collect();
-                let (a, b) = (self.scale_t(ctx.view.0), self.scale_t(ctx.view.1));
-                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                let tol = (hi - lo) * 1e-5;
-                minor_locs.retain(|&m| {
-                    let tm = self.scale_t(m);
-                    !tmaj.iter().any(|&t| (tm - t).abs() <= tol)
-                });
+                minor_locs = self.without_major_locs(&major_locs, &minor_locs, ctx.view);
             }
             let labels = self.minor_formatter.format_ticks(&minor_locs, &info);
             self.ensure_minor_ticks(minor_locs.len());
@@ -959,18 +1041,18 @@ impl Axis {
         if lo > hi {
             std::mem::swap(&mut lo, &mut hi);
         }
-        let (ia, ib) = (self.scale_t(lo), self.scale_t(hi));
+        let maj = self.major_ticks.as_deref().unwrap_or(&[]);
+        let min = self.minor_ticks.as_deref().unwrap_or(&[]);
+        let mut tv: Vec<f64> = [lo, hi].into_iter().chain(maj[..nmaj].iter().map(|t| t.loc)).chain(min[..nmin].iter().map(|t| t.loc)).collect();
+        self.scale_many(&mut tv);
+        let (ia, ib) = (tv[0], tv[1]);
         let contains = |v: f64| {
             let (a, b) = if ia > ib { (ib, ia) } else { (ia, ib) };
             let rtol = (b - a) * 1e-10;
             a - rtol <= v && v <= b + rtol
         };
-        let mj: Vec<usize> = (0..nmaj)
-            .filter(|&i| contains(self.scale_t(self.major_ticks.as_ref().unwrap()[i].loc)))
-            .collect();
-        let mn: Vec<usize> = (0..nmin)
-            .filter(|&i| contains(self.scale_t(self.minor_ticks.as_ref().unwrap()[i].loc)))
-            .collect();
+        let mj: Vec<usize> = (0..nmaj).filter(|&i| contains(tv[2 + i])).collect();
+        let mn: Vec<usize> = (0..nmin).filter(|&i| contains(tv[2 + nmaj + i])).collect();
         (mj, mn)
     }
 
@@ -1074,6 +1156,20 @@ impl Axis {
         }
     }
 
+    /// `_update_label_position` given this axis' tick label extents and
+    /// *siblings*, those of the axes its label is aligned with (see
+    /// [`Siblings`]).
+    fn place_label(&mut self, bboxes: &[Bbox], bboxes2: &[Bbox], siblings: Siblings, spine_bb: Bbox, dpi: f64) {
+        match siblings {
+            None => self.update_label_position(bboxes, bboxes2, spine_bb, dpi),
+            Some((s1, s2)) => {
+                let b1: Vec<Bbox> = bboxes.iter().chain(s1).cloned().collect();
+                let b2: Vec<Bbox> = bboxes2.iter().chain(s2).cloned().collect();
+                self.update_label_position(&b1, &b2, spine_bb, dpi)
+            }
+        }
+    }
+
     /// `_update_offset_text_position`.
     pub fn update_offset_text_position(&mut self, bboxes: &[Bbox], bboxes2: &[Bbox], axes_bbox: Bbox, dpi: f64) {
         let mut o = self.offset_text.lk();
@@ -1124,7 +1220,7 @@ impl Axis {
     }
 
     /// `Axis.draw` given the spine extent on the label side.
-    pub fn draw(&mut self, renderer: &mut Renderer, ctx: &AxisCtx, clip: &ClipCtx, spine_bb: impl FnOnce(&mut Axis) -> Bbox) {
+    pub fn draw(&mut self, renderer: &mut Renderer, ctx: &AxisCtx, clip: &ClipCtx, siblings: Siblings, spine_bb: impl FnOnce(&mut Axis) -> Bbox) {
         renderer.artist_start();
         if !self.visible {
             return;
@@ -1141,7 +1237,7 @@ impl Axis {
             }
             let [b1, b2] = boxes;
             let sbb = spine_bb(self);
-            self.update_label_position(&b1, &b2, sbb, ctx.dpi);
+            self.place_label(&b1, &b2, siblings, sbb, ctx.dpi);
             (b1, b2)
         } else {
             let boxes = self.ticklabel_bboxes(&sel, renderer, ctx.trans);
@@ -1151,7 +1247,7 @@ impl Axis {
             let sel2 = self.update_ticks(ctx);
             let (b1, b2) = self.ticklabel_bboxes(&sel2, renderer, ctx.trans);
             let sbb = spine_bb(self);
-            self.update_label_position(&b1, &b2, sbb, ctx.dpi);
+            self.place_label(&b1, &b2, siblings, sbb, ctx.dpi);
             boxes
         };
         self.label.lk().draw(renderer, ctx.trans, clip);
@@ -1163,7 +1259,7 @@ impl Axis {
     }
 
     /// `get_tightbbox`.
-    pub fn get_tightbbox(&mut self, renderer: &mut Renderer, ctx: &AxisCtx, spine_bb: impl FnOnce(&mut Axis) -> Bbox, for_layout_only: bool) -> Option<Bbox> {
+    pub fn get_tightbbox(&mut self, renderer: &mut Renderer, ctx: &AxisCtx, siblings: Siblings, spine_bb: impl FnOnce(&mut Axis) -> Bbox, for_layout_only: bool) -> Option<Bbox> {
         if !self.visible {
             return None;
         }
@@ -1172,7 +1268,7 @@ impl Axis {
         let sel2 = (!fixed).then(|| self.update_ticks(ctx));
         let (b1, b2) = self.ticklabel_bboxes(sel2.as_ref().unwrap_or(&sel), renderer, ctx.trans);
         let sbb = spine_bb(self);
-        self.update_label_position(&b1, &b2, sbb, ctx.dpi);
+        self.place_label(&b1, &b2, siblings, sbb, ctx.dpi);
         let (tlb1, tlb2) = if fixed { (b1, b2) } else { self.ticklabel_bboxes(&sel, renderer, ctx.trans) };
         self.update_offset_text_position(&tlb1, &tlb2, ctx.axes_bbox, ctx.dpi);
         let off = self.major_formatter.get_offset();
@@ -1215,6 +1311,11 @@ impl Axis {
         self.label.lk().text.clone()
     }
 }
+
+/// The tick label extents (label1s, label2s) of the axes whose axis labels
+/// are aligned with an axis' label (`align_xlabels`, `align_ylabels`), the
+/// axis' own axes left out; `None` when the label is aligned with no other.
+pub type Siblings<'a> = Option<&'a (Vec<Bbox>, Vec<Bbox>)>;
 
 /// Weight helper for tick label font defaults.
 pub fn weight_of(n: &NumOrName) -> i32 {

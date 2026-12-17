@@ -170,6 +170,7 @@ pub fn base_set(base: &mut crate::mpl::artist::ArtistBase, name: &str, v: &Bound
         "animated" => base.animated = v.extract()?,
         "rasterized" => base.rasterized = v.extract()?,
         "sketch_params" => base.sketch = if v.is_none() { None } else { Some(v.extract()?) },
+        "path_effects" => base.path_effects = super::effects::effects_from(v)?,
         "clip_path" => {
             // None or (Path, transform spec, clip path object):
             // `TransformedPath(path, transform)`
@@ -199,7 +200,7 @@ pub fn base_set(base: &mut crate::mpl::artist::ArtistBase, name: &str, v: &Bound
     Ok(true)
 }
 
-fn line_set(l: &mut Line2D, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
+pub fn line_set(l: &mut Line2D, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
     if base_set(&mut l.base, name, v)? {
         if name == "transform" {
             l.invalidate();
@@ -350,6 +351,8 @@ fn line_get<'py>(py: Python<'py>, l: &mut Line2D, name: &str) -> PyResult<Bound<
         "dash_pattern" => (l.dash_pattern.0, l.dash_pattern.1.clone()).into_pyobject(py)?.into_any(),
         "clip_on" => l.base.clip_on.into_pyobject(py)?.to_owned().into_any(),
         "transform" => tspec_to(py, &l.base.transform)?,
+        "sketch_params" => l.base.sketch.into_pyobject(py)?.into_any(),
+        "path_effects" => super::effects::effects_to(py, &l.base.path_effects)?,
         _ => return Err(PyKeyError::new_err(format!("Line2D has no property {name:?}"))),
     })
 }

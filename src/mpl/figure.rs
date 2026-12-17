@@ -239,7 +239,9 @@ impl Figure {
     /// Whether any external (Python-drawn) artist is in the figure.
     pub fn has_ext(&self) -> bool {
         self.children.iter().any(|c| matches!(c, FigChild::Ext(..)))
-            || self.axes.iter().any(|a| a.children.iter().any(|c| matches!(c, super::axes::Child::Ext(_))))
+            || self.axes.iter().any(|a| {
+                a.legend_ext.is_some() || a.children.iter().any(|c| matches!(c, super::axes::Child::Ext(_)))
+            })
     }
 
     pub fn new(figsize: Option<(f64, f64)>, dpi: Option<f64>, facecolor: Option<ColorSpec>, edgecolor: Option<ColorSpec>, linewidth: f64, frameon: Option<bool>) -> Figure {
@@ -323,7 +325,7 @@ impl Figure {
             }
         }
         for a in self.axes.iter().chain(self.detached.iter()) {
-            for c in &a.children {
+            for c in a.children.iter().chain(a.legend_ext.iter()) {
                 if let Child::Ext(e) = c {
                     f(ExtRef::Artist(e));
                 }
@@ -360,6 +362,7 @@ impl Figure {
         }
         for a in self.axes.iter_mut().chain(self.detached.iter_mut()) {
             a.children.retain(|c| !matches!(c, Child::Ext(_)));
+            a.legend_ext = None;
             a.ext_draw = None;
             a.trans_subfigure = None;
             for axis in [&mut a.xaxis, &mut a.yaxis] {

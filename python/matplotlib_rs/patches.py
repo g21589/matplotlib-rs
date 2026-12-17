@@ -5034,6 +5034,8 @@ class _RsRectangle(_martist._RsOwned, Rectangle):
         x, y, w, h = g("bounds")
         self._x0, self._y0, self._width, self._height = x, y, w, h
         self._angle = g("angle")
+        self._sketch = g("sketch_params")
+        self._path_effects = g("path_effects")
 
     def get_data_transform(self):
         return _martist._RsOwnedTransformMixin.get_transform(self)

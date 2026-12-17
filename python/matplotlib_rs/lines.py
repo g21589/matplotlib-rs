@@ -1879,6 +1879,8 @@ class _RsLine2D(_martist._RsOwned, _martist._RsOwnedTransformMixin, Line2D):
         self.zorder = g("zorder")
         self._label = g("label")
         self._clipon = g("clip_on")
+        self._sketch = g("sketch_params")
+        self._path_effects = g("path_effects")
 
 
 lineStyles = Line2D._lineStyles

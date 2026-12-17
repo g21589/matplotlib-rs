@@ -1,7 +1,7 @@
 //! Port of `matplotlib.axes._base._AxesBase` (and the Spines).
 
 use super::artist::{shared, ArtistBase, ExtArtist, ClipBoxSpec, ClipCtx, Lock, Shared, SpinePosition, TSpec, TransCtx};
-use super::axis::{Axis, AxisCtx, GridKw, TickKw};
+use super::axis::{Axis, AxisCtx, GridKw, HelperAxisInfo, TickKw};
 use super::collections::Collection;
 use super::colors::ColorSpec;
 use super::fonts::parse_weight;
@@ -460,6 +460,10 @@ pub struct Axes {
     pub autotitlepos: Option<bool>,
     pub title_offset_points: f64,
     pub legend: Option<Shared<Legend>>,
+    /// The embedding layer's `legend_`, which `get_children` gives after
+    /// the child axes (an artist of the axes, e.g. an older legend added by
+    /// `add_artist`, may be the same object).
+    pub legend_ext: Option<Child>,
     pub label: String,
     pub grid_on: bool,
     /// shared axes siblings (uids), including self when shared
@@ -472,10 +476,19 @@ pub struct Axes {
     /// child axes, twins and the axes of `align_titles`), self included, in
     /// the order matplotlib iterates their set; empty for self alone.
     pub title_axes: Vec<u64>,
+    /// The other axes whose tick labels place the x and the y axis label
+    /// with this one's (`align_xlabels`, `align_ylabels`: the siblings of
+    /// the axes in `_align_label_groups`, see `_get_tick_boxes_siblings`).
+    pub label_axes: [Vec<u64>; 2],
     /// For a twinned axes: the active positions its own `apply_aspect`
     /// gives it and its twins (`_set_position` sets those of all twins, so
     /// they follow the last of them applied), as (uid, position).
     pub own_position: Vec<(u64, Bbox)>,
+    /// The active position an axes is drawn at when the axes locators
+    /// applied after its own have moved it since (matplotlib draws each axes
+    /// right after applying its locator; a later one may apply its aspect
+    /// again, e.g. for its tight bbox): it keeps `position` after the draw.
+    pub draw_position: Option<Bbox>,
     /// The window extent of the axes' "outline" spine (a colorbar's, with
     /// its extensions), which `_update_title_position` takes for its box.
     pub outline_box: Option<Bbox>,
@@ -553,6 +566,7 @@ impl Axes {
             autotitlepos: Some(true),
             title_offset_points: r.num("axes.titlepad"),
             legend: None,
+            legend_ext: None,
             label: String::new(),
             grid_on: false,
             shared_x: Vec::new(),
@@ -560,7 +574,9 @@ impl Axes {
             twinned: Vec::new(),
             child_axes: Vec::new(),
             title_axes: Vec::new(),
+            label_axes: [Vec::new(), Vec::new()],
             own_position: Vec::new(),
+            draw_position: None,
             outline_box: None,
             title_memo: None,
             trans_subfigure: None,
@@ -632,6 +648,7 @@ impl Axes {
         self.grid_on = r.boolean("axes.grid");
         self.children.clear();
         self.legend = None;
+        self.legend_ext = None;
         self.prop_cycle_index = 0;
         self.patch_cycle_index = 0;
         self.grid(Some(false), "major", "both", &GridKw::default());
@@ -769,6 +786,14 @@ impl Axes {
         let tc = self.trans_ctx(fig);
         let ac = self.axis_ctx(x, &tc, fig);
         self.axis(x).axis_info(&ac)
+    }
+
+    /// What an axis gives to the axes that share its tick helpers (see
+    /// `Axis::helper_axis`).
+    pub fn own_axis_info(&self, x: bool, fig: &FigCtx) -> HelperAxisInfo {
+        let tc = self.trans_ctx(fig);
+        let ac = self.axis_ctx(x, &tc, fig);
+        self.axis(x).own_axis_info(&ac)
     }
 
     // ----- limits -------------------------------------------------------
@@ -1241,7 +1266,10 @@ impl Axes {
     /// While a figure is drawn (see [`TitleMemo`]), the extents of an axes
     /// whose position and outline haven't changed are those computed last:
     /// the axes of `align_titles` each ask for those of all the others.
-    pub fn title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx) -> (f64, Option<Bbox>) {
+    ///
+    /// *siblings* are the tick label extents of the axes whose labels are
+    /// aligned with those of the x and the y axis, from [`Axes::title_label_axes`].
+    pub fn title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx, siblings: Option<&[Option<(Vec<Bbox>, Vec<Bbox>)>; 2]>) -> (f64, Option<Bbox>) {
         if let Some(e) = self.ext_draw.clone() {
             if let Some(x) = e.title_extents(renderer) {
                 return x;
@@ -1249,31 +1277,59 @@ impl Axes {
             return (self.bbox(fig).ymax(), None);
         }
         let draw = TITLE_MEMO.with(|m| m.get());
-        if draw != 0 {
-            if let Some((d, pos, outline, extents)) = self.title_memo {
-                if d == draw && pos == self.position && outline == self.outline_box {
-                    return extents;
-                }
-            }
+        if let Some(extents) = self.title_memo_hit() {
+            return extents;
         }
-        let extents = self.compute_title_extents(renderer, fig);
+        let extents = self.compute_title_extents(renderer, fig, siblings);
         if draw != 0 {
             self.title_memo = Some((draw, self.position, self.outline_box, extents));
         }
         extents
     }
 
-    fn compute_title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx) -> (f64, Option<Bbox>) {
+    /// The extents `title_extents` keeps for the figure draw in progress
+    /// (see [`TitleMemo`]), if the position and outline are unchanged.
+    fn title_memo_hit(&self) -> Option<(f64, Option<Bbox>)> {
+        let draw = TITLE_MEMO.with(|m| m.get());
+        match self.title_memo {
+            Some((d, pos, outline, extents)) if draw != 0 && d == draw && pos == self.position && outline == self.outline_box => Some(extents),
+            _ => None,
+        }
+    }
+
+    /// Whether the x axis decorations place the titles (`_update_title_position`
+    /// takes the tight bbox of an x axis with its tick labels or label on top).
+    fn x_decorations_on_top(&mut self) -> bool {
+        let tp = self.xaxis.ticks_position();
+        tp == "top" || tp == "unknown" || self.xaxis.label_position == "top"
+    }
+
+    /// The axes whose tick labels `title_extents` needs, when it has to
+    /// compute the extents: those its x axis label (when the x axis places
+    /// the titles) and its y axis label are aligned with (`label_axes`).
+    pub fn title_label_axes(&mut self) -> Option<[Vec<u64>; 2]> {
+        if self.ext_draw.is_some() || self.title_memo_hit().is_some() {
+            return None;
+        }
+        let x = if !self.label_axes[0].is_empty() && self.x_decorations_on_top() { self.label_axes[0].clone() } else { Vec::new() };
+        let y = self.label_axes[1].clone();
+        (!x.is_empty() || !y.is_empty()).then_some([x, y])
+    }
+
+    fn compute_title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx, siblings: Option<&[Option<(Vec<Bbox>, Vec<Bbox>)>; 2]>) -> (f64, Option<Bbox>) {
         let tc = self.trans_ctx(fig);
         let mut bb = None;
-        let tp = self.xaxis.ticks_position();
-        if tp == "top" || tp == "unknown" || self.xaxis.label_position == "top" {
+        let [xsib, ysib] = match siblings {
+            Some([x, y]) => [x.as_ref(), y.as_ref()],
+            None => [None, None],
+        };
+        if self.x_decorations_on_top() {
             let sidx = self.label_spine_idx(true);
             let me: *mut Axes = self;
             let ac = self.axis_ctx(true, &tc, fig);
             // SAFETY: the closure only touches the spines and y axis
             // of `self`, disjoint from the x axis borrowed mutably.
-            bb = self.xaxis.get_tightbbox(renderer, &ac, |_a| unsafe { (*me).spine_window_extent_noaxis(sidx, fig) }, false);
+            bb = self.xaxis.get_tightbbox(renderer, &ac, xsib, |_a| unsafe { (*me).spine_window_extent_noaxis(sidx, fig) }, false);
         }
         // (else the extent of a colorbar's outline, or of the axes)
         let top = bb.or(self.outline_box).unwrap_or_else(|| self.bbox(fig)).ymax();
@@ -1281,7 +1337,7 @@ impl Axes {
         let sidx = self.label_spine_idx(false);
         let me: *mut Axes = self;
         let ac = self.axis_ctx(false, &tc, fig);
-        let _ = self.yaxis.get_tightbbox(renderer, &ac, |_a| unsafe { (*me).spine_window_extent_noaxis(sidx, fig) }, false);
+        let _ = self.yaxis.get_tightbbox(renderer, &ac, ysib, |_a| unsafe { (*me).spine_window_extent_noaxis(sidx, fig) }, false);
         let ot = self.yaxis.offset_text.clone();
         let ot = ot.lk();
         let obb = (ot.base.visible && !ot.text.is_empty()).then(|| ot.get_window_extent(renderer, &tc));
@@ -1292,17 +1348,79 @@ impl Axes {
     /// titles, in the order of `title_axes`; *kids* reaches the other axes.
     fn related_title_extents(&mut self, renderer: &mut Renderer, fig: &FigCtx, kids: &mut dyn ChildAxesDraw) -> Vec<(f64, Option<Bbox>)> {
         if self.title_axes.is_empty() {
-            return vec![self.title_extents(renderer, fig)];
+            let uid = self.uid;
+            return self.title_extents_of(uid, renderer, fig, kids).into_iter().collect();
         }
         let mut out = Vec::with_capacity(self.title_axes.len());
         for uid in self.title_axes.clone() {
-            if uid == self.uid {
-                out.push(self.title_extents(renderer, fig));
-            } else {
-                kids.with_axes(uid, &mut |a| out.push(a.title_extents(renderer, fig)));
-            }
+            out.extend(self.title_extents_of(uid, renderer, fig, kids));
         }
         out
+    }
+
+    /// The extents (see [`Axes::title_extents`]) of axes *uid*, this one or
+    /// one *kids* reaches (`None` if it can't be reached), with the tick
+    /// labels of the axes its axis labels are aligned with.
+    fn title_extents_of(&mut self, uid: u64, renderer: &mut Renderer, fig: &FigCtx, kids: &mut dyn ChildAxesDraw) -> Option<(f64, Option<Bbox>)> {
+        let need = if uid == self.uid {
+            self.title_label_axes()
+        } else {
+            let mut need = None;
+            kids.with_axes(uid, &mut |a| need = a.title_label_axes());
+            need
+        };
+        let siblings = need.map(|[x, y]| [self.label_boxes(&x, true, renderer, fig, kids), self.label_boxes(&y, false, renderer, fig, kids)]);
+        if uid == self.uid {
+            return Some(self.title_extents(renderer, fig, siblings.as_ref()));
+        }
+        let mut out = None;
+        kids.with_axes(uid, &mut |a| out = Some(a.title_extents(renderer, fig, siblings.as_ref())));
+        out
+    }
+
+    /// `_get_tick_boxes_siblings` for the axes *uids* (this one or ones
+    /// *kids* reaches; those it can't are left out): the extents of the tick
+    /// labels of their x or y axis, `None` for no axes.
+    pub fn label_boxes(&mut self, uids: &[u64], x: bool, renderer: &mut Renderer, fig: &FigCtx, kids: &mut dyn ChildAxesDraw) -> Option<(Vec<Bbox>, Vec<Bbox>)> {
+        if uids.is_empty() {
+            return None;
+        }
+        let mut out = (Vec::new(), Vec::new());
+        for &uid in uids {
+            let (b1, b2) = if uid == self.uid {
+                self.axis_ticklabel_bboxes(x, renderer, fig)
+            } else {
+                let mut b = (Vec::new(), Vec::new());
+                kids.with_axes(uid, &mut |a| b = a.axis_ticklabel_bboxes(x, renderer, fig));
+                b
+            };
+            out.0.extend(b1);
+            out.1.extend(b2);
+        }
+        Some(out)
+    }
+
+    /// The tick label extents of the x or y axis (`axis._update_ticks()`
+    /// and `axis._get_ticklabel_bboxes`), as an axes whose label is aligned
+    /// with this one's takes them; none for a Python-drawn axes.
+    pub fn axis_ticklabel_bboxes(&mut self, x: bool, renderer: &mut Renderer, fig: &FigCtx) -> (Vec<Bbox>, Vec<Bbox>) {
+        if self.ext_draw.is_some() {
+            return (Vec::new(), Vec::new());
+        }
+        // (matplotlib's view limits update as they are read)
+        self.unstale_viewlim(fig);
+        let tc = self.trans_ctx(fig);
+        let ac = self.axis_ctx(x, &tc, fig);
+        let axis = if x { &mut self.xaxis } else { &mut self.yaxis };
+        let sel = axis.update_ticks(&ac);
+        axis.ticklabel_bboxes(&sel, renderer, ac.trans)
+    }
+
+    /// The tick label extents of the axes the x or y axis label of this one
+    /// is aligned with (see `label_axes`).
+    fn label_siblings(&mut self, x: bool, renderer: &mut Renderer, fig: &FigCtx, kids: &mut dyn ChildAxesDraw) -> Option<(Vec<Bbox>, Vec<Bbox>)> {
+        let uids = self.label_axes[usize::from(!x)].clone();
+        self.label_boxes(&uids, x, renderer, fig, kids)
     }
 
     /// The `apply_aspect` a twinned axes does as it is drawn: it sets the
@@ -1408,6 +1526,7 @@ impl Axes {
         renderer.open_group("axes", self.base.gid.as_deref());
         self.apply_aspect(None, fig);
         self.apply_own_position(kids);
+        let kept = self.draw_position.map(|p| std::mem::replace(&mut self.position, p));
         // children + spines + axes + titles + legend, sorted by zorder
         #[derive(Clone)]
         enum Item {
@@ -1453,6 +1572,11 @@ impl Axes {
         }
         if let Some(l) = &self.legend {
             items.push((l.lk().zorder, Item::Legend));
+        }
+        if let Some(c) = &self.legend_ext {
+            if fig.saving || !c.animated() {
+                items.push((c.zorder(), Item::Child(c.clone())));
+            }
         }
         items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         let tc0 = self.trans_ctx(fig);
@@ -1521,6 +1645,7 @@ impl Axes {
                     self.spines[i].patch.draw(renderer, tc, clip);
                 }
                 Item::Axis(x) => {
+                    let siblings = self.label_siblings(x, renderer, fig, kids);
                     let sidx = self.label_spine_idx(x);
                     let me: *mut Axes = self;
                     let ac = self.axis_ctx(x, tc, fig);
@@ -1528,7 +1653,7 @@ impl Axes {
                     // SAFETY: the spine closure only reads/updates disjoint
                     // state (spines) plus idempotent tick updates.
                     unsafe {
-                        (*axis).draw(renderer, &ac, &clip, |_a| (*me).spine_window_extent_noaxis(sidx, fig));
+                        (*axis).draw(renderer, &ac, &clip, siblings.as_ref(), |_a| (*me).spine_window_extent_noaxis(sidx, fig));
                     }
                 }
                 Item::Title(i) => {
@@ -1549,6 +1674,9 @@ impl Axes {
             renderer.dpi = saved_dpi;
         }
         renderer.close_group("axes");
+        if let Some(p) = kept {
+            self.position = p;
+        }
     }
 }
 
@@ -1636,12 +1764,14 @@ impl Axes {
             if uid == self.uid {
                 continue;
             }
-            kids.with_axes(uid, &mut |a| {
-                if a.ext_draw.is_none() {
-                    let (top, ot) = a.title_extents(renderer, fig);
-                    TITLE_EXTENTS.with(|s| s.borrow_mut().push((uid, top, ot)));
-                }
-            });
+            let mut rust_drawn = false;
+            kids.with_axes(uid, &mut |a| rust_drawn = a.ext_draw.is_none());
+            if !rust_drawn {
+                continue;
+            }
+            if let Some((top, ot)) = self.title_extents_of(uid, renderer, fig, kids) {
+                TITLE_EXTENTS.with(|s| s.borrow_mut().push((uid, top, ot)));
+            }
         }
         TitleStash(n)
     }
@@ -1767,12 +1897,13 @@ impl Axes {
         let tc = self.trans_ctx(fig);
         for x in [true, false] {
             if self.axison && self.axis(x).visible {
+                let siblings = self.label_siblings(x, renderer, fig, kids);
                 let sidx = self.label_spine_idx(x);
                 let me: *mut Axes = self;
                 let ac = self.axis_ctx(x, &tc, fig);
                 let axis: *mut Axis = if x { &mut self.xaxis } else { &mut self.yaxis };
                 // SAFETY: see `draw`.
-                let ba = unsafe { (*axis).get_tightbbox(renderer, &ac, |_a| (*me).spine_window_extent_noaxis(sidx, fig), for_layout_only) };
+                let ba = unsafe { (*axis).get_tightbbox(renderer, &ac, siblings.as_ref(), |_a| (*me).spine_window_extent_noaxis(sidx, fig), for_layout_only) };
                 if let Some(b) = ba {
                     bb.push(b);
                 }
@@ -1803,6 +1934,11 @@ impl Axes {
         if let Some(l) = &self.legend {
             let bbox = self.bbox(fig);
             if let Some(b) = l.lk().get_window_extent(renderer, &tc, bbox, self) {
+                bb.push(b);
+            }
+        }
+        if let Some(b) = self.legend_ext.as_ref().and_then(|c| child_tightbbox(c, renderer, &tc, axes_clip)) {
+            if b.is_finite() {
                 bb.push(b);
             }
         }

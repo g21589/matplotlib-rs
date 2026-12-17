@@ -145,6 +145,76 @@ class _PyFormatterAdapter:
 # Ticks
 
 
+# --------------------------------------------------------------------------
+# Axes drawn by Python (other projections) use matplotlib's own axis classes
+# (_axis_py), also when a projection makes its axes from the classes of this
+# module, or from subclasses of them (e.g. its own XAxis or XTick).
+
+
+class _PyTwinType(type):
+    """Metaclass of the twins of `_py_twin`: the MRO of a twin is that of
+    the class it twins, with matplotlib's own axis classes in place of those
+    of this module."""
+
+    def mro(cls):
+        return [cls, *cls.__dict__["_rs_twin_mro"]]
+
+    def __dir__(cls):
+        # (type.__dir__ would list the attributes of the bases: those of the
+        # classes of this module are not found)
+        return sorted({name for c in cls.__mro__ for name in c.__dict__})
+
+
+_PY_TWINS = {}
+
+
+def _py_twin(cls):
+    """The class of an Axis or Tick of class *cls* made for an Axes drawn by
+    Python: matplotlib's own class for one of this module, else a twin of
+    *cls* (a subclass from elsewhere): its instances are instances of *cls*
+    (``super()`` works in its methods) on matplotlib's own classes."""
+    twin = _PY_TWINS.get(cls)
+    if twin is None:
+        from . import _axis_py
+        own = {Tick: _axis_py.Tick, XTick: _axis_py.XTick, YTick: _axis_py.YTick,
+               Axis: _axis_py.Axis, XAxis: _axis_py.XAxis, YAxis: _axis_py.YAxis}
+        twin = own.get(cls)
+        if twin is None:
+            mro = []
+            for c in cls.__mro__:
+                for b in own[c].__mro__ if c in own else (c,):
+                    if b not in mro and b is not object:
+                        mro.append(b)
+            twin = _PyTwinType(cls.__name__, (cls,), {
+                "__module__": cls.__module__, "__qualname__": cls.__qualname__,
+                "__doc__": cls.__doc__, "__reduce_ex__": _py_twin_reduce,
+                "__dir__": _py_twin_dir, "_rs_twin_mro": (*mro, object)})
+        _PY_TWINS[cls] = twin
+    return twin
+
+
+def _py_twin_dir(self):
+    return sorted({*self.__dict__, *dir(type(self))})
+
+
+def _py_twin_new(cls):
+    """Unpickle an instance of the twin of *cls*."""
+    return object.__new__(_py_twin(cls))
+
+
+def _py_twin_reduce(self, protocol):
+    return _py_twin_new, (type(self).__bases__[0],), self.__getstate__()
+
+
+def _py_instance(cls, args, kwargs):
+    """An instance of `_py_twin(cls)`, made with *args* and *kwargs*."""
+    self = object.__new__(_py_twin(cls))
+    if not isinstance(self, cls):
+        # (then not initialized by the class call)
+        self.__init__(*args, **kwargs)
+    return self
+
+
 class Tick(martist.Artist):
     """
     One tick of an `Axis`: a view of the tick owned by the Rust core.
@@ -152,6 +222,13 @@ class Tick(martist.Artist):
     ``tick1line``, ``tick2line``, ``gridline``, ``label1`` and ``label2``
     are views of the Rust artists, so changes to them are drawn.
     """
+
+    def __new__(cls, *args, **kwargs):
+        # made with matplotlib's arguments, (axes, loc, ...), it is a tick of
+        # matplotlib's own (the Rust core makes those of the Axis it draws)
+        if args and not isinstance(args[0], Axis) or "axes" in kwargs:
+            return _py_instance(cls, args, kwargs)
+        return super().__new__(cls)
 
     def __init__(self, axis, idx, major, line_handles, label1, label2):
         super().__init__()
@@ -209,10 +286,33 @@ class Tick(martist.Artist):
                 return loc if loc is not None and loc == v else np.float64(v)
         return d.get("_loc", 0)
 
+    def _rs_attrs(self):
+        """``(_size, _width, _base_pad, _tickdir, _zorder)`` of the Rust tick,
+        or None for a tick no longer in its axis."""
+        if self.__dict__.get("_rs_dropped"):
+            return None
+        axis = self._axis_proxy
+        return axis.axes._rs.tick_attrs(axis.axis_name, self._major, self._idx, self.label1._h)
+
+    def _rs_attr(self, i, kw_key, rc_key):
+        attrs = self._rs_attrs()
+        if attrs is not None:
+            return attrs[i]
+        axis = self._axis_proxy
+        return axis._get_tick_kw(self._major).get(
+            kw_key, mpl.rcParams[rc_key.format(axis.axis_name, self._which())])
+
     @property
     def _size(self):
-        return self._axis_proxy._get_tick_kw(self._major).get(
-            "size", mpl.rcParams[f"{self._axis_proxy.axis_name}tick.{self._which()}.size"])
+        return self._rs_attr(0, "size", "{}tick.{}.size")
+
+    @property
+    def _width(self):
+        return self._rs_attr(1, "width", "{}tick.{}.width")
+
+    @property
+    def _base_pad(self):
+        return self._rs_attr(2, "pad", "{}tick.{}.pad")
 
     @property
     def _tickdir(self):
@@ -240,17 +340,22 @@ class Tick(martist.Artist):
         self._axis_proxy.set_tick_params(which=self._which(), pad=val)
 
     def get_pad(self):
-        return self._axis_proxy._get_tick_kw(self._major).get("pad", mpl.rcParams[
-            f"{self._axis_proxy.axis_name}tick.{self._which()}.pad"])
+        return self._base_pad
 
     def get_tickdir(self):
+        attrs = self._rs_attrs()
+        if attrs is not None:
+            return attrs[3]
         return self._axis_proxy._get_tick_kw(self._major).get(
             "tickdir", mpl.rcParams[f"{self._axis_proxy.axis_name}tick.direction"])
 
     def get_tick_padding(self):
-        size = self._axis_proxy._get_tick_kw(self._major).get(
-            "size", mpl.rcParams[f"{self._axis_proxy.axis_name}tick.{self._which()}.size"])
-        return size * {"in": 0.0, "inout": 0.5, "out": 1.0}[self.get_tickdir()]
+        attrs = self._rs_attrs()
+        if attrs is not None:
+            size, tickdir = attrs[0], attrs[3]
+        else:
+            size, tickdir = self._size, self.get_tickdir()
+        return size * {"in": 0.0, "inout": 0.5, "out": 1.0}[tickdir]
 
     def set_visible(self, b):
         for a in self.get_children():
@@ -416,6 +521,14 @@ class Axis(martist.Artist):
         return "{}({},{})".format(
             type(self).__name__, *self.axes.transAxes.transform((0, 0)))
 
+    def __new__(cls, *args, **kwargs):
+        axes = args[0] if args else kwargs.get("axes")
+        if getattr(axes, "name", None) is not None:
+            from .axes._base_rs import _rs_py_drawn
+            if _rs_py_drawn(axes):
+                return _py_instance(cls, args, kwargs)
+        return super().__new__(cls)
+
     def __init__(self, axes, *, pickradius=15, clear=True):
         super().__init__()
         self._remove_overlapping_locs = True
@@ -483,6 +596,31 @@ class Axis(martist.Artist):
                     rs.set_formatter(self.axis_name, spec, minor)
                     self._pushed[key] = spec
 
+    def _rs_sync_helper(self):
+        """Give the Rust axis what its locator reads of the axis it belongs
+        to, when that is another axis: ``locator.axis`` is the axis whose
+        tick helpers a shared axis shares (its tick space can differ).
+        (After the Rust figure is in sync: this reads the Rust axes.)"""
+        helper = getattr(self.major._locator, "axis", None)
+        info = None
+        if helper is not None and helper is not self:
+            hax = getattr(helper, "axes", None)
+            hrs = None if hax is None else hax.__dict__.get("_rs")
+            if isinstance(helper, Axis) and hrs is not None:
+                hax._unstale_viewLim()
+                info = hrs.own_axis_info(helper.axis_name)
+            else:
+                try:
+                    v = helper.get_view_interval()
+                    d = helper.get_data_interval()
+                    info = (float(v[0]), float(v[1]), float(d[0]), float(d[1]),
+                            float(helper.get_minpos()), int(helper.get_tick_space()))
+                except Exception:
+                    info = None
+        if self._pushed.get("helper") != info:
+            self.axes._rs.axis_set(self.axis_name, "helper_axis", info)
+            self._pushed["helper"] = info
+
     def _rs_push_scale(self):
         s = self._scale
         name = s.name
@@ -501,10 +639,15 @@ class Axis(martist.Artist):
         elif name == "asinh":
             kw = dict(linear_width=float(s.linear_width))
         if name not in ("linear", "log", "symlog", "logit", "asinh"):
-            # any other scale: the Rust axis evaluates its transform in Python
+            # any other scale: the Rust axis evaluates its transform in
+            # Python (kept with the axis: a scale may make a new one each
+            # time, which only the registry would hold)
             from . import _rs_register_scale_transform
-            kw = dict(custom_id=_rs_register_scale_transform(s.get_transform()))
+            t = self.__dict__["_rs_scale_transform"] = s.get_transform()
+            kw = dict(custom_id=_rs_register_scale_transform(t))
             name = "custom"
+        else:
+            self.__dict__.pop("_rs_scale_transform", None)
         self.axes._rs.set_scale(self.axis_name, name, **kw)
         # the Rust axis resets its tick helpers with the scale
         self._pushed = {}
@@ -514,6 +657,7 @@ class Axis(martist.Artist):
         self.axes._unstale_viewLim()
         self._rs_sync_tickers()
         martist._sync_dirty(self.axes.get_figure(root=True))
+        self._rs_sync_helper()
 
     # -- properties ------------------------------------------------------
     @property
@@ -1696,9 +1840,41 @@ def _make_getset_interval(method_name, lim_name, attr_name):
     return getter, setter
 
 
+# grid parameters with a field of their own in the Rust tick parameters
+_RS_GRID_NATIVE = {"grid_color", "grid_c", "grid_linewidth", "grid_lw", "grid_zorder",
+                   "grid_visible", "grid_antialiased", "grid_aa", "grid_alpha",
+                   "grid_linestyle", "grid_ls"}
+# Line2D properties stored under other keys of `Line2D._rs_props`
+_RS_LINE_KEYS = {"dashes": ("linestyle",), "marker": ("marker_parts",),
+                 "fillstyle": ("marker_parts",), "data": ("xdata", "ydata"),
+                 "sketch_params": ("sketch_params",)}
+
+
+def _rs_line_extra(props):
+    """
+    The Line2D properties *props* as the Rust properties (``{key: value}``
+    for `set_many`) of a line they are set on, for the gridlines: those
+    the Rust core draws with (path effects, cap and join styles, markers,
+    ...); the others do not change a gridline's drawing.
+    """
+    line = mlines.Line2D([], [])
+    line.set(**props)
+    d = line._rs_props()
+    out = {}
+    for name in cbook.normalize_kwargs(props, mlines.Line2D):
+        for key in _RS_LINE_KEYS.get(name, (name,)):
+            if key in d:
+                out[key] = d[key]
+    return out
+
+
 def _rs_tick_kw(kw):
     """Resolve tick parameters to the values the Rust core expects."""
     out = {}
+    extra = {k[5:]: v for k, v in kw.items()
+             if k.startswith("grid_") and k not in _RS_GRID_NATIVE}
+    if extra:
+        out["grid_extra"] = _rs_line_extra(extra)
     for k, v in kw.items():
         if k in ("color", "labelcolor", "grid_color", "grid_c"):
             key = "grid_color" if k.startswith("grid") else k

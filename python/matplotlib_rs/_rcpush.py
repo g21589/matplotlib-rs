@@ -53,6 +53,10 @@ def convert(key, v):
 
 
 def push(key, val):
+    if key == "path.effects":
+        # (Python objects: kept apart from the typed values)
+        _mplrs.set_rc_path_effects(val)
+        return
     c = convert(key, val)
     if c is not None:
         _mplrs.rc_set({key: c})
@@ -82,3 +86,5 @@ def push_all(rc):
         if c is not None:
             out[k] = c
     _mplrs.rc_set(out)
+    if "path.effects" in rc:
+        _mplrs.set_rc_path_effects(rc._get("path.effects"))

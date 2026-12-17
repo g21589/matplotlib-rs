@@ -1,4 +1,5 @@
 """Check the cold import path in separate Python interpreters."""
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -243,6 +244,65 @@ class StartupTests(unittest.TestCase):
                 assert "matplotlib" not in sys.modules
                 assert "matplotlib.pyplot" not in sys.modules
             assert "numpy" not in sys.modules
+        """)
+
+
+    @unittest.skipIf(importlib.util.find_spec("PIL") is None, "Pillow is not installed")
+    def test_pillow_modules_as_after_import_matplotlib(self):
+        # `import matplotlib` imports PIL.Image and PIL.PngImagePlugin, so
+        # scripts can read them from PIL after only `import PIL`.
+        # matplotlib_rs imports them on the first such read.
+        self.run_fresh("""
+            import sys, threading
+            import matplotlib_rs as m
+            m.install()
+            import matplotlib.pyplot as plt
+            plt.figure().savefig(__import__("io").BytesIO())
+            import PIL
+            assert not any(k.startswith("PIL.") for k in sys.modules if k != "PIL._version")
+            assert type(PIL.__loader__).__name__ == "SourceFileLoader"
+            assert PIL.__spec__.loader is PIL.__loader__
+            errors = []
+            def read():
+                try:
+                    PIL.Image.new("L", (1, 1))
+                except Exception as e:
+                    errors.append(e)
+            threads = [threading.Thread(target=read) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert not errors, errors
+            assert PIL.PngImagePlugin.PngInfo and PIL.features.check
+            assert "__getattr__" not in vars(PIL)
+            try:
+                PIL.missing
+            except AttributeError as e:
+                assert str(e) == "module 'PIL' has no attribute 'missing'"
+            else:
+                raise AssertionError("PIL.missing")
+        """)
+        for code in ("import PIL.Image", "from PIL import Image", "import PIL.PngImagePlugin"):
+            self.run_fresh(f"""
+                import matplotlib_rs as m
+                m.install()
+                {code}
+                import PIL
+                assert PIL.Image.open and PIL.PngImagePlugin.PngImageFile
+            """)
+        self.run_fresh("""
+            import PIL
+            import matplotlib_rs as m
+            m.install()
+            assert PIL.Image.open
+        """)
+        self.run_fresh("""
+            import matplotlib_rs as m
+            m.install()
+            import PIL
+            m.uninstall()
+            assert not hasattr(PIL, "Image")
         """)
 
 

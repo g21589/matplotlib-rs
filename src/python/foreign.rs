@@ -49,16 +49,16 @@ impl PyForeign {
     }
 }
 
-fn rgba<'py>(py: Python<'py>, c: Rgba) -> PyResult<Bound<'py, PyTuple>> {
+pub(crate) fn rgba<'py>(py: Python<'py>, c: Rgba) -> PyResult<Bound<'py, PyTuple>> {
     PyTuple::new(py, [c.r, c.g, c.b, c.a])
 }
 
-fn mat<'py>(py: Python<'py>, m: &Mat) -> PyResult<Bound<'py, PyArray2<f64>>> {
+pub(crate) fn mat<'py>(py: Python<'py>, m: &Mat) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let flat: Vec<f64> = m.iter().flatten().copied().collect();
     Ok(PyArray1::from_vec(py, flat).reshape([3, 3])?)
 }
 
-fn path<'py>(py: Python<'py>, p: &Path) -> PyResult<Bound<'py, PyTuple>> {
+pub(crate) fn path<'py>(py: Python<'py>, p: &Path) -> PyResult<Bound<'py, PyTuple>> {
     let n = p.vertices.len();
     let flat: Vec<f64> = p.vertices.iter().flatten().copied().collect();
     let verts = PyArray1::from_vec(py, flat).reshape([n, 2])?;
@@ -77,7 +77,7 @@ fn path<'py>(py: Python<'py>, p: &Path) -> PyResult<Bound<'py, PyTuple>> {
     )
 }
 
-fn gc<'py>(py: Python<'py>, g: &GcState) -> PyResult<Bound<'py, PyTuple>> {
+pub(crate) fn gc<'py>(py: Python<'py>, g: &GcState) -> PyResult<Bound<'py, PyTuple>> {
     let cap = match g.capstyle {
         LineCap::Butt => "butt",
         LineCap::Round => "round",
@@ -164,7 +164,7 @@ fn gc<'py>(py: Python<'py>, g: &GcState) -> PyResult<Bound<'py, PyTuple>> {
     )
 }
 
-fn face<'py>(py: Python<'py>, f: Option<Rgba>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn face<'py>(py: Python<'py>, f: Option<Rgba>) -> PyResult<Bound<'py, PyAny>> {
     Ok(match f {
         Some(c) => rgba(py, c)?.into_any(),
         None => py.None().into_bound(py),

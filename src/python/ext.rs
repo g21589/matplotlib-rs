@@ -43,7 +43,7 @@ pub fn take_error() -> PyResult<()> {
 /// Run `f` with a Python proxy for `r`, invalidated when `f` returns.
 ///
 /// A renderer forwarding to a Python renderer is passed as that renderer.
-fn with_target<R>(py: Python<'_>, r: &mut Renderer, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<R>) -> PyResult<R> {
+pub(crate) fn with_target<R>(py: Python<'_>, r: &mut Renderer, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<R>) -> PyResult<R> {
     if let Some(fr) = r.foreign.as_ref().and_then(|f| f.as_any().downcast_ref::<super::foreign::PyForeign>()) {
         let target = fr.renderer(py)?;
         return f(&target);
