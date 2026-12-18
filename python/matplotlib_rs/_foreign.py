@@ -238,9 +238,17 @@ class Target:
 
     def artist_start(self):
         r = self.renderer
-        if r._raster_depth == 0 and r._rasterizing:
-            r.stop_rasterizing()
-            r._rasterizing = False
+        if r._raster_depth == 0:
+            if r._rasterizing:
+                r.stop_rasterizing()
+                r._rasterizing = False
+        elif r._rasterizing:
+            # inside a rasterized group, what each artist drawn before did
+            # once drawn: restart rasterizing to prevent merging
+            fig = getattr(r, "figure", None)  # (a MixedModeRenderer's)
+            if fig is not None and fig.suppressComposite:
+                r.stop_rasterizing()
+                r.start_rasterizing()
 
     def raster_begin(self):
         r = self.renderer

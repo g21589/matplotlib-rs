@@ -765,10 +765,11 @@ impl Axes {
         }
     }
 
-    /// Clip box of artists clipped to the axes patch.
+    /// The clip box of the artists clipped by the Axes (`ClipBoxSpec::AxesBbox`):
+    /// the unit square through the transform of the patch while it was the
+    /// unit square of the Axes, i.e. through `transAxes`.
     pub fn clip_bbox(&self, tc: &TransCtx) -> Bbox {
-        let t = self.patch.get_transform(tc);
-        Bbox::unit().transformed_bbox(&t)
+        Bbox::unit().transformed_bbox(&tc.resolve(&TSpec::Axes))
     }
 
     pub fn axis_ctx<'a>(&self, x: bool, tc: &'a TransCtx, fig: &FigCtx) -> AxisCtx<'a> {
@@ -1613,7 +1614,30 @@ impl Axes {
                 (fig, tc, clip) = (fig0, &tc0, &clip0);
                 renderer.dpi = saved_dpi;
             }
+            // (artists of the Python layer followed by another one, outside
+            // the artists rasterized with the patch: images among them may
+            // be composited together)
+            let before_ext = k >= nraster
+                && matches!(it, Item::Child(Child::Ext(_)))
+                && matches!(items.peek(), Some((_, (_, Item::Child(Child::Ext(_))))));
             match it {
+                // images that follow each other are drawn as one image, as
+                // `_draw_list_compositing_images` does
+                Item::Child(Child::Ext(e)) if before_ext && e.composites() => {
+                    let mut group = vec![e];
+                    while let Some((_, (_, Item::Child(Child::Ext(e2))))) = items.peek() {
+                        if !e2.composites() {
+                            break;
+                        }
+                        group.push(e2.clone());
+                        items.next();
+                    }
+                    if group.len() > 1 {
+                        group[0].draw_composited(&group, renderer, true);
+                    } else if group[0].visible() {
+                        group[0].draw(renderer);
+                    }
+                }
                 // lines, patches and batches that follow each other (and are
                 // drawn at the same dpi) are drawn together
                 Item::Child(c) if super::batch::in_run(&c) => {
@@ -1635,6 +1659,11 @@ impl Axes {
                     Child::Image(im) => im.lk().draw(renderer, tc, clip),
                     Child::Ext(e) => {
                         if e.visible() {
+                            if k < nraster {
+                                // (in the rasterized group: what the artist
+                                // drawn before did once drawn)
+                                renderer.artist_start();
+                            }
                             e.draw(renderer)
                         }
                     }
@@ -1993,12 +2022,11 @@ fn child_tightbbox(c: &Child, renderer: &mut Renderer, tc: &TransCtx, _axes_clip
     }
 }
 
-fn clip_extent(bb: Bbox, base: &ArtistBase, _tc: &TransCtx, axes_clip: Bbox) -> Bbox {
+fn clip_extent(bb: Bbox, base: &ArtistBase, tc: &TransCtx, axes_clip: Bbox) -> Bbox {
     if base.clip_on {
-        match &base.clip_box {
-            ClipBoxSpec::AxesBbox => Bbox::intersection(&bb, &axes_clip).unwrap_or(bb),
-            ClipBoxSpec::Display(b) => Bbox::intersection(&bb, b).unwrap_or(bb),
-            ClipBoxSpec::None => bb,
+        match base.clip_box.resolve(Some(axes_clip), tc) {
+            Some(b) => Bbox::intersection(&bb, &b).unwrap_or(bb),
+            None => bb,
         }
     } else {
         bb

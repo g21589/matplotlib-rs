@@ -15,7 +15,7 @@ import sys
 # Pillow is never imported: image files are read and written by the Rust
 # core (matplotlib_rs._imageio); PIL images passed in are still accepted.
 import matplotlib_rs as mpl
-from matplotlib_rs import _api, _colormap, _imageio, _png, cbook
+from matplotlib_rs import _api, _colormap, _imageio, _mplrs, _png, cbook
 # For clarity, names from _image are given explicitly in this module
 from matplotlib_rs import _image
 # For user convenience, the names from _image are also imported into
@@ -159,6 +159,31 @@ def _draw_list_compositing_images(
                 flush_images()
                 a.draw(renderer)
         flush_images()
+
+
+def _rs_draw_image_group(group, renderer, in_axes):
+    """
+    Draw *group* as `_draw_list_compositing_images` draws images that follow
+    each other and can be composited, for the Rust core (which draws the
+    other artists of an Axes or a figure, see `_ImageBase._rs_draw_group`).
+    """
+    first = group[0]
+    suppress_composite = first.get_figure(root=True).suppressComposite
+    not_composite = (suppress_composite if suppress_composite is not None
+                     else renderer.option_image_nocomposite())
+    if not_composite:
+        for a in group:
+            a.draw(renderer)
+        return
+    parent = first.axes if in_axes else first.get_figure(root=False)
+    mag = renderer.get_image_magnification()
+    data, l, b = composite_images(group, renderer, mag)
+    if data.size != 0:
+        gc = renderer.new_gc()
+        gc.set_clip_rectangle(parent.bbox)
+        gc.set_clip_path(parent.get_clip_path())
+        renderer.draw_image(gc, round(l), round(b), data)
+        gc.restore()
 
 
 def _resample(
@@ -822,6 +847,23 @@ class _ImageBase(mcolorizer.ColorizingArtist):
             self._interpolation != 'none' and
             trans.is_affine and
             trans.is_separable)
+
+    # The images of an Axes or a figure are drawn by the Rust core one at a
+    # time, except those `_draw_list_compositing_images` would composite
+    # together: *group*, images that follow each other (among the artists
+    # sorted by zorder) and are all `_rs_composites`, this one first.
+    # *target* is the renderer of the figure being drawn; *in_axes* whether
+    # the images are children of an Axes, else of a figure or a subfigure.
+    def _rs_composites(self):
+        return bool(self.can_composite() and self.get_clip_on()
+                    and not self.get_clip_path())
+
+    def _rs_draw_group(self, group, target, in_axes):
+        if isinstance(target, _mplrs.RendererAgg):
+            with martist._rs_renderer_for(target) as renderer:
+                _rs_draw_image_group(group, renderer, in_axes)
+        else:
+            _rs_draw_image_group(group, target, in_axes)
 
     def set_resample(self, v):
         """

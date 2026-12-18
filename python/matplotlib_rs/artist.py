@@ -273,14 +273,33 @@ def _rs_base_props(a, d, *, patch=False):
         d["clip_box"] = None
     else:
         spec = getattr(cb, "_rs_clip_spec", None)
-        if spec is None:
-            try:
-                (x0, y0), (x1, y1) = cb.get_points()
-                spec = (float(x0), float(y0), float(x1), float(y1))
-            except Exception:
-                spec = None
-        d["clip_box"] = spec
+        d["clip_box"] = _rs_clip_box_spec(cb) if spec is None else spec
     return d
+
+
+def _rs_clip_box_spec(cb):
+    """
+    The Rust spec of a clip box other than the box of an Axes.
+
+    A `.TransformedBbox` of a `.Bbox` by an affine transform, such as the
+    clip box that ``set_clip_path(rect)`` gives, is evaluated by the Rust
+    core when it draws, as matplotlib evaluates it then: it follows the
+    transform through layouts and the dpi of ``savefig``.  Other clip boxes
+    are given by their points in display coordinates now.
+    """
+    if type(cb) is TransformedBbox and type(cb._bbox) is Bbox and cb._transform.is_affine:
+        from ._live import tspec
+        try:
+            (x0, y0), (x1, y1) = cb._bbox.get_points()
+            return ("tbbox", (float(x0), float(y0), float(x1), float(y1)),
+                    tspec(cb._transform))
+        except NotImplementedError:
+            pass
+    try:
+        (x0, y0), (x1, y1) = cb.get_points()
+        return (float(x0), float(y0), float(x1), float(y1))
+    except Exception:
+        return None
 
 
 _MISSING = object()
@@ -503,6 +522,26 @@ def _rs_axes_patch_transform(rect):
     return trf
 
 
+def _rs_axes_patch_clipbox(rect):
+    """
+    The clip box that ``set_clip_path(rect)`` gives for the patch *rect* of
+    an Axes, ``TransformedBbox(Bbox.unit(), rect.get_transform())``.
+
+    While the rectangle is the unit square of the Axes, the box is that of
+    the Axes, which the Rust core finds itself and lazy artists check for.
+    Once it is resized (``ax.patch.set_bounds``), the artists clipped to it
+    from then on are clipped to the new rectangle, as in matplotlib.
+    """
+    trf = _rs_axes_patch_transform(rect)
+    box = TransformedBbox(Bbox.unit(), trf)
+    kept = rect.__dict__.get("_rs_clip_transform")
+    # (key: the bounds, angle, rotation point and aspect ratio correction)
+    if (kept is not None and kept[2] is trf and kept[0][:5] == (0, 0, 1, 1, 0)
+            and kept[0][6] == 1 and getattr(kept[1], "_rs_spec", None) == "axes"):
+        box._rs_clip_spec = "axes"
+    return box
+
+
 class Artist:
     """
     Abstract base class for objects that render into a FigureCanvas.
@@ -647,6 +686,13 @@ Supported properties are
                 self.draw(renderer)
         else:
             self.draw(target)
+
+    # Called by the Rust core for artists it does not draw itself that
+    # follow each other: whether `.image._draw_list_compositing_images` puts
+    # this one in a group of images composited together (see
+    # `.image._ImageBase._rs_draw_group`).
+    def _rs_composites(self):
+        return False
 
     def _rs_sticky_edges(self):
         se = self._sticky_edges
@@ -1306,9 +1352,7 @@ Supported properties are
         if transform is None:
             if isinstance(path, Rectangle):
                 if getattr(path, "_rs_axes_patch", False):
-                    self.clipbox = TransformedBbox(
-                        Bbox.unit(), _rs_axes_patch_transform(path))
-                    self.clipbox._rs_clip_spec = "axes"
+                    self.clipbox = _rs_axes_patch_clipbox(path)
                 else:
                     self.clipbox = TransformedBbox(Bbox.unit(),
                                                    path.get_transform())

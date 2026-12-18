@@ -121,7 +121,9 @@ pub trait ForeignRenderer: Send + Sync {
     fn open_group(&self, name: &str, gid: Option<&str>);
     fn close_group(&self, name: &str);
     /// What matplotlib's `allow_rasterization` does before drawing a
-    /// non-rasterized artist (stop a pending rasterization).
+    /// non-rasterized artist (stop a pending rasterization), and inside a
+    /// rasterized group what it does once an artist is drawn (restart
+    /// rasterizing if the figure's `suppressComposite`).
     fn artist_start(&self);
     /// What `allow_rasterization` does around the draw of a rasterized
     /// group (`Axes.set_rasterization_zorder`); returns the figure dpi
@@ -348,7 +350,8 @@ impl Renderer {
         }
     }
 
-    /// Called when a (non-rasterized) artist starts drawing.
+    /// Called when a (non-rasterized) artist starts drawing (see
+    /// `ForeignRenderer::artist_start`).
     pub fn artist_start(&mut self) {
         if self.disabled {
             return;

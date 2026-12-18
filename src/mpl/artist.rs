@@ -217,10 +217,29 @@ impl TransCtx {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipBoxSpec {
     None,
-    /// The axes bbox (`TransformedBbox(unit, axes.patch transform)`).
+    /// The box of the Axes, `TransformedBbox(unit, axes.patch transform)`
+    /// while the patch is the unit square of the Axes (the clip box of
+    /// `set_clip_path(axes.patch)` is a snapshot of the patch's rectangle,
+    /// so a later `set_bounds` of the patch leaves it alone).
     AxesBbox,
     /// A bbox in display coordinates.
     Display(Bbox),
+    /// `TransformedBbox(bbox, transform)`, evaluated when drawing (as for
+    /// the clip box of a resized Axes patch, which follows layouts and
+    /// the dpi of `savefig`).
+    Transformed(Bbox, TSpec),
+}
+
+impl ClipBoxSpec {
+    /// The clip box in display coordinates, as drawing reads it.
+    pub fn resolve(&self, axes_bbox: Option<Bbox>, tc: &TransCtx) -> Option<Bbox> {
+        match self {
+            ClipBoxSpec::None => None,
+            ClipBoxSpec::AxesBbox => axes_bbox,
+            ClipBoxSpec::Display(b) => Some(*b),
+            ClipBoxSpec::Transformed(b, t) => Some(b.transformed_bbox(&tc.resolve(t))),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -424,10 +443,8 @@ impl GcState {
     pub fn set_clip_from(&mut self, base: &ArtistBase, ctx: &ClipCtx) {
         self.clip_owner = if base.clip_ident != 0 { base.clip_ident } else { base as *const ArtistBase as usize };
         if base.clip_on {
-            match &base.clip_box {
-                ClipBoxSpec::None => {}
-                ClipBoxSpec::AxesBbox => self.cliprect = ctx.axes_bbox,
-                ClipBoxSpec::Display(b) => self.cliprect = Some(*b),
+            if !matches!(base.clip_box, ClipBoxSpec::None) {
+                self.cliprect = base.clip_box.resolve(ctx.axes_bbox, ctx.trans);
             }
             self.clippath = base.clip_path.as_ref().map(|cp| {
                 let t = ctx.trans.resolve(&cp.trans);
@@ -561,6 +578,26 @@ pub trait ExtArtist: Send + Sync + std::fmt::Debug {
         false
     }
     fn draw(&self, renderer: &mut super::renderer::Renderer);
+    /// Whether matplotlib's `_draw_list_compositing_images` puts the artist
+    /// in a group of images composited together when they follow each other
+    /// (an image that `can_composite()`, clipped, without a clip path),
+    /// visible or not.
+    fn composites(&self) -> bool {
+        false
+    }
+    /// Draw *group*, artists that follow each other and all `composites()`
+    /// (this one first), as `_draw_list_compositing_images` does: composited
+    /// into one image unless the figure or the renderer says not to (as Agg
+    /// does).  *in_axes*: whether they are children of an Axes (else of a
+    /// figure or a subfigure), which clips the image composited.
+    fn draw_composited(&self, group: &[std::sync::Arc<dyn ExtArtist>], renderer: &mut super::renderer::Renderer, in_axes: bool) {
+        let _ = in_axes;
+        for e in group {
+            if e.visible() {
+                e.draw(renderer);
+            }
+        }
+    }
     /// Identity of the underlying object (for removal).
     fn ident(&self) -> usize;
     fn as_any(&self) -> &dyn std::any::Any;

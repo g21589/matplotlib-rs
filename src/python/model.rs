@@ -154,9 +154,15 @@ pub fn base_set(base: &mut crate::mpl::artist::ArtistBase, name: &str, v: &Bound
                 } else {
                     return Err(PyValueError::new_err("bad clip box"));
                 }
-            } else {
-                let b: (f64, f64, f64, f64) = v.extract()?;
+            } else if let Ok(b) = v.extract::<(f64, f64, f64, f64)>() {
                 ClipBoxSpec::Display(crate::mpl::transforms::Bbox::new(b.0, b.1, b.2, b.3))
+            } else {
+                // ("tbbox", bbox, transform spec): a TransformedBbox
+                let (kind, b, t): (String, (f64, f64, f64, f64), Bound<'_, PyAny>) = v.extract()?;
+                if kind != "tbbox" {
+                    return Err(PyValueError::new_err("bad clip box"));
+                }
+                ClipBoxSpec::Transformed(crate::mpl::transforms::Bbox::new(b.0, b.1, b.2, b.3), tspec_from(&t)?)
             }
         }
         "snap" => base.snap = if v.is_none() { None } else { Some(v.extract()?) },

@@ -76,6 +76,33 @@ impl ExtArtist for PyExt {
         })
     }
 
+    fn composites(&self) -> bool {
+        Python::attach(|py| {
+            // (objects other than matplotlib's artists have no such method)
+            let Ok(m) = self.obj.bind(py).getattr(pyo3::intern!(py, "_rs_composites")) else { return false };
+            match m.call0().and_then(|v| v.is_truthy()) {
+                Ok(b) => b,
+                Err(e) => {
+                    record_error(e);
+                    false
+                }
+            }
+        })
+    }
+
+    fn draw_composited(&self, group: &[Arc<dyn ExtArtist>], r: &mut Renderer, in_axes: bool) {
+        Python::attach(|py| {
+            let objs: Vec<Py<PyAny>> = group.iter().filter_map(|e| py_object(e).map(|o| o.clone_ref(py))).collect();
+            let res = with_target(py, r, |t| {
+                let list = pyo3::types::PyList::new(py, objs)?;
+                self.obj.bind(py).call_method1("_rs_draw_group", (list, t, in_axes)).map(|_| ())
+            });
+            if let Err(e) = res {
+                record_error(e);
+            }
+        })
+    }
+
     fn ident(&self) -> usize {
         self.obj.as_ptr() as usize
     }

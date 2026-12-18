@@ -750,7 +750,9 @@ impl Figure {
             items.push((z, seq, it));
         }
         items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
-        for (_, _, it) in items {
+        let is_ext = |it: &Item| matches!(it, Item::Child(i) if matches!(children[*i], FigChild::Ext(..)));
+        let mut items = items.into_iter().peekable();
+        while let Some((_, _, it)) = items.next() {
             match it {
                 Item::Axes(i) => {
                     let (before, rest) = self.axes.split_at_mut(i);
@@ -768,7 +770,23 @@ impl Figure {
                     FigChild::Patch(p) => p.lk().draw(renderer, tc, &clip),
                     FigChild::Legend(_) => {}
                     FigChild::Ext(e, _) => {
-                        if e.visible() {
+                        // images that follow each other are drawn as one
+                        // image, as `_draw_list_compositing_images` does
+                        let mut group = Vec::new();
+                        if items.peek().is_some_and(|n| is_ext(&n.2)) && e.composites() {
+                            group.push(e.clone());
+                            while let Some((_, _, Item::Child(j))) = items.peek() {
+                                let FigChild::Ext(e2, _) = &children[*j] else { break };
+                                if !e2.composites() {
+                                    break;
+                                }
+                                group.push(e2.clone());
+                                items.next();
+                            }
+                        }
+                        if group.len() > 1 {
+                            e.draw_composited(&group, renderer, false);
+                        } else if e.visible() {
                             e.draw(renderer)
                         }
                     }
