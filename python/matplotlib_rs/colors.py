@@ -374,7 +374,7 @@ def _to_rgba_no_colorcycle(c, alpha=None):
     if alpha is not None and not 0 <= alpha <= 1:
         raise ValueError("'alpha' must be between 0 and 1, inclusive")
     orig_c = c
-    if c is np.ma.masked:
+    if c is cbook._masked_constant():
         return (0., 0., 0., 0.)
     if isinstance(c, str):
         if c.lower() == "none":

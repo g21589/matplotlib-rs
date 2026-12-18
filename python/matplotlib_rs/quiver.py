@@ -18,7 +18,6 @@ the Quiver code.
 import math
 
 import numpy as np
-from numpy import ma
 
 from matplotlib_rs import _api, cbook, _docstring
 import matplotlib_rs.artist as martist
@@ -383,7 +382,7 @@ class QuiverKey(martist.Artist):
         self._set_transform()
         with cbook._setattr_cm(self.Q, pivot=self.pivot[self.labelpos],
                                # Hack: save and restore the Umask
-                               Umask=ma.nomask):
+                               Umask=np.ma.nomask):
             u = self.U * np.cos(np.radians([self.angle]))
             v = self.U * np.sin(np.radians([self.angle]))
             verts = self.Q._make_verts([[0., 0.]], u, v, 'uv')
@@ -597,23 +596,23 @@ class Quiver(mcollections.PolyCollection):
     def set_UVC(self, U, V, C=None):
         # We need to ensure we have a copy, not a reference
         # to an array that might change before draw().
-        U = ma.masked_invalid(U, copy=True).ravel()
-        V = ma.masked_invalid(V, copy=True).ravel()
+        U = np.ma.masked_invalid(U, copy=True).ravel()
+        V = np.ma.masked_invalid(V, copy=True).ravel()
         if C is not None:
-            C = ma.masked_invalid(C, copy=True).ravel()
+            C = np.ma.masked_invalid(C, copy=True).ravel()
         for name, var in zip(('U', 'V', 'C'), (U, V, C)):
             if not (var is None or var.size == self.N or var.size == 1):
                 raise ValueError(f'Argument {name} has a size {var.size}'
                                  f' which does not match {self.N},'
                                  ' the number of arrow positions')
 
-        mask = ma.mask_or(U.mask, V.mask, copy=False, shrink=True)
+        mask = np.ma.mask_or(U.mask, V.mask, copy=False, shrink=True)
         if C is not None:
-            mask = ma.mask_or(mask, C.mask, copy=False, shrink=True)
-            if mask is ma.nomask:
+            mask = np.ma.mask_or(mask, C.mask, copy=False, shrink=True)
+            if mask is np.ma.nomask:
                 C = C.filled()
             else:
-                C = ma.array(C, mask=mask, copy=False)
+                C = np.ma.array(C, mask=mask, copy=False)
         self.U = U.filled(1)
         self.V = V.filled(1)
         self.Umask = mask
@@ -680,7 +679,7 @@ class Quiver(mcollections.PolyCollection):
 
         if self.scale is None:
             sn = max(10, math.sqrt(self.N))
-            if self.Umask is not ma.nomask:
+            if self.Umask is not np.ma.nomask:
                 amean = a[~self.Umask].mean()
             else:
                 amean = a.mean()
@@ -707,13 +706,13 @@ class Quiver(mcollections.PolyCollection):
         elif str_angles == 'uv':
             theta = np.angle(uv)
         else:
-            theta = ma.masked_invalid(np.deg2rad(angles)).filled(0)
+            theta = np.ma.masked_invalid(np.deg2rad(angles)).filled(0)
         theta = theta.reshape((-1, 1))  # for broadcasting
         xy = (X + Y * 1j) * np.exp(1j * theta) * self.width
         XY = np.stack((xy.real, xy.imag), axis=2)
-        if self.Umask is not ma.nomask:
-            XY = ma.array(XY)
-            XY[self.Umask] = ma.masked
+        if self.Umask is not np.ma.nomask:
+            XY = np.ma.array(XY)
+            XY[self.Umask] = np.ma.masked
             # This might be handled more efficiently with nans, given
             # that nans will end up in the paths anyway.
 
@@ -1095,7 +1094,7 @@ class Barbs(mcollections.PolyCollection):
         # due to the way the barb is initially drawn, going down the y-axis.
         # This makes sense in a meteorological mode of thinking since there 0
         # degrees corresponds to north (the y-axis traditionally)
-        angles = -(ma.arctan2(v, u) + np.pi / 2)
+        angles = -(np.ma.arctan2(v, u) + np.pi / 2)
 
         # Used for low magnitude.  We just get the vertices, so if we make it
         # out here, it can be reused.  The center set here should put the
@@ -1175,8 +1174,8 @@ class Barbs(mcollections.PolyCollection):
     def set_UVC(self, U, V, C=None):
         # We need to ensure we have a copy, not a reference to an array that
         # might change before draw().
-        self.u = ma.masked_invalid(U, copy=True).ravel()
-        self.v = ma.masked_invalid(V, copy=True).ravel()
+        self.u = np.ma.masked_invalid(U, copy=True).ravel()
+        self.v = np.ma.masked_invalid(V, copy=True).ravel()
 
         # Flip needs to have the same number of entries as everything else.
         # Use broadcast_to to avoid a bloated array of identical values.
@@ -1187,7 +1186,7 @@ class Barbs(mcollections.PolyCollection):
             flip = self.flip
 
         if C is not None:
-            c = ma.masked_invalid(C, copy=True).ravel()
+            c = np.ma.masked_invalid(C, copy=True).ravel()
             x, y, u, v, c, flip = cbook.delete_masked_points(
                 self.x.ravel(), self.y.ravel(), self.u, self.v, c,
                 flip.ravel())
@@ -1234,3 +1233,6 @@ class Barbs(mcollections.PolyCollection):
         xy = np.column_stack((x, y))
         super().set_offsets(xy)
         self.stale = True
+
+
+__getattr__, __dir__ = _api.deferred_imports(globals(), {"ma": "numpy.ma"})

@@ -11,7 +11,6 @@ This documentation is only relevant for Matplotlib developers, not for users.
 
 """
 
-import difflib
 import functools
 import itertools
 import pathlib
@@ -173,6 +172,7 @@ def list_suggestion_error_msg(name, potential, values):
         Sequence of values to check on.
     """
     if len(values) > 5 and all(isinstance(v, str) for v in [potential, *values]):
+        import difflib
         best = difflib.get_close_matches(potential, values, cutoff=0.5)
         match len(best):
             case 0:
@@ -320,6 +320,36 @@ def caching_module_getattr(cls):
             f"module {cls.__module__!r} has no attribute {name!r}")
 
     return __getattr__
+
+
+def deferred_imports(module_globals, modules):
+    """
+    Return a module-level ``__getattr__`` and ``__dir__`` for a module whose
+    namespace has the modules *modules* (a mapping of attribute names to module
+    names), which are imported when first looked up rather than with it.
+
+    The module's code imports such a module where it uses it: these are modules
+    that matplotlib imports at the top of its own but that take long to import
+    and are not needed to plot.  The two functions keep ``module.name`` and
+    ``dir(module)`` as they are in matplotlib.  Use at the module toplevel::
+
+        __getattr__, __dir__ = _api.deferred_imports(
+            globals(), {"subprocess": "subprocess"})
+    """
+    module_name = module_globals["__name__"]
+
+    def __getattr__(name):
+        if name in modules:
+            from importlib import import_module
+            value = module_globals[name] = import_module(modules[name])
+            return value
+        raise AttributeError(
+            f"module {module_name!r} has no attribute {name!r}")
+
+    def __dir__():
+        return sorted(set(module_globals).union(modules))
+
+    return __getattr__, __dir__
 
 
 def define_aliases(alias_d, cls=None):
@@ -493,3 +523,6 @@ def warn_external(message, category=None):
         # preemptively break reference cycle between locals and the frame
         del frame
     warnings.warn(message, category, **kwargs)
+
+
+__getattr__, __dir__ = deferred_imports(globals(), {"difflib": "difflib"})

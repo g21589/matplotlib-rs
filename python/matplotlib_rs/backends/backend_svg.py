@@ -19,11 +19,11 @@ from matplotlib_rs.backend_bases import (
      _Backend, FigureCanvasBase, FigureManagerBase, RendererBase)
 from matplotlib_rs.backends.backend_mixed import MixedModeRenderer
 from matplotlib_rs.colors import rgb2hex
-from matplotlib_rs.dates import UTC
 from matplotlib_rs.path import Path
 from matplotlib_rs import _path
 from matplotlib_rs.transforms import Affine2D, Affine2DBase
 
+UTC = datetime.timezone.utc  # matplotlib.dates.UTC (dates takes long to import)
 
 _log = logging.getLogger(__name__)
 

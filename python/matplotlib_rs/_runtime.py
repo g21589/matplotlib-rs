@@ -8,35 +8,41 @@ import functools
 import importlib
 import inspect
 from inspect import Parameter
-import locale
 import logging
 import os
 from pathlib import Path
-import pprint
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 
-try:
-    from packaging.version import parse as parse_version
-except ImportError:  # pragma: no cover
-    def parse_version(s):
-        class _V:
-            pass
-        v = _V()
-        parts = [int(p) for p in re.findall(r'\d+', s)[:3]] + [0, 0, 0]
-        v.major, v.minor, v.micro = parts[:3]
-        v.release = tuple(parts[:3])
-        v.pre = v.post = v.dev = None
-        return v
+# matplotlib's namespace also has the modules locale, pprint, shutil,
+# subprocess and tempfile, and packaging's parse_version: they are imported on
+# first use (see the package's __getattr__), as they take long to import and
+# are not needed to plot.
+
+
+@functools.cache
+def _import_parse_version():
+    """packaging's `parse` (matplotlib's ``parse_version``), or without
+    packaging an approximation of it."""
+    try:
+        from packaging.version import parse as parse_version
+    except ImportError:  # pragma: no cover
+        def parse_version(s):
+            class _V:
+                pass
+            v = _V()
+            parts = [int(p) for p in re.findall(r'\d+', s)[:3]] + [0, 0, 0]
+            v.major, v.minor, v.micro = parts[:3]
+            v.release = tuple(parts[:3])
+            v.pre = v.post = v.dev = None
+            return v
+    return parse_version
 
 # cbook must import matplotlib only within function
 # definitions, so it is safe to import from it here.
 from . import (_VersionInfo, _backend_at_import, _initial_configdir, _initial_rc_file,
                _local_rc_file, _requested_backend, get_data_path)
-from . import _api, cbook, rcsetup
+from . import _api, _docstring, cbook, rcsetup
 from . import _mplrs
 from ._api import MatplotlibDeprecationWarning
 from .colors import _color_sequences as color_sequences
@@ -54,7 +60,7 @@ def _parse_to_version_info(version_str):
     https://packaging.pypa.io/en/latest/version.html#packaging.version.parse
     https://docs.python.org/3/library/sys.html#sys.version_info
     """
-    v = parse_version(version_str)
+    v = _import_parse_version()(version_str)
     if v.pre is None and v.post is None and v.dev is None:
         return _VersionInfo(v.major, v.minor, v.micro, 'final', 0)
     elif v.dev is not None:
@@ -76,6 +82,7 @@ def _check_versions():
     # DLLs are loaded before importing kiwisolver
     from . import ft2font  # noqa: F401
 
+    parse_version = _import_parse_version()
     for modname, minver in [
             ("cycler", "0.10"),
             ("dateutil", "2.7"),
@@ -221,6 +228,9 @@ def _get_executable_info(name):
     ValueError
         If the executable is not one that we know how to query.
     """
+
+    import subprocess
+    parse_version = _import_parse_version()
 
     def impl(args, regex, min_ver=None, ignore_exit_code=False):
         # Execute the subprocess specified by args; capture stdout and stderr.
@@ -410,6 +420,8 @@ def _get_config_or_cache_dir(xdg_base_getter, configdir):
         issue_msg = "resolving the home directory"
     # If the config or cache directory cannot be created or is not a writable
     # directory, create a temporary one.
+    import shutil
+    import tempfile
     try:
         tmpdir = tempfile.mkdtemp(prefix="matplotlib-")
     except OSError as exc:
@@ -617,6 +629,7 @@ class RcParams(MutableMapping, dict):
         return None if backend is rcsetup._auto_backend_sentinel else backend
 
     def __repr__(self):
+        import pprint
         class_name = self.__class__.__name__
         indent = len(class_name) + 1
         with _api.suppress_matplotlib_deprecation_warning():
@@ -826,6 +839,7 @@ with _api.suppress_matplotlib_deprecation_warning():
               validator]
         for key, validator in rcsetup._validators.items()}
 if rcParams['axes.formatter.use_locale']:
+    import locale
     locale.setlocale(locale.LC_ALL, '')
 
 
@@ -1185,7 +1199,7 @@ def _add_data_doc(docstring, replace_names):
     if (docstring is None
             or replace_names is not None and len(replace_names) == 0):
         return docstring
-    docstring = inspect.cleandoc(docstring)
+    docstring = _docstring.cleandoc(docstring)
 
     data_doc = ("""\
     If given, all parameters also accept a string ``s``, which is

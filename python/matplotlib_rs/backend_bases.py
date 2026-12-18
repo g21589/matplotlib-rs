@@ -38,7 +38,6 @@ import logging
 import os
 import pathlib
 import signal
-import socket
 import sys
 import time
 import weakref
@@ -1692,6 +1691,7 @@ def _allow_interrupt(prepare_notifier, handle_sigint):
         yield
         return
 
+    import socket
     handler_args = None
     wsock, rsock = socket.socketpair()
     wsock.setblocking(False)
@@ -3758,3 +3758,6 @@ class ShowBase(_Backend):
 
 _default_backends = {k: v.replace('matplotlib.', 'matplotlib_rs.', 1)
                      for k, v in _default_backends.items()}
+
+
+__getattr__, __dir__ = _api.deferred_imports(globals(), {"socket": "socket"})

@@ -25,11 +25,14 @@ python tests/bench/plot_comparison.py tests/output/comparison.json tests/output/
 `--limit-ms 10` 會在任一次啟動超過 10 毫秒時以非零狀態結束。加上 `--native-canvas` 時，
 這個門檻也包含建立並清空原生 Agg 畫布。用 `--baseline /path/to/previous/python`
 可交替測試另一份已編譯的原始碼，並檢查兩版第一次繪圖的 RGBA 雜湊。
+加上 `--matplotlib` 時，也以相同步驟交替測試已安裝的 Matplotlib，並在 `same_pixels_as_current`
+記錄它的畫布是否與本套件相同。`--limit-ms` 不套用於 Matplotlib，這個選項也不能與 `--native-canvas` 同時使用。
 
 ```bash
 python tests/bench/startup.py --rounds 50 --limit-ms 10
 python tests/bench/startup.py --no-bytecode --rounds 30 --limit-ms 10
 python tests/bench/startup.py --native-canvas --rounds 50 --limit-ms 10
+python tests/bench/startup.py --rounds 50 --baseline /path/to/previous/python --matplotlib
 ```
 
 若要測量已安裝的 wheel，請在裝有該 wheel 的 Python 環境執行以下指令。
@@ -44,7 +47,8 @@ python tests/bench/startup.py --source "$site" --rounds 10 --limit-ms 10
 `caches` 產生不同的顏色、文字、字型和座標參數，`cycles` 檢查裁切路徑和座標轉換的循環引用，
 `close` 關閉含 10 萬點的圖，`update` 更新同一張圖。測到追蹤的物件未釋放時，程式會以非零狀態結束。
 `charts` 在同一行程依序建立、繪製、重繪、儲存及關閉 24 種大量資料圖表，預設各執行一次。
-兩支程式都可使用 `--output 路徑.json` 保留數據。完整量測方式見[啟動與記憶體報告](../../docs/benchmarks/startup.md)。
+兩支程式都可使用 `--output 路徑.json` 保留數據。完整量測方式見[啟動與記憶體報告](../../docs/benchmarks/startup.md)，
+第一張圖的時間見[這份報告](../../docs/benchmarks/first-plot.md)。
 
 ```bash
 export PYTHONPATH=python MPLBACKEND=Agg

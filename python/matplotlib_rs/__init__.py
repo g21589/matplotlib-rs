@@ -285,13 +285,17 @@ def get_backend(*, auto_select=True):
     return _get_backend(auto_select=auto_select)
 
 
-# These modules were previously exposed as a side effect of loading rcParams.
+# These modules were previously exposed as a side effect of loading rcParams
+# (and dates as one of importing pyplot, which no longer imports it).
 _SUBMODULES = {
     "_api", "_cm", "_cm_bivar", "_cm_listed", "_cm_multivar", "_color_data",
     "_colormap", "_docstring", "_enums", "_fontconfig_pattern",
-    "_path", "_rcpush", "backends", "bezier", "cbook", "cm", "colors", "path",
-    "rcsetup", "scale", "ticker", "transforms",
+    "_path", "_rcpush", "backends", "bezier", "cbook", "cm", "colors", "dates",
+    "path", "rcsetup", "scale", "ticker", "transforms",
 }
+# Modules of the standard library in matplotlib's namespace, imported on first
+# use (by _runtime's functions, or here).
+_DEFERRED_IMPORTS = {"locale", "pprint", "shutil", "subprocess", "tempfile"}
 
 
 def __getattr__(name):
@@ -307,6 +311,14 @@ def __getattr__(name):
     if name in _SUBMODULES:
         from importlib import import_module
         return import_module("." + name, __name__)
+    if name in _DEFERRED_IMPORTS:
+        from importlib import import_module
+        value = globals()[name] = import_module(name)
+        return value
+    if name == "parse_version":
+        _package_impl.load()
+        value = globals()[name] = _import_parse_version()  # noqa: F821 (_runtime's)
+        return value
     # A 'from . import submodule' probe must not recursively start the
     # runtime while cbook, colors or rcsetup is being imported directly.
     if name in {"colormaps", "multivar_colormaps", "bivar_colormaps"}:
@@ -332,4 +344,5 @@ def __getattr__(name):
 
 
 def __dir__():
-    return sorted(set(globals()).union(__all__, _SUBMODULES))
+    return sorted(set(globals()).union(__all__, _SUBMODULES, _DEFERRED_IMPORTS,
+                                       {"parse_version"}))

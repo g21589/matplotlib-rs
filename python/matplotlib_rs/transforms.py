@@ -46,6 +46,7 @@ import numpy as np
 from numpy.linalg import inv
 
 from . import _api, _docstring
+from .cbook import _is_masked_array
 from ._path import affine_transform, count_bboxes_overlapping_bbox, vertex_extents
 from .path import Path
 
@@ -1218,7 +1219,8 @@ class TransformedBbox(BboxBase):
                  [p[1, 0], p[0, 1]],
                  [p[0, 0], p[1, 1]],
                  [p[1, 0], p[1, 1]]])
-            points = np.ma.filled(points, 0.0)
+            if type(points) is not np.ndarray:
+                points = np.ma.filled(points, 0.0)
 
             xs = min(points[:, 0]), max(points[:, 0])
             if p[0, 0] > p[1, 0]:
@@ -1602,7 +1604,8 @@ class Transform(TransformNode):
 
         # Convert the result back to the shape of the input values.
         if ndim == 0:
-            assert not np.ma.is_masked(res)  # just to be on the safe side
+            # just to be on the safe side
+            assert type(res) is np.ndarray or not np.ma.is_masked(res)
             return res[0, 0]
         if ndim == 1:
             return res.reshape(-1)
@@ -1956,7 +1959,7 @@ class Affine2DBase(AffineBase):
 
     def transform_affine(self, values):
         mtx = self.get_matrix()
-        if isinstance(values, np.ma.MaskedArray):
+        if _is_masked_array(values):
             tpoints = affine_transform(values.data, mtx)
             return np.ma.MaskedArray(tpoints, mask=np.ma.getmask(values))
         return affine_transform(values, mtx)
@@ -2344,8 +2347,7 @@ class BlendedGenericTransform(_BlendedMixin, Transform):
             y_points = y.transform_non_affine(values[:, 1])
             y_points = y_points.reshape((len(y_points), 1))
 
-        if (isinstance(x_points, np.ma.MaskedArray) or
-                isinstance(y_points, np.ma.MaskedArray)):
+        if _is_masked_array(x_points) or _is_masked_array(y_points):
             return np.ma.concatenate((x_points, y_points), 1)
         else:
             return np.concatenate((x_points, y_points), 1)

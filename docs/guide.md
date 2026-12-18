@@ -117,13 +117,16 @@ Matplotlib aliases and built-in file backend selection work without importing
 NumPy. Reading `rcParams` or using a plotting function loads the associated
 configuration and plotting modules on demand.
 
-In a development benchmark with 50 fresh CPython 3.12 processes on Linux,
+In a development benchmark with 50 fresh CPython 3.13 processes on Linux,
 importing the package, installing aliases, selecting Agg, importing pyplot
-and checking the backend took **1.72 ms** at the median and 4.96 ms at the slowest. Including the first three-point plot
-and draw took 243 ms at the median. Set `MPLBACKEND` and configuration paths
-before importing. For long-running jobs, close finished figures with
-`plt.close(fig)`. See the [startup and memory tests][bench-startup]
-for timings, cache limits and checks for retained figures.
+and checking the backend took **1.72 ms** at the median and 2.69 ms at the
+slowest. Including the first three-point plot and draw took 177 ms at the
+median, against 416 ms for Matplotlib 3.11.2 on the same machine. Set
+`MPLBACKEND` and configuration paths before importing. For long-running jobs,
+close finished figures with `plt.close(fig)`. See the
+[startup and memory tests][bench-startup] for cache limits and checks for
+retained figures, and [time to first plot][bench-first-plot] for where the
+first figure's time goes.
 
 ### Reusing static Agg frames
 
@@ -369,6 +372,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [rn-011]: releases/0.1.1.md
 [rn-010]: releases/0.1.0.md
 [bench-startup]: benchmarks/startup.md
+[bench-first-plot]: benchmarks/first-plot.md
 [bench-redraw]: benchmarks/large-redraw.md
 [rn-009]: releases/0.0.9.md
 [rn-008]: releases/0.0.8.md

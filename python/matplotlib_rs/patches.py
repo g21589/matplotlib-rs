@@ -2457,10 +2457,11 @@ class _Style:
         # - %(BoxStyle:table_and_accepts)s
         # - %(ConnectionStyle:table_and_accepts)s
         # - %(ArrowStyle:table_and_accepts)s
+        table = cls.pprint_styles()
         _docstring.interpd.register(**{
-            f"{cls.__name__}:table": cls.pprint_styles(),
+            f"{cls.__name__}:table": table,
             f"{cls.__name__}:table_and_accepts": (
-                cls.pprint_styles()
+                table
                 + "\n\n    .. ACCEPTS: ["
                 + "|".join(map(" '{}' ".format, cls._style_list))
                 + "]")

@@ -37,9 +37,10 @@ from matplotlib_rs._afm import AFM
 from matplotlib_rs.ft2font import FT2Font, FaceFlags, LoadFlags, StyleFlags
 from matplotlib_rs.transforms import Affine2D, BboxBase
 from matplotlib_rs.path import Path
-from matplotlib_rs.dates import UTC
 from matplotlib_rs import _path
 from . import _backend_pdf_ps
+
+UTC = timezone.utc  # matplotlib.dates.UTC (dates takes long to import)
 
 _log = logging.getLogger(__name__)
 

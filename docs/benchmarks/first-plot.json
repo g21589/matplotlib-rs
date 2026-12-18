@@ -1,0 +1,146 @@
+{
+  "environment": {
+    "system": "Linux x86_64 VM",
+    "cpu": "Intel Xeon Processor @ 2.10GHz",
+    "cpus": 4,
+    "python": "3.13.18",
+    "numpy": "2.3.5",
+    "matplotlib": "3.11.2",
+    "backend": "Agg",
+    "rc": "defaults (MATPLOTLIBRC unset); existing font caches",
+    "baseline": "69a95d9 (the commit before these changes), with its own built extension"
+  },
+  "command": "python tests/bench/startup.py --rounds 50 --baseline <69a95d9>/python --matplotlib",
+  "startup": {
+    "rounds": 50,
+    "no_bytecode": false,
+    "current": {
+      "import_ms": {
+        "median": 1.612634,
+        "p95": 2.249359,
+        "max": 2.479663
+      },
+      "startup_ms": {
+        "median": 1.723302,
+        "p95": 2.400328,
+        "max": 2.688586
+      },
+      "first_subplots_ms": {
+        "median": 169.550674,
+        "p95": 198.725021,
+        "max": 221.614964
+      },
+      "plot_draw_ms": {
+        "median": 5.933954,
+        "p95": 7.35084,
+        "max": 7.852772
+      },
+      "total_ms": {
+        "median": 177.285089,
+        "p95": 207.138478,
+        "max": 231.254695
+      },
+      "python": "3.13.18",
+      "numpy": "2.3.5",
+      "native_loaded": true,
+      "numpy_loaded": false,
+      "pixels": "92c16813f158efc775da12a5c0c73b19939ec756bcde301c68ae2f95cd6f2e2f",
+      "startups_over_10_ms": 0
+    },
+    "baseline": {
+      "import_ms": {
+        "median": 1.649099,
+        "p95": 2.156919,
+        "max": 3.677131
+      },
+      "startup_ms": {
+        "median": 1.759491,
+        "p95": 2.311641,
+        "max": 3.803569
+      },
+      "first_subplots_ms": {
+        "median": 202.031225,
+        "p95": 234.479584,
+        "max": 241.856306
+      },
+      "plot_draw_ms": {
+        "median": 6.40191,
+        "p95": 7.537932,
+        "max": 8.439769
+      },
+      "total_ms": {
+        "median": 210.372162,
+        "p95": 243.496196,
+        "max": 250.243884
+      },
+      "python": "3.13.18",
+      "numpy": "2.3.5",
+      "native_loaded": true,
+      "numpy_loaded": false,
+      "pixels": "92c16813f158efc775da12a5c0c73b19939ec756bcde301c68ae2f95cd6f2e2f",
+      "startups_over_10_ms": 0
+    },
+    "matplotlib": {
+      "import_ms": {
+        "median": 161.329424,
+        "p95": 210.240785,
+        "max": 214.19181
+      },
+      "startup_ms": {
+        "median": 364.373432,
+        "p95": 453.487357,
+        "max": 496.030996
+      },
+      "first_subplots_ms": {
+        "median": 8.453502,
+        "p95": 10.670298,
+        "max": 11.529424
+      },
+      "plot_draw_ms": {
+        "median": 40.757254,
+        "p95": 54.270448,
+        "max": 57.443461
+      },
+      "total_ms": {
+        "median": 415.562268,
+        "p95": 511.458382,
+        "max": 565.003881
+      },
+      "python": "3.13.18",
+      "numpy": "2.3.5",
+      "native_loaded": false,
+      "numpy_loaded": true,
+      "pixels": "92c16813f158efc775da12a5c0c73b19939ec756bcde301c68ae2f95cd6f2e2f",
+      "startups_over_10_ms": 50,
+      "same_pixels_as_current": true
+    }
+  },
+  "steps_ms": {
+    "rounds": 21,
+    "note": "Medians of the first-plot steps, each deferred load forced in turn (see first-plot.md); gc_ms is the total garbage collection time, measured in separate runs.",
+    "baseline": {
+      "import_use_pyplot": 2.3,
+      "numpy": 59.5,
+      "runtime_rcparams": 51.8,
+      "pyplot_implementation": 91.6,
+      "backend_agg": 0.5,
+      "subplots": 7.3,
+      "plot": 0.8,
+      "draw": 5.7,
+      "total": 218.6,
+      "gc_ms": 20.3
+    },
+    "current": {
+      "import_use_pyplot": 2.1,
+      "numpy": 59.4,
+      "runtime_rcparams": 31.1,
+      "pyplot_implementation": 67.2,
+      "backend_agg": 0.6,
+      "subplots": 11.2,
+      "plot": 0.8,
+      "draw": 5.2,
+      "total": 180.2,
+      "gc_ms": 18.7
+    }
+  }
+}

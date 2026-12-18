@@ -891,6 +891,57 @@ DOCS = {('matplotlib_rs._axis_py', 'Axis'): ('Properties:\n'
                                    'view_interval',
                                    'visible',
                                    'zorder']),
+ ('matplotlib_rs.axis', 'Tick'): ('Properties:\n'
+                                  '    agg_filter: a filter function, which takes a (m, n, 3) '
+                                  'float array and a dpi value, and returns a (m, n, 3) array and '
+                                  'two offsets from the bottom left corner of the image\n'
+                                  '    alpha: float or None\n'
+                                  '    animated: bool\n'
+                                  '    clip_box: `~matplotlib.transforms.BboxBase` or None\n'
+                                  '    clip_on: bool\n'
+                                  '    clip_path: Patch or (Path, Transform) or None\n'
+                                  '    figure: `~matplotlib.figure.Figure` or '
+                                  '`~matplotlib.figure.SubFigure`\n'
+                                  '    gid: str\n'
+                                  '    in_layout: bool\n'
+                                  '    label: unknown\n'
+                                  '    label1: unknown\n'
+                                  '    label2: unknown\n'
+                                  '    mouseover: bool\n'
+                                  '    pad: unknown\n'
+                                  '    path_effects: list of `.AbstractPathEffect`\n'
+                                  '    picker: None or bool or float or callable\n'
+                                  '    rasterized: bool\n'
+                                  '    sketch_params: (scale: float, length: float, randomness: '
+                                  'float)\n'
+                                  '    snap: bool or None\n'
+                                  '    transform: `~matplotlib.transforms.Transform`\n'
+                                  '    url: str\n'
+                                  '    visible: bool\n'
+                                  '    zorder: float',
+                                  ['agg_filter',
+                                   'alpha',
+                                   'animated',
+                                   'clip_box',
+                                   'clip_on',
+                                   'clip_path',
+                                   'figure',
+                                   'gid',
+                                   'in_layout',
+                                   'label',
+                                   'label1',
+                                   'label2',
+                                   'mouseover',
+                                   'pad',
+                                   'path_effects',
+                                   'picker',
+                                   'rasterized',
+                                   'sketch_params',
+                                   'snap',
+                                   'transform',
+                                   'url',
+                                   'visible',
+                                   'zorder']),
  ('matplotlib_rs.axis', 'XAxis'): ('Properties:\n'
                                    '    agg_filter: a filter function, which takes a (m, n, 3) '
                                    'float array and a dpi value, and returns a (m, n, 3) array and '
@@ -970,6 +1021,57 @@ DOCS = {('matplotlib_rs._axis_py', 'Axis'): ('Properties:\n'
                                     'units',
                                     'url',
                                     'view_interval',
+                                    'visible',
+                                    'zorder']),
+ ('matplotlib_rs.axis', 'XTick'): ('Properties:\n'
+                                   '    agg_filter: a filter function, which takes a (m, n, 3) '
+                                   'float array and a dpi value, and returns a (m, n, 3) array and '
+                                   'two offsets from the bottom left corner of the image\n'
+                                   '    alpha: float or None\n'
+                                   '    animated: bool\n'
+                                   '    clip_box: `~matplotlib.transforms.BboxBase` or None\n'
+                                   '    clip_on: bool\n'
+                                   '    clip_path: Patch or (Path, Transform) or None\n'
+                                   '    figure: `~matplotlib.figure.Figure` or '
+                                   '`~matplotlib.figure.SubFigure`\n'
+                                   '    gid: str\n'
+                                   '    in_layout: bool\n'
+                                   '    label: unknown\n'
+                                   '    label1: unknown\n'
+                                   '    label2: unknown\n'
+                                   '    mouseover: bool\n'
+                                   '    pad: unknown\n'
+                                   '    path_effects: list of `.AbstractPathEffect`\n'
+                                   '    picker: None or bool or float or callable\n'
+                                   '    rasterized: bool\n'
+                                   '    sketch_params: (scale: float, length: float, randomness: '
+                                   'float)\n'
+                                   '    snap: bool or None\n'
+                                   '    transform: `~matplotlib.transforms.Transform`\n'
+                                   '    url: str\n'
+                                   '    visible: bool\n'
+                                   '    zorder: float',
+                                   ['agg_filter',
+                                    'alpha',
+                                    'animated',
+                                    'clip_box',
+                                    'clip_on',
+                                    'clip_path',
+                                    'figure',
+                                    'gid',
+                                    'in_layout',
+                                    'label',
+                                    'label1',
+                                    'label2',
+                                    'mouseover',
+                                    'pad',
+                                    'path_effects',
+                                    'picker',
+                                    'rasterized',
+                                    'sketch_params',
+                                    'snap',
+                                    'transform',
+                                    'url',
                                     'visible',
                                     'zorder']),
  ('matplotlib_rs.axis', 'YAxis'): ('Properties:\n'
@@ -1053,6 +1155,57 @@ DOCS = {('matplotlib_rs._axis_py', 'Axis'): ('Properties:\n'
                                     'units',
                                     'url',
                                     'view_interval',
+                                    'visible',
+                                    'zorder']),
+ ('matplotlib_rs.axis', 'YTick'): ('Properties:\n'
+                                   '    agg_filter: a filter function, which takes a (m, n, 3) '
+                                   'float array and a dpi value, and returns a (m, n, 3) array and '
+                                   'two offsets from the bottom left corner of the image\n'
+                                   '    alpha: float or None\n'
+                                   '    animated: bool\n'
+                                   '    clip_box: `~matplotlib.transforms.BboxBase` or None\n'
+                                   '    clip_on: bool\n'
+                                   '    clip_path: Patch or (Path, Transform) or None\n'
+                                   '    figure: `~matplotlib.figure.Figure` or '
+                                   '`~matplotlib.figure.SubFigure`\n'
+                                   '    gid: str\n'
+                                   '    in_layout: bool\n'
+                                   '    label: unknown\n'
+                                   '    label1: unknown\n'
+                                   '    label2: unknown\n'
+                                   '    mouseover: bool\n'
+                                   '    pad: unknown\n'
+                                   '    path_effects: list of `.AbstractPathEffect`\n'
+                                   '    picker: None or bool or float or callable\n'
+                                   '    rasterized: bool\n'
+                                   '    sketch_params: (scale: float, length: float, randomness: '
+                                   'float)\n'
+                                   '    snap: bool or None\n'
+                                   '    transform: `~matplotlib.transforms.Transform`\n'
+                                   '    url: str\n'
+                                   '    visible: bool\n'
+                                   '    zorder: float',
+                                   ['agg_filter',
+                                    'alpha',
+                                    'animated',
+                                    'clip_box',
+                                    'clip_on',
+                                    'clip_path',
+                                    'figure',
+                                    'gid',
+                                    'in_layout',
+                                    'label',
+                                    'label1',
+                                    'label2',
+                                    'mouseover',
+                                    'pad',
+                                    'path_effects',
+                                    'picker',
+                                    'rasterized',
+                                    'sketch_params',
+                                    'snap',
+                                    'transform',
+                                    'url',
                                     'visible',
                                     'zorder']),
  ('matplotlib_rs.collections', 'AsteriskPolygonCollection'): ('Properties:\n'

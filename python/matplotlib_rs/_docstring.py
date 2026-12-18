@@ -1,7 +1,31 @@
 # Vendored from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB), adapted for matplotlib_rs.
 import inspect
+import re
 
 from . import _api
+
+
+# A line after the first that starts with a non-whitespace character.
+_UNINDENTED_LINE = re.compile(r"\n(?=\S)")
+
+
+def cleandoc(doc):
+    """
+    Return `inspect.cleandoc(doc) <inspect.cleandoc>`, faster for a docstring
+    that has an unindented line after the first (as the compiler leaves them
+    since Python 3.13).
+
+    Such a docstring has no indentation to remove: only its first line is
+    stripped, and the blank lines at its start and end are removed.
+    """
+    if type(doc) is str and "\t" not in doc and _UNINDENTED_LINE.search(doc):
+        first, sep, rest = doc.partition("\n")
+        stripped = first.lstrip(" ")
+        # (inspect.cleandoc strips spaces from it since Python 3.13, before
+        # all whitespace)
+        if stripped == first.lstrip():
+            return (stripped + sep + rest).strip("\n")
+    return inspect.cleandoc(doc)
 
 
 def kwarg_doc(text):
@@ -66,7 +90,7 @@ class Substitution:
 
     def __call__(self, func):
         if func.__doc__:
-            func.__doc__ = inspect.cleandoc(func.__doc__) % self.params
+            func.__doc__ = cleandoc(func.__doc__) % self.params
         return func
 
 
@@ -122,7 +146,7 @@ class _ArtistPropertiesSubstitution:
 
     def __call__(self, obj):
         if obj.__doc__:
-            obj.__doc__ = inspect.cleandoc(obj.__doc__) % self.params
+            obj.__doc__ = cleandoc(obj.__doc__) % self.params
         if isinstance(obj, type) and obj.__init__ != object.__init__:
             self(obj.__init__)
         return obj

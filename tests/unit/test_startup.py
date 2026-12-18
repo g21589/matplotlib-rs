@@ -13,7 +13,7 @@ SOURCE = Path(__file__).resolve().parents[2] / "python"
 
 
 class StartupTests(unittest.TestCase):
-    def run_fresh(self, code, *, backend="Agg", config=""):
+    def run_fresh(self, code, *, backend="Agg", config="", font_cache=False):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, PYTHONPATH=str(SOURCE), MPLCONFIGDIR=tmp)
             env.pop("MATPLOTLIBRC", None)
@@ -23,6 +23,9 @@ class StartupTests(unittest.TestCase):
                 env["MPLBACKEND"] = backend
             if config:
                 Path(tmp, "matplotlibrc").write_text(config)
+            if font_cache:  # as the first run leaves it
+                subprocess.run([sys.executable, "-c", "import matplotlib_rs.font_manager"],
+                               cwd=tmp, env=env, check=True, capture_output=True, timeout=60)
             result = subprocess.run([sys.executable, "-c", textwrap.dedent(code)],
                                     cwd=tmp, env=env, text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -61,6 +64,76 @@ class StartupTests(unittest.TestCase):
             plt.close(fig)
             assert numbers() == []
         """, backend=None)
+
+    def test_first_plot_defers_imports(self):
+        # Modules that matplotlib imports with its own but that plotting does
+        # not use are imported when first used, and are still found in the
+        # namespaces of matplotlib's modules (see _api.deferred_imports).
+        self.run_fresh("""
+            import datetime
+            import importlib
+            import io
+            import pickle
+            import sys
+            import numpy as np
+            deferred = {"difflib", "gzip", "importlib.resources", "locale",
+                        "matplotlib_rs.dates", "numpy.ma", "packaging.version",
+                        "plistlib", "pprint", "shlex", "shutil", "socket",
+                        "subprocess", "tempfile", "uuid"}
+            deferred -= set(sys.modules)  # (any that Python or numpy imported)
+            import matplotlib_rs as m
+            m.install()
+            import matplotlib.pyplot as plt
+            fig, ax = plt.subplots()
+            ax.plot([1, 2, 3], [1, 4, 9])
+            fig.canvas.draw()
+            fig.savefig(io.BytesIO(), format="png")
+            loaded = sorted(deferred & set(sys.modules))
+            assert not loaded, loaded
+
+            from matplotlib_rs import (_api, backend_bases, backend_tools, cbook,
+                                       colorizer, contour, font_manager, quiver,
+                                       ticker, units)
+            for module, name, target in [
+                    (m, "locale", "locale"), (m, "pprint", "pprint"),
+                    (m, "shutil", "shutil"), (m, "subprocess", "subprocess"),
+                    (m, "tempfile", "tempfile"), (_api, "difflib", "difflib"),
+                    (cbook, "gzip", "gzip"), (cbook, "shlex", "shlex"),
+                    (cbook, "subprocess", "subprocess"),
+                    (font_manager, "plistlib", "plistlib"),
+                    (font_manager, "subprocess", "subprocess"),
+                    (backend_bases, "socket", "socket"),
+                    (backend_tools, "uuid", "uuid"), (ticker, "locale", "locale"),
+                    (colorizer, "ma", "numpy.ma"), (contour, "ma", "numpy.ma"),
+                    (quiver, "ma", "numpy.ma"), (units, "ma", "numpy.ma")]:
+                assert name in dir(module), (module, name)
+                assert getattr(module, name) is importlib.import_module(target)
+            for module in (m, _api, cbook, ticker):
+                assert not hasattr(module, "no_such_name")
+            assert m.parse_version("3.11.2").release == (3, 11, 2)
+            assert "parse_version" in dir(m)
+
+            # Importing axes registers the converter of matplotlib.dates.
+            converter = units.registry[datetime.date]
+            assert converter is units.registry[datetime.datetime]
+            assert converter is units.registry[np.datetime64]
+            assert "matplotlib_rs.dates" not in sys.modules
+            assert type(converter) is m.dates._SwitchableDateConverter
+            assert type(converter).__module__ == "matplotlib_rs.dates"
+            assert type(pickle.loads(pickle.dumps(converter))) is type(converter)
+            assert m.dates.UTC is datetime.timezone.utc
+            fig, ax = plt.subplots()
+            ax.plot([datetime.date(2024, 1, d) for d in (1, 5, 9)], [1, 2, 3])
+            fig.canvas.draw()
+            assert isinstance(ax.xaxis.get_major_formatter(), m.dates.AutoDateFormatter)
+            with m.rc_context({"date.converter": "concise"}):
+                fig, ax = plt.subplots()
+                ax.plot(np.array(["2024-01-01", "2024-03-01"], dtype="datetime64[D]"),
+                        [1, 2])
+                fig.canvas.draw()
+            assert isinstance(ax.xaxis.get_major_formatter(),
+                              m.dates.ConciseDateFormatter)
+        """, font_cache=True)
 
     def test_config_and_backend_selection(self):
         self.run_fresh("""

@@ -38,9 +38,7 @@ import logging
 from numbers import Integral
 import os
 from pathlib import Path
-import plistlib
 import re
-import subprocess
 import sys
 import threading
 
@@ -260,6 +258,7 @@ def _get_win32_installed_fonts():
 @cache
 def _get_fontconfig_fonts():
     """Cache and list the font paths known to ``fc-list``."""
+    import subprocess
     try:
         if b'--format' not in subprocess.check_output(['fc-list', '--help']):
             _log.warning(  # fontconfig 2.7 implemented --format.
@@ -274,6 +273,8 @@ def _get_fontconfig_fonts():
 @cache
 def _get_macos_fonts():
     """Cache and list the font paths known to ``system_profiler SPFontsDataType``."""
+    import plistlib
+    import subprocess
     try:
         d, = plistlib.loads(
             subprocess.check_output(["system_profiler", "-xml", "SPFontsDataType"]))
@@ -1853,3 +1854,7 @@ def _load_fontmanager(*, try_read_cache=True):
 fontManager = _load_fontmanager()
 findfont = fontManager.findfont
 get_font_names = fontManager.get_font_names
+
+
+__getattr__, __dir__ = _api.deferred_imports(
+    globals(), {"plistlib": "plistlib", "subprocess": "subprocess"})

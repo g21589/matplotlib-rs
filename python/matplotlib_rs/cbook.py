@@ -8,15 +8,12 @@ import collections
 import collections.abc
 import contextlib
 import functools
-import gzip
 import itertools
 import math
 import numbers
 import operator
 import os
 from pathlib import Path
-import shlex
-import subprocess
 import sys
 import time
 import traceback
@@ -601,6 +598,7 @@ def to_filehandle(fname, flag='r', return_opened=False, encoding=None):
         fname = os.fspath(fname)
     if isinstance(fname, str):
         if fname.endswith('.gz'):
+            import gzip
             fh = gzip.open(fname, flag)
         elif fname.endswith('.bz2'):
             # python may not be compiled with bz2 support,
@@ -648,6 +646,7 @@ def get_sample_data(fname, asfileobj=True):
     if asfileobj:
         suffix = path.suffix.lower()
         if suffix == '.gz':
+            import gzip
             return gzip.open(path)
         elif suffix in ['.npy', '.npz']:
             return np.load(path)
@@ -2479,6 +2478,7 @@ def _get_nonzero_slices(buf):
 
 def _pformat_subprocess(command):
     """Pretty-format a subprocess command for printing/logging purposes."""
+    import shlex
     return (command if isinstance(command, str)
             else " ".join(shlex.quote(os.fspath(arg)) for arg in command))
 
@@ -2493,6 +2493,7 @@ def _check_and_log_subprocess(command, logger, **kwargs):
     Regardless of the return code, the command is logged at DEBUG level on
     *logger*.  In case of success, the output is likewise logged.
     """
+    import subprocess
     logger.debug('%s', _pformat_subprocess(command))
     proc = subprocess.run(command, capture_output=True, **kwargs)
     if proc.returncode:
@@ -2712,6 +2713,27 @@ def _is_tensorflow_array(x):
         return False  # Just in case it's a very nonstandard module.
 
 
+# numpy imports numpy.ma when it is first used, and it takes long to import:
+# the two helpers below test for its masked arrays and its masked constant
+# without importing it, as before it is imported no value can be either.
+_NOT_A_VALUE = object()
+
+
+def _masked_constant():
+    """
+    Return `numpy.ma.masked`, or if numpy.ma is not imported an object that is
+    no value.
+    """
+    return getattr(sys.modules.get("numpy.ma.core"), "masked", _NOT_A_VALUE)
+
+
+def _is_masked_array(x):
+    """Return ``isinstance(x, np.ma.MaskedArray)``, without importing numpy.ma."""
+    if type(x) is np.ndarray:
+        return False
+    return isinstance(x, getattr(sys.modules.get("numpy.ma.core"), "MaskedArray", ()))
+
+
 def _unpack_to_numpy(x):
     """Internal helper to extract data from e.g. pandas and xarray objects."""
     if isinstance(x, np.ndarray):
@@ -2767,3 +2789,7 @@ def _auto_format_str(fmt, value):
         return fmt % (value,)
     except (TypeError, ValueError):
         return fmt.format(value)
+
+
+__getattr__, __dir__ = _api.deferred_imports(
+    globals(), {"gzip": "gzip", "shlex": "shlex", "subprocess": "subprocess"})
