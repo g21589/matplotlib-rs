@@ -228,28 +228,40 @@ def build_probe_font(path, prep=None):
     fb.save(path)
 
 
+def probe(path):
+    """Loads of the probe font *path* under every render mode."""
+    nfail = n = 0
+    name = os.path.basename(path)
+    targets = [LoadFlags.TARGET_NORMAL, LoadFlags.TARGET_LIGHT, LoadFlags.TARGET_MONO,
+               LoadFlags.TARGET_LCD, LoadFlags.TARGET_LCD_V]
+    mf, rf = FT2Font(path), RsFont(path)
+    for size, dpi in SIZES:
+        mf.set_size(size, dpi)
+        rf.set_size(size, dpi)
+        for target in targets:
+            flags = LoadFlags.NO_AUTOHINT | target
+            for gid in range(1, mf.num_glyphs):
+                n += 1
+                if not same_load(mf, rf, gid, flags):
+                    print(f"probe mismatch {name} {size}@{dpi} {flags} gid {gid}")
+                    nfail += 1
+    return nfail, n
+
+
 def probes():
     """The probe fonts under every render mode: one with the backward
     compatibility mode, and one whose prep turns it off for every glyph, as
     fonts hinted for ClearType do."""
     nfail = n = 0
-    targets = [LoadFlags.TARGET_NORMAL, LoadFlags.TARGET_LIGHT, LoadFlags.TARGET_MONO,
-               LoadFlags.TARGET_LCD, LoadFlags.TARGET_LCD_V]
     with tempfile.TemporaryDirectory() as d:
         for name, prep in [("probe.ttf", None), ("probe_cleartype.ttf", "PUSHB[ ] 4 3 INSTCTRL[ ]")]:
             path = os.path.join(d, name)
             build_probe_font(path, prep)
-            mf, rf = FT2Font(path), RsFont(path)
-            for size, dpi in SIZES:
-                mf.set_size(size, dpi)
-                rf.set_size(size, dpi)
-                for target in targets:
-                    flags = LoadFlags.NO_AUTOHINT | target
-                    for gid in range(1, mf.num_glyphs):
-                        n += 1
-                        if not same_load(mf, rf, gid, flags):
-                            print(f"probe mismatch {name} {size}@{dpi} {flags} gid {gid}")
-                            nfail += 1
+            # (the fonts are released before the directory is removed: an
+            # open file cannot be deleted on Windows)
+            f, m = probe(path)
+            nfail += f
+            n += m
     return nfail, n
 
 

@@ -82,5 +82,5 @@ for hinting in ["either", "no_autohint"]:
         fig.savefig(f"text_hinting_{hinting}.png", dpi=90)
         record(fig, hinting)
 
-with open("text_hinting_extents.txt", "w") as fh:
+with open("text_hinting_extents.txt", "w", encoding="utf-8") as fh:
     fh.write("\n".join(extents) + "\n")
