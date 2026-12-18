@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">matplotlib-rs</title>
+  <rect width="128" height="128" fill="#fff"/>
+  <defs>
+    <path id="tooth" d="M-6 -54 L-3 -60 H3 L6 -54Z"/>
+    <g id="quarter">
+      <use xlink:href="#tooth"/>
+      <use xlink:href="#tooth" transform="rotate(15)"/>
+      <use xlink:href="#tooth" transform="rotate(30)"/>
+      <use xlink:href="#tooth" transform="rotate(45)"/>
+      <use xlink:href="#tooth" transform="rotate(60)"/>
+      <use xlink:href="#tooth" transform="rotate(75)"/>
+    </g>
+  </defs>
+  <g transform="translate(64 64)">
+    <g fill="#22272c">
+      <circle r="55.5"/>
+      <use xlink:href="#quarter"/>
+      <use xlink:href="#quarter" transform="rotate(90)"/>
+      <use xlink:href="#quarter" transform="rotate(180)"/>
+      <use xlink:href="#quarter" transform="rotate(270)"/>
+    </g>
+    <circle r="51.5" fill="#fff"/>
+    <g fill="none" stroke="#b1c6d6" stroke-width=".75">
+      <circle r="16"/>
+      <circle r="29"/>
+      <circle r="42"/>
+      <path d="M0 -51.5V51.5 M-51.5 0H51.5 M-44.6 -25.75L44.6 25.75 M-44.6 25.75L44.6 -25.75 M-25.75 -44.6L25.75 44.6 M-25.75 44.6L25.75 -44.6"/>
+    </g>
+    <!-- Polar bars, clockwise from twelve o'clock. -->
+    <path fill="#d64c20" d="M0 0V-48A48 48 0 0 1 24 -41.569Z"/>
+    <path fill="#ff9624" d="M0 0L17.5 -30.311A35 35 0 0 1 30.311 -17.5Z"/>
+    <path fill="#fcb716" d="M0 0L23.182 6.212A24 24 0 0 1 19.66 13.766Z"/>
+    <path fill="#16ac93" d="M0 0L20.649 29.489A36 36 0 0 1 7.485 35.214Z"/>
+    <path fill="#12c9bd" d="M0 0L9.772 45.973A47 47 0 0 1 -9.772 45.973Z"/>
+    <path fill="#00a6bb" d="M0 0L-7.069 33.257A34 34 0 0 1 -19.502 27.851Z"/>
+    <path fill="#095ec8" d="M0 0L-40.703 23.5A47 47 0 0 1 -45.973 9.772Z"/>
+    <path fill="#2186de" d="M0 0L-35.213 7.485A36 36 0 0 1 -34.426 -10.525Z"/>
+    <path fill="#56b0fc" d="M0 0L-23.908 -7.309A25 25 0 0 1 -18.284 -17.05Z"/>
+    <path fill="#276aa8" d="M0 0L-7 -12.124A14 14 0 0 1 0 -14Z"/>
+    <circle r="3.1" fill="#fff"/>
+  </g>
+</svg>
