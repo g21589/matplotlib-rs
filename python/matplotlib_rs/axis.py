@@ -21,7 +21,7 @@ import weakref
 import numpy as np
 
 import matplotlib_rs as mpl
-from . import _api, cbook
+from . import _api, _mplrs, cbook
 from . import artist as martist
 from . import colors as mcolors
 from . import lines as mlines
@@ -31,6 +31,10 @@ from . import ticker as mticker
 from . import transforms as mtransforms
 from . import units as munits
 from .ticker import NullLocator
+
+# The number of changes made to the Rust models so far (see
+# `_mplrs.model_gen`): what a view read there is kept while it is the same.
+_model_gen = _mplrs.model_gen
 
 _log = logging.getLogger(__name__)
 
@@ -274,12 +278,33 @@ class Tick(martist.Artist):
 
     def _rs_line(self, i):
         v = self._rs_line_views.get(i)
-        if v is not None and v._h is self._rs_line_handles[i]:
-            v._rs_refresh()
-            return v
+        h = self._rs_line_handles[i]
         axis = self._axis_proxy
-        v = _wrap_rs_line(axis._line_cache, self._rs_line_handles[i], self.axes, axis.axis_name)
-        self._rs_line_views[i] = v
+        # (the view is read again only if, since it was last read, the Rust
+        # model has changed (the location of a tick that had none too), or
+        # what the reading follows (see `Axis._rs_hint_key`), or an artist
+        # has been queued to be pushed to the model (see `artist._DIRTY`):
+        # reading it would change nothing else; the key is taken first, so
+        # that a change made meanwhile, by another thread, makes it differ)
+        key = (_model_gen(), martist._DIRTY.gen, axis._rs_hint_key())
+        d = self.__dict__
+        read = d.get("_rs_line_read")
+        if v is not None and v._h is h:
+            if read is not None and read[i] == key:
+                return v
+            v._rs_refresh()
+        else:
+            v = _wrap_rs_line(axis._line_cache, h, self.axes, axis.axis_name)
+            if v._h is not h:
+                # (a view of the same line made before, with another handle
+                # object (see `Axis._rs_ticks`): then use its handle)
+                handles = list(self._rs_line_handles)
+                handles[i] = v._h
+                self._rs_line_handles = tuple(handles)
+            self._rs_line_views[i] = v
+        if read is None:
+            read = d["_rs_line_read"] = [None, None, None]
+        read[i] = key
         return v
 
     def _rs_line_property(i):
@@ -302,23 +327,39 @@ class Tick(martist.Artist):
     def get_loc(self):
         d = self.__dict__
         if not d.get("_rs_dropped"):
-            axis = self._axis_proxy
-            found = axis.axes._rs.tick_loc(
-                axis.axis_name, self._major, self._idx, self.label1._h)
+            # (read again only once the Rust model has changed, see `_rs_line`)
+            gen = _model_gen()
+            h = self.label1._h
+            read = d.get("_rs_loc_read")
+            if read is not None and read[0] == gen and read[1] is h:
+                found = read[2]
+            else:
+                axis = self._axis_proxy
+                found = axis.axes._rs.tick_loc(axis.axis_name, self._major, self._idx, h)
+                d["_rs_loc_read"] = (gen, h, found)
             if found is not None:
                 v, positioned = found
                 if not positioned:
                     return 0  # (as _get_tick makes it)
-                return axis._rs_typed_loc(self, self._major, v)
+                return self._axis_proxy._rs_typed_loc(self, self._major, v)
         return d.get("_loc", 0)
 
     def _rs_attrs(self):
         """``(_size, _width, _base_pad, _tickdir, _zorder)`` of the Rust tick,
         or None for a tick no longer in its axis."""
-        if self.__dict__.get("_rs_dropped"):
+        d = self.__dict__
+        if d.get("_rs_dropped"):
             return None
+        # (read again only once the Rust model has changed, see `_rs_line`)
+        gen = _model_gen()
+        h = self.label1._h
+        read = d.get("_rs_attrs_read")
+        if read is not None and read[0] == gen and read[1] is h:
+            return read[2]
         axis = self._axis_proxy
-        return axis.axes._rs.tick_attrs(axis.axis_name, self._major, self._idx, self.label1._h)
+        attrs = axis.axes._rs.tick_attrs(axis.axis_name, self._major, self._idx, h)
+        d["_rs_attrs_read"] = (gen, h, attrs)
+        return attrs
 
     def _rs_attr(self, i, kw_key, rc_key):
         attrs = self._rs_attrs()
@@ -679,6 +720,13 @@ class Axis(martist.Artist):
         if "grid_c" in kw:
             grids.insert(0, kw["grid_c"])
         return (color,), tuple(grids), (labelcolor,)
+
+    def _rs_tick_positioned(self, h):
+        """Whether the tick of which *h* is the handle of a label or line has
+        a location (see `_rs_part_hints`); None if *h* is no longer part of a
+        tick of this axis."""
+        found = self.axes._rs.tick_part(self.axis_name, h)
+        return None if found is None else found[2]
 
     def _rs_part_hints(self, h):
         """
@@ -1482,10 +1530,27 @@ class Axis(martist.Artist):
         labels the ticks (only `_update_ticks` does) and does not touch the
         view limits.
         """
-        martist._sync_dirty(self.axes.get_figure(root=True))
-        made = self.__dict__.setdefault("_rs_made_ticks", {})
+        d = self.__dict__
+        made = d.get("_rs_made_ticks")
         key = (major, n)
+        prev = None if made is None else made.get(key)
+        if prev is not None and prev[2] is not None and prev[2] == (
+                _model_gen(), martist._DIRTY.gen, self._rs_hint_key()):
+            # (as made last: neither the Rust model nor what the views of
+            # the ticks follow has changed since, and no artist waits to be
+            # pushed to the model, see `Tick._rs_line`)
+            ticks = prev[1]
+            return self._rs_tick_list(major, ticks) if n is None else list(ticks)
+        fig = self.axes.get_figure(root=True)
+        queued = martist._DIRTY.gen
+        martist._sync_dirty(fig)
+        # (after the sync, which may have reset the ticks)
+        made = d.setdefault("_rs_made_ticks", {})
         prev = made.get(key)
+        # (what makes the ticks made here the ones to give out again, taken
+        # before them; not while a draw holds back the queued artists)
+        reuse = (None if fig is None or fig._rs_drawing_depth
+                 else (_model_gen(), queued, self._rs_hint_key()))
         # (the views are reused while they are views of the same ticks)
         sig, gen, handles = self.axes._rs.tick_list(
             self.axis_name, major, n, None if prev is None else prev[0])
@@ -1512,9 +1577,9 @@ class Axis(martist.Artist):
                     t._rs_line_handles = lines
                     t._idx = i
                 ticks.append(t)
-            if len(made) >= 8:
-                made.clear()
-            made[key] = (sig, ticks)
+        if len(made) >= 8 and key not in made:
+            made.clear()
+        made[key] = (sig, ticks, reuse)
         if moved or handles is not None:
             # (and the majorTicks and minorTicks lists given out grow with
             # the ticks, as matplotlib's lists do)

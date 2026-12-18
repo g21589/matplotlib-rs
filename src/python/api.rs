@@ -11,7 +11,7 @@ use pyo3::types::{PyDict, PyDictMethods, PyList, PyTuple};
 use super::model::{base_set, color_from, f64_vec, opt_f64, PyLine2D};
 use crate::agg::stroke::LineCap;
 use crate::backend::png_encode;
-use crate::mpl::artist::{shared, Lock, Shared, SpinePosition, TransCtx};
+use crate::mpl::artist::{model_changed, shared, Lock, ModelGuard, Shared, SpinePosition, TransCtx};
 use crate::mpl::axes::{anchor_coefs, scale_from_name, Aspect, Axes, Child};
 use crate::mpl::axis::{GridKw, HelperAxisInfo, TickKw};
 use crate::mpl::batch::{ArtistBatch, Slot, SlotKind};
@@ -197,15 +197,16 @@ impl PyText {
     }
 
     fn set(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        text_set(&mut self.lk(), name, value)
+        let r = text_set(&mut self.lk(), name, value);
+        model_changed();
+        r
     }
 
     fn set_many(&self, props: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut t = self.lk();
-        for (k, v) in props.iter() {
-            text_set(&mut t, &k.extract::<String>()?, &v)?;
-        }
-        Ok(())
+        let r = props.iter().try_for_each(|(k, v)| text_set(&mut t, &k.extract::<String>()?, &v));
+        model_changed();
+        r
     }
 
     fn get<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -501,15 +502,16 @@ impl PyPatch {
     }
 
     fn set(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        patch_set(&mut self.lk(), name, value)
+        let r = patch_set(&mut self.lk(), name, value);
+        model_changed();
+        r
     }
 
     fn set_many(&self, props: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut p = self.lk();
-        for (k, v) in props.iter() {
-            patch_set(&mut p, &k.extract::<String>()?, &v)?;
-        }
-        Ok(())
+        let r = props.iter().try_for_each(|(k, v)| patch_set(&mut p, &k.extract::<String>()?, &v));
+        model_changed();
+        r
     }
 
     /// One `copy_with_path` per (m, 2) vertex block of the (n, m, 2) array
@@ -931,9 +933,11 @@ fn axes_mut<'a>(f: &'a mut Figure, uid: u64) -> PyResult<&'a mut Axes> {
 }
 
 impl PyFigure {
-    fn lk(&self) -> std::sync::MutexGuard<'_, Figure> {
+    /// The figure, locked (counted as a change of the model, see
+    /// `model_changed`).
+    fn lk(&self) -> ModelGuard<'_, Figure> {
         check_not_drawing(&self.inner);
-        Lock::lk(&self.inner)
+        ModelGuard::new(Lock::lk(&self.inner))
     }
 
     fn snap(&self) -> Option<Rc<DrawSnapshot>> {
@@ -1677,7 +1681,16 @@ fn check_not_drawing(f: &Shared<Figure>) {
 }
 
 impl PyAxes {
-    fn lk(&self) -> std::sync::MutexGuard<'_, Figure> {
+    /// The figure, locked (counted as a change of the model, see
+    /// `model_changed`).
+    fn lk(&self) -> ModelGuard<'_, Figure> {
+        check_not_drawing(&self.fig);
+        ModelGuard::new(Lock::lk(&self.fig))
+    }
+
+    /// The figure, locked for a read that changes nothing in it (not counted
+    /// as a change of the model).
+    fn lk_read(&self) -> std::sync::MutexGuard<'_, Figure> {
         check_not_drawing(&self.fig);
         Lock::lk(&self.fig)
     }
@@ -1700,6 +1713,19 @@ impl PyAxes {
             return Ok(f(l.axes(), &ctx));
         }
         let mut fig = self.lk();
+        let ctx = fig.ctx();
+        let a = axes_mut(&mut fig, self.uid)?;
+        Ok(f(a, &ctx))
+    }
+
+    /// `with` for *f* that changes nothing in the model (it is not counted
+    /// as a change, see `model_changed`; the axes is mutable for lookups).
+    fn with_read<R>(&self, f: impl FnOnce(&mut Axes, &crate::mpl::axes::FigCtx) -> R) -> PyResult<R> {
+        if let Some(mut l) = self.lent() {
+            let ctx = l.fig.clone();
+            return Ok(f(l.axes(), &ctx));
+        }
+        let mut fig = self.lk_read();
         let ctx = fig.ctx();
         let a = axes_mut(&mut fig, self.uid)?;
         Ok(f(a, &ctx))
@@ -2693,7 +2719,7 @@ impl PyAxes {
     /// relabelled (see `Axis::ticks_gen`).
     fn ticks_gen(&self, axis: &str) -> PyResult<u64> {
         let x = axis_of(axis)?;
-        self.with(|a, _| a.axis(x).ticks_gen)
+        self.with_read(|a, _| a.axis(x).ticks_gen)
     }
 
     /// matplotlib's `majorTicks[:count]` (`minorTicks[:count]` for `major`
@@ -2716,9 +2742,19 @@ impl PyAxes {
     ) -> PyResult<(u64, u64, Option<(Vec<PyText>, Vec<PyText>, Vec<PyLine2D>, Vec<PyLine2D>, Vec<PyLine2D>)>)> {
         use std::hash::{Hash, Hasher};
         let x = axis_of(axis)?;
-        self.with(|a, _| {
+        self.with_read(|a, _| {
             let ax = a.axis_mut(x);
             let gen = ax.ticks_gen;
+            let made = |ax: &crate::mpl::axis::Axis| {
+                let l = if major { &ax.major_ticks } else { &ax.minor_ticks };
+                l.as_ref().map(|l| l.len())
+            };
+            let before = made(ax);
+            ax.tick_list(major, count);
+            if made(ax) != before {
+                // (made or grown: the other ticks are left as they are)
+                model_changed();
+            }
             let ticks: &[crate::mpl::axis::Tick] = ax.tick_list(major, count);
             let mut h = std::collections::hash_map::DefaultHasher::new();
             ticks.len().hash(&mut h);
@@ -2745,7 +2781,7 @@ impl PyAxes {
     /// it; None for a tick no longer in the tick lists of the axis.
     fn tick_loc(&self, axis: &str, major: bool, idx: usize, label1: PyRef<'_, PyText>) -> PyResult<Option<(f64, bool)>> {
         let x = axis_of(axis)?;
-        self.with(|a, _| a.axis_mut(x).find_tick_mut(major, idx, &label1.inner).map(|t| (t.loc, t.positioned)))
+        self.with_read(|a, _| a.axis_mut(x).find_tick_mut(major, idx, &label1.inner).map(|t| (t.loc, t.positioned)))
     }
 
     /// For the text or line `h` of a tick of the axis (part 0, 1, 2: its
@@ -2761,7 +2797,7 @@ impl PyAxes {
         } else {
             return Ok(None);
         };
-        self.with(|a, _| {
+        self.with_read(|a, _| {
             let ax = a.axis(x);
             for (major, ticks) in [(true, &ax.major_ticks), (false, &ax.minor_ticks)] {
                 for t in ticks.iter().flatten() {
@@ -2785,7 +2821,7 @@ impl PyAxes {
     /// longer in the tick lists of the axis.
     fn tick_attrs(&self, axis: &str, major: bool, idx: usize, label1: PyRef<'_, PyText>) -> PyResult<Option<(f64, f64, f64, String, f64)>> {
         let x = axis_of(axis)?;
-        self.with(|a, _| {
+        self.with_read(|a, _| {
             a.axis_mut(x).find_tick_mut(major, idx, &label1.inner).map(|t| (t.size, t.width, t.base_pad, t.tickdir.clone(), t.zorder))
         })
     }

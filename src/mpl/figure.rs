@@ -169,6 +169,8 @@ impl Drop for LentAxes {
         if let Some(a) = self.axes.take() {
             LENT.with(|l| l.borrow_mut().push((self.key, self.fig.clone(), a)));
         }
+        // (as the release of a figure lock: see `artist::ModelGuard`)
+        super::artist::model_changed();
     }
 }
 
@@ -179,6 +181,8 @@ pub fn lent_take(key: usize, uid: u64) -> Option<LentAxes> {
         let mut l = l.borrow_mut();
         let i = l.iter().position(|e| e.0 == key && e.2.uid == uid)?;
         let (key, fig, a) = l.remove(i);
+        // (as the lock of a figure: see `artist::ModelGuard`)
+        super::artist::model_changed();
         Some(LentAxes { key, fig, axes: Some(a) })
     })
 }

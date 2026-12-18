@@ -1,0 +1,2151 @@
+{
+ "description": "Tick reads after the reads cache: tests/bench/tick_reads.py (9 rounds) and tests/bench/tick_ops.py (3 rounds) for Matplotlib 3.11.2 (mpl), this change (rs) and commit 2a849ca (base); and the first tight_layout() (grid_layout) and the work of held_ticks timed on 12 fresh figures per process after 2 more, in 8 (grid_layout) and 6 (held_ticks) rounds of alternating processes (held_ticks with a third version in the rotation, not kept here).",
+ "environment": {
+  "python": "3.13.18",
+  "numpy": "2.3.5",
+  "matplotlib": "3.11.2",
+  "machine": "x86_64",
+  "cpus": 4,
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz"
+ },
+ "tick_reads": {
+  "rounds": 9,
+  "summary": {
+   "many_ticks": {
+    "median_seconds": {
+     "mpl": {
+      "build": 2.144055854999806,
+      "work": 12.65828525500001,
+      "draw": 4.914288731999932,
+      "total": 20.00630980599999
+     },
+     "rs": {
+      "build": 0.953621118999763,
+      "work": 1.748799808000058,
+      "draw": 0.11076404800041928,
+      "total": 2.8205692689998614
+     },
+     "base": {
+      "build": 0.9136978440001258,
+      "work": 1.7401811899999302,
+      "draw": 0.11556381699983831,
+      "total": 2.76798011100027
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   },
+   "grid_layout": {
+    "median_seconds": {
+     "mpl": {
+      "build": 0.06143002799990427,
+      "work": 0.19052737599986358,
+      "draw": 0.13416001200039318,
+      "total": 0.38611741600016103
+     },
+     "rs": {
+      "build": 0.11065822199998365,
+      "work": 0.18409755800030325,
+      "draw": 0.014186877000156528,
+      "total": 0.30809320900016246
+     },
+     "base": {
+      "build": 0.11562226599971837,
+      "work": 0.1941034840001521,
+      "draw": 0.015054073000101198,
+      "total": 0.3251895049997984
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   },
+   "tick_reads": {
+    "median_seconds": {
+     "mpl": {
+      "build": 0.0077487190001193085,
+      "work": 0.009951244000149018,
+      "draw": 0.01862674300036815,
+      "total": 0.03605579300028694
+     },
+     "rs": {
+      "build": 0.05866033999973297,
+      "work": 0.015450268000222422,
+      "draw": 0.006147321999833366,
+      "total": 0.0802559469998414
+     },
+     "base": {
+      "build": 0.06804738099981478,
+      "work": 0.6029971900002238,
+      "draw": 0.007579755999813642,
+      "total": 0.6779069530002744
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   },
+   "held_ticks": {
+    "median_seconds": {
+     "mpl": {
+      "build": 0.019041057999857003,
+      "work": 0.28965302000005977,
+      "draw": 0.012524365999979636,
+      "total": 0.3210476099998232
+     },
+     "rs": {
+      "build": 0.06105355599993345,
+      "work": 0.03389323500005048,
+      "draw": 0.0011176410002917692,
+      "total": 0.09534533500027464
+     },
+     "base": {
+      "build": 0.0654502060001505,
+      "work": 0.03659599399998115,
+      "draw": 0.0012072009999428701,
+      "total": 0.10230127899967556
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   },
+   "tick_parts": {
+    "median_seconds": {
+     "mpl": {
+      "build": 0.03238127400027224,
+      "work": 0.0010100589997819043,
+      "draw": 0.01081540999985009,
+      "total": 0.04415003900021475
+     },
+     "rs": {
+      "build": 0.06873767499973837,
+      "work": 0.010068491999845719,
+      "draw": 0.0017529240003568702,
+      "total": 0.08067169900004956
+     },
+     "base": {
+      "build": 0.0692003190001742,
+      "work": 0.04424042399978134,
+      "draw": 0.0020011659998999676,
+      "total": 0.1155760609999561
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   },
+   "changed_reads": {
+    "median_seconds": {
+     "mpl": {
+      "build": 0.011985984000148164,
+      "work": 0.004064693999680458,
+      "draw": 0.01954910899985407,
+      "total": 0.03548615499994412
+     },
+     "rs": {
+      "build": 0.06283864999977595,
+      "work": 0.10740997600032642,
+      "draw": 0.006050142000276537,
+      "total": 0.17641404100004365
+     },
+     "base": {
+      "build": 0.06612197599997671,
+      "work": 0.7963217269998495,
+      "draw": 0.006007626000155142,
+      "total": 0.8594474070000615
+     }
+    },
+    "identical_to_matplotlib": {
+     "rs": true,
+     "base": true
+    }
+   }
+  },
+  "runs": {
+   "many_ticks": {
+    "mpl": [
+     {
+      "build": 2.144055854999806,
+      "work": 13.499908266000148,
+      "draw": 4.914288731999932,
+      "total": 20.558252852999885,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.1658524519998537,
+      "work": 12.806323962000079,
+      "draw": 5.109688648999963,
+      "total": 20.081865062999896,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.4256705890002195,
+      "work": 12.426447429999826,
+      "draw": 4.886340239000219,
+      "total": 19.738458258000264,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.0285750759999246,
+      "work": 13.067807577000167,
+      "draw": 5.32539321799959,
+      "total": 20.42177587099968,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.070403905999683,
+      "work": 12.45516495100037,
+      "draw": 4.764840798000023,
+      "total": 19.290409655000076,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.215059311999994,
+      "work": 12.649850300000253,
+      "draw": 5.595528629,
+      "total": 20.460438241000247,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.1558908739998515,
+      "work": 12.65828525500001,
+      "draw": 4.868643814999814,
+      "total": 19.682819943999675,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.9977078580000125,
+      "work": 12.349231015999976,
+      "draw": 4.87889205700003,
+      "total": 19.22583093100002,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 2.0907542599998123,
+      "work": 12.851036571999884,
+      "draw": 5.064518974000293,
+      "total": 20.00630980599999,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.9274644729998727,
+      "work": 1.640386812000088,
+      "draw": 0.10358619499993438,
+      "total": 2.671437479999895,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.0167355600001429,
+      "work": 1.8173454899997523,
+      "draw": 0.11472976799996104,
+      "total": 2.9488108179998562,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9511266800000158,
+      "work": 1.7621430650001457,
+      "draw": 0.11716402000001835,
+      "total": 2.83043376500018,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9465126820000478,
+      "work": 1.6770579589997396,
+      "draw": 0.11076404800041928,
+      "total": 2.7343346890002067,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9530718439996235,
+      "work": 1.73545772100033,
+      "draw": 0.11093369999980496,
+      "total": 2.7994632649997584,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.010427257000174,
+      "work": 1.84508561299981,
+      "draw": 0.10860764600010953,
+      "total": 2.9641205160000936,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.953621118999763,
+      "work": 1.9779226910000034,
+      "draw": 0.11811602600027982,
+      "total": 3.049659836000046,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9565408470002694,
+      "work": 1.6884145819999503,
+      "draw": 0.10566287499977989,
+      "total": 2.7506183039999996,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9611949360000835,
+      "work": 1.748799808000058,
+      "draw": 0.11057452499971987,
+      "total": 2.8205692689998614,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.8685480959998131,
+      "work": 1.5570668210002623,
+      "draw": 0.1002211800000623,
+      "total": 2.5258360970001377,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9104296850000537,
+      "work": 1.760553790999893,
+      "draw": 0.11605653200012966,
+      "total": 2.7870400080000763,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9403295239999352,
+      "work": 1.7401811899999302,
+      "draw": 0.1573348500000975,
+      "total": 2.837845563999963,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.887434876000043,
+      "work": 1.727117385999918,
+      "draw": 0.11740367699985654,
+      "total": 2.7319559389998176,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.1385896980000325,
+      "work": 1.9605349759999626,
+      "draw": 0.11845762699977058,
+      "total": 3.2175823009997657,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 1.0490216809998856,
+      "work": 1.7785656949999975,
+      "draw": 0.11556381699983831,
+      "total": 2.9431511929997214,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9168882909998501,
+      "work": 1.6820092419998218,
+      "draw": 0.11229625000032684,
+      "total": 2.711193782999999,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.898522058999788,
+      "work": 1.6117074910002884,
+      "draw": 0.10662230199977785,
+      "total": 2.6168518519998543,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.9136978440001258,
+      "work": 1.7447040600000037,
+      "draw": 0.10957820700014054,
+      "total": 2.76798011100027,
+      "canvas": "7e9ad7344b1fb9076924532ca934b87484e0754f3f9407c50aee023f5bd346fa",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ]
+   },
+   "grid_layout": {
+    "mpl": [
+     {
+      "build": 0.052723234000040975,
+      "work": 0.16191881599979752,
+      "draw": 0.11562533300002542,
+      "total": 0.3302673829998639,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06143002799990427,
+      "work": 0.19052737599986358,
+      "draw": 0.13416001200039318,
+      "total": 0.38611741600016103,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06770447200005947,
+      "work": 0.23367558799964172,
+      "draw": 0.2078923340000074,
+      "total": 0.5092723939997086,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06434056300031443,
+      "work": 0.20816687199976514,
+      "draw": 0.14743528300004982,
+      "total": 0.4199427180001294,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06384010900001158,
+      "work": 0.19187879999981305,
+      "draw": 0.14655717200002982,
+      "total": 0.40227608099985446,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06319766999968124,
+      "work": 0.19445285700021486,
+      "draw": 0.1502588459998151,
+      "total": 0.4079093729997112,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05824450199997955,
+      "work": 0.1776475090000531,
+      "draw": 0.1310236179997446,
+      "total": 0.36691562899977725,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05514803300002313,
+      "work": 0.16931020999982138,
+      "draw": 0.12258169200003977,
+      "total": 0.3470399349998843,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05770939600006386,
+      "work": 0.17413082599978225,
+      "draw": 0.1290316280001207,
+      "total": 0.3608718499999668,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.09859473500000604,
+      "work": 0.1932927899997594,
+      "draw": 0.014186877000156528,
+      "total": 0.306074401999922,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11482291099991926,
+      "work": 0.18107149700017544,
+      "draw": 0.014187568000124884,
+      "total": 0.3100819760002196,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11968097099997976,
+      "work": 0.19791603100020438,
+      "draw": 0.014611335000154213,
+      "total": 0.33220833700033836,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11065822199998365,
+      "work": 0.18409755800030325,
+      "draw": 0.013337428999875556,
+      "total": 0.30809320900016246,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.12217492299987498,
+      "work": 0.20472425700017993,
+      "draw": 0.01437915399992562,
+      "total": 0.34127833399998053,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11617528500028129,
+      "work": 0.19437738099986746,
+      "draw": 0.014200328999777412,
+      "total": 0.32475299499992616,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.10424890900003447,
+      "work": 0.1739112089999253,
+      "draw": 0.01320540799997616,
+      "total": 0.2913655259999359,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.10617047400000956,
+      "work": 0.17650400699994861,
+      "draw": 0.012954866999734804,
+      "total": 0.295629347999693,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.10435287599966614,
+      "work": 0.1681082090003656,
+      "draw": 0.01297424799986402,
+      "total": 0.28543533299989576,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.09850581399996372,
+      "work": 0.16294099700007791,
+      "draw": 0.013665603999925224,
+      "total": 0.27511241499996686,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11809100700020281,
+      "work": 0.2079364229998646,
+      "draw": 0.015054073000101198,
+      "total": 0.3410815030001686,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.16821264500003963,
+      "work": 0.2944146360000559,
+      "draw": 0.022823214999789343,
+      "total": 0.4854504959998849,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.11562226599971837,
+      "work": 0.19470069299995885,
+      "draw": 0.014866546000121161,
+      "total": 0.3251895049997984,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.12832540099998369,
+      "work": 0.2029296380001142,
+      "draw": 0.01514288199996372,
+      "total": 0.3463979210000616,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.12074761199983186,
+      "work": 0.1941034840001521,
+      "draw": 0.014837991999684164,
+      "total": 0.3296890879996681,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.1014280009999311,
+      "work": 0.1654263320001519,
+      "draw": 0.013982704000227386,
+      "total": 0.2808370370003104,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.10117502200000672,
+      "work": 0.16836704800016378,
+      "draw": 0.01536125800021182,
+      "total": 0.2849033280003823,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.10503634699989561,
+      "work": 0.18597868100005144,
+      "draw": 0.015301953000289359,
+      "total": 0.3063169810002364,
+      "canvas": "976ba271c07ff03659bf11ea0f7b04276170f4e6bd894bd68feb6fe737b5681e",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ]
+   },
+   "tick_reads": {
+    "mpl": [
+     {
+      "build": 0.006970408000142925,
+      "work": 0.008553586999823892,
+      "draw": 0.016940130999955727,
+      "total": 0.032464125999922544,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.008268274000329257,
+      "work": 0.01013874999989639,
+      "draw": 0.020238695999978518,
+      "total": 0.038645720000204165,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.009442040000067209,
+      "work": 0.011415989999932208,
+      "draw": 0.02218526600017867,
+      "total": 0.04304329600017809,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.007211473000097612,
+      "work": 0.009001204000014695,
+      "draw": 0.017537940999773127,
+      "total": 0.033750617999885435,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.008773469000061596,
+      "work": 0.01151208500004941,
+      "draw": 0.020910344000185432,
+      "total": 0.04119589800029644,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.0077487190001193085,
+      "work": 0.00968033099979948,
+      "draw": 0.01862674300036815,
+      "total": 0.03605579300028694,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.007441145000029792,
+      "work": 0.009951244000149018,
+      "draw": 0.017759951999778423,
+      "total": 0.03515234099995723,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.007311957000183611,
+      "work": 0.008965427000021009,
+      "draw": 0.017693081999823335,
+      "total": 0.033970466000027955,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.009042442999998457,
+      "work": 0.01118614000006346,
+      "draw": 0.02122000300005311,
+      "total": 0.04144858600011503,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.05617848000019876,
+      "work": 0.01567185400017479,
+      "draw": 0.005702802999621781,
+      "total": 0.07755313699999533,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07131399899981261,
+      "work": 0.015450268000222422,
+      "draw": 0.007519692999721883,
+      "total": 0.09428395999975692,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06825123499993424,
+      "work": 0.015328855000007025,
+      "draw": 0.007338033999985782,
+      "total": 0.09091812399992705,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06265156199970079,
+      "work": 0.014878078000037931,
+      "draw": 0.007819344999916211,
+      "total": 0.08534898499965493,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05563175699990097,
+      "work": 0.015043985999909637,
+      "draw": 0.006147321999833366,
+      "total": 0.07682306499964398,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06995468200011601,
+      "work": 0.016078984999694512,
+      "draw": 0.007085564000135491,
+      "total": 0.09311923099994601,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.057598046000293834,
+      "work": 0.016359336999812513,
+      "draw": 0.005846054999892658,
+      "total": 0.079803437999999,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05866033999973297,
+      "work": 0.01571597100019062,
+      "draw": 0.005879635999917809,
+      "total": 0.0802559469998414,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05699713800004247,
+      "work": 0.015069666999806941,
+      "draw": 0.006056934000298497,
+      "total": 0.07812373900014791,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.06765211599986287,
+      "work": 0.6203277399999934,
+      "draw": 0.007579755999813642,
+      "total": 0.6955596119996699,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07103688000006514,
+      "work": 0.6023241119996783,
+      "draw": 0.007782545000281971,
+      "total": 0.6811435370000254,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06804738099981478,
+      "work": 0.5973317269999825,
+      "draw": 0.0069774890002918255,
+      "total": 0.6723565970000891,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.06731472299998131,
+      "work": 0.6021182140002566,
+      "draw": 0.0077832859997215564,
+      "total": 0.6772162229999594,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07713297700001931,
+      "work": 0.8030301320000035,
+      "draw": 0.010178073000133736,
+      "total": 0.8903411820001566,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.07357701899991298,
+      "work": 0.6195330149998881,
+      "draw": 0.007290151000233891,
+      "total": 0.700400185000035,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05598364600018613,
+      "work": 0.6126840309998443,
+      "draw": 0.006966023000131827,
+      "total": 0.6756337000001622,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.05535103900001559,
+      "work": 0.6029971900002238,
+      "draw": 0.006672761000118044,
+      "total": 0.6650209900003574,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     },
+     {
+      "build": 0.0694904580000184,
+      "work": 0.600544889000048,
+      "draw": 0.007871606000207976,
+      "total": 0.6779069530002744,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+     }
+    ]
+   },
+   "held_ticks": {
+    "mpl": [
+     {
+      "build": 0.021713299000111874,
+      "work": 0.3201424419999057,
+      "draw": 0.012316542000007757,
+      "total": 0.35417228300002535,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.022204027000043425,
+      "work": 0.3455863889998909,
+      "draw": 0.01446794299999965,
+      "total": 0.382258358999934,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.01905056899977353,
+      "work": 0.28965302000005977,
+      "draw": 0.01234402099998988,
+      "total": 0.3210476099998232,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.01889962099994591,
+      "work": 0.28494915900000706,
+      "draw": 0.012524365999979636,
+      "total": 0.3163731459999326,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.028941038000084518,
+      "work": 0.368291312999645,
+      "draw": 0.013678301000254578,
+      "total": 0.4109106519999841,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.019041057999857003,
+      "work": 0.28661520700006804,
+      "draw": 0.012290346000099817,
+      "total": 0.31794661100002486,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.01895622500023819,
+      "work": 0.28343321900001683,
+      "draw": 0.012555415999941033,
+      "total": 0.31494486000019606,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.01730456299992511,
+      "work": 0.2583077549998052,
+      "draw": 0.011551444000360789,
+      "total": 0.2871637620000911,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.01895727999999508,
+      "work": 0.30666795499973887,
+      "draw": 0.013533098000152677,
+      "total": 0.3391583329998866,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.06105355599993345,
+      "work": 0.033174138000049425,
+      "draw": 0.0011176410002917692,
+      "total": 0.09534533500027464,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06579024599977856,
+      "work": 0.036985576000006404,
+      "draw": 0.001253772000382014,
+      "total": 0.10402959400016698,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06476776199997403,
+      "work": 0.03969690899975831,
+      "draw": 0.0013953480001873686,
+      "total": 0.1058600189999197,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.05933361000006698,
+      "work": 0.03222958900005324,
+      "draw": 0.0010694470001908485,
+      "total": 0.09263264600031107,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.05968589699978111,
+      "work": 0.03389323500005048,
+      "draw": 0.0010739429999375716,
+      "total": 0.09465307499976916,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06463618199995835,
+      "work": 0.03637615000025107,
+      "draw": 0.0012614379998012737,
+      "total": 0.1022737700000107,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.060556422999979986,
+      "work": 0.03218857799993202,
+      "draw": 0.0010595640001156426,
+      "total": 0.09380456500002765,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.05931167800008552,
+      "work": 0.03235539599972981,
+      "draw": 0.0010676480001166055,
+      "total": 0.09273472199993193,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06476609799983635,
+      "work": 0.036636580000049435,
+      "draw": 0.001259866000054899,
+      "total": 0.10266254399994068,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.0654502060001505,
+      "work": 0.03840910899998562,
+      "draw": 0.0012754459999086976,
+      "total": 0.10513476100004482,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06681830100023944,
+      "work": 0.039611770999727014,
+      "draw": 0.0012284260001251823,
+      "total": 0.10765849800009164,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.05961003199990955,
+      "work": 0.03257073599979776,
+      "draw": 0.0011033850000785606,
+      "total": 0.09328415299978587,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06946588300024814,
+      "work": 0.03800314999989496,
+      "draw": 0.0012825750000047265,
+      "total": 0.10875160800014783,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06161924500020177,
+      "work": 0.03509602999974959,
+      "draw": 0.0011461799999779032,
+      "total": 0.09786145499992926,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06449808399975154,
+      "work": 0.03659599399998115,
+      "draw": 0.0012072009999428701,
+      "total": 0.10230127899967556,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.06564492100005737,
+      "work": 0.0334524979998605,
+      "draw": 0.0011181770000803226,
+      "total": 0.10021559599999819,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.05943906700031221,
+      "work": 0.032849805999831005,
+      "draw": 0.0011029900001631177,
+      "total": 0.09339186300030633,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     },
+     {
+      "build": 0.0722394939998594,
+      "work": 0.042406386000038765,
+      "draw": 0.0015236849999382684,
+      "total": 0.11616956499983644,
+      "canvas": "0c25a2e1d1b8c92aa9bfc509c58dde9b36651e470b1c4ecb315b472cbcf80536",
+      "read": "43f6fb6c18a521534ceddea41fa20b3fc41b8f0ca8a98943bcca1eb5de572ef1"
+     }
+    ]
+   },
+   "tick_parts": {
+    "mpl": [
+     {
+      "build": 0.036811225999827,
+      "work": 0.0010348640003030596,
+      "draw": 0.013004622999687854,
+      "total": 0.050850712999817915,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.03321012600008544,
+      "work": 0.0010426900003039918,
+      "draw": 0.0108411299997897,
+      "total": 0.04509394600017913,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.030053050000333315,
+      "work": 0.0009447959996577993,
+      "draw": 0.010078911000164226,
+      "total": 0.04107675700015534,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.0330877149999651,
+      "work": 0.001033964999805903,
+      "draw": 0.011035002999960852,
+      "total": 0.045156682999731856,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.03030409899974984,
+      "work": 0.0010104000002684188,
+      "draw": 0.010196237999934965,
+      "total": 0.041510736999953224,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.03238127400027224,
+      "work": 0.0009533550000924151,
+      "draw": 0.01081540999985009,
+      "total": 0.04415003900021475,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.03049739900006898,
+      "work": 0.0010100589997819043,
+      "draw": 0.009915736000039033,
+      "total": 0.04142319399988992,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.02922358699970573,
+      "work": 0.0009329459999207756,
+      "draw": 0.009798832000342372,
+      "total": 0.03995536499996888,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.03337991600028545,
+      "work": 0.000996486000076402,
+      "draw": 0.012118198999814922,
+      "total": 0.04649460100017677,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.07540982099999383,
+      "work": 0.010016201999860641,
+      "draw": 0.0022213209999790706,
+      "total": 0.08764734399983354,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.07693095800004812,
+      "work": 0.010511142999803269,
+      "draw": 0.001972167000076297,
+      "total": 0.08941426799992769,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.061524736999672314,
+      "work": 0.009964885000044887,
+      "draw": 0.0016584270001658297,
+      "total": 0.07314804899988303,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.06948621099991215,
+      "work": 0.010086111999953573,
+      "draw": 0.0017250030000468541,
+      "total": 0.08129732599991257,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.07497555800000555,
+      "work": 0.010328154000035283,
+      "draw": 0.0019927029998143553,
+      "total": 0.08729641499985519,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.06873767499973837,
+      "work": 0.009986313999888807,
+      "draw": 0.0017529240003568702,
+      "total": 0.08047691299998405,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.06226359099991896,
+      "work": 0.010079661999952805,
+      "draw": 0.0015879669999776524,
+      "total": 0.07393121999984942,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.06278758400003426,
+      "work": 0.010068491999845719,
+      "draw": 0.001615108999885706,
+      "total": 0.07447118499976568,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.06863423000004332,
+      "work": 0.009974905000035506,
+      "draw": 0.0020625639999707346,
+      "total": 0.08067169900004956,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.06789836899997681,
+      "work": 0.044216565000169794,
+      "draw": 0.0019709849998434947,
+      "total": 0.1140859189999901,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.06928166800025792,
+      "work": 0.04456498199988346,
+      "draw": 0.0020011659998999676,
+      "total": 0.11584781600004135,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.07966579100002491,
+      "work": 0.04630197999995289,
+      "draw": 0.002382396000029985,
+      "total": 0.1283501670000078,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.0631674619999103,
+      "work": 0.04543373200021961,
+      "draw": 0.0017718539997986227,
+      "total": 0.11037304799992853,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.07521335599994927,
+      "work": 0.04453631200021846,
+      "draw": 0.0021899099997426674,
+      "total": 0.1219395779999104,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.06740714099987599,
+      "work": 0.044035591000010754,
+      "draw": 0.002027899000040634,
+      "total": 0.11347063099992738,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.07223151800008054,
+      "work": 0.04400994199977504,
+      "draw": 0.0018042300002889533,
+      "total": 0.11804569000014453,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.06638845099996615,
+      "work": 0.043785692999790626,
+      "draw": 0.0018430590002935787,
+      "total": 0.11201720300005036,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     },
+     {
+      "build": 0.0692003190001742,
+      "work": 0.04424042399978134,
+      "draw": 0.0021353180000005523,
+      "total": 0.1155760609999561,
+      "canvas": "183ebf60d83f3e31e69b3ef4efd4766d4cb2b3a4bd83052b8b0e362453dd3d0a",
+      "read": "3cf92c4a17514660214592cf03a6baf288aa8f780a58199a53e758ff98f550ea"
+     }
+    ]
+   },
+   "changed_reads": {
+    "mpl": [
+     {
+      "build": 0.011985984000148164,
+      "work": 0.003951061999941885,
+      "draw": 0.01954910899985407,
+      "total": 0.03548615499994412,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.014823960000285297,
+      "work": 0.004511311999976897,
+      "draw": 0.021576027999799408,
+      "total": 0.0409113000000616,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.01126776199998858,
+      "work": 0.0040204130000347504,
+      "draw": 0.01837227600026381,
+      "total": 0.03366045100028714,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.014661624999916967,
+      "work": 0.004102354000224295,
+      "draw": 0.021241497999653802,
+      "total": 0.040005476999795064,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.01159289399993213,
+      "work": 0.004330766999828484,
+      "draw": 0.018464482000126736,
+      "total": 0.03438814299988735,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.01443943100002798,
+      "work": 0.004064693999680458,
+      "draw": 0.021491985000011482,
+      "total": 0.03999610999971992,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.011729572999684024,
+      "work": 0.004106276000129583,
+      "draw": 0.018400935000045138,
+      "total": 0.034236783999858744,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.011256427000262192,
+      "work": 0.00400446000003285,
+      "draw": 0.017945765999684227,
+      "total": 0.03320665299997927,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.012765261999902577,
+      "work": 0.004056092000155331,
+      "draw": 0.01964026499990723,
+      "total": 0.03646161899996514,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     }
+    ],
+    "rs": [
+     {
+      "build": 0.06108636499993736,
+      "work": 0.10716344299999037,
+      "draw": 0.005702229000235093,
+      "total": 0.17395203700016282,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.07782773200005977,
+      "work": 0.10776438799985044,
+      "draw": 0.007006716999967466,
+      "total": 0.19259883699987768,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06775911799968526,
+      "work": 0.10740997600032642,
+      "draw": 0.006646792000083224,
+      "total": 0.1818158860000949,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06288788099982412,
+      "work": 0.10771539200004554,
+      "draw": 0.0063474789999418135,
+      "total": 0.17695075199981147,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.056786933000239515,
+      "work": 0.10897592099991016,
+      "draw": 0.006018734999997832,
+      "total": 0.1717815890001475,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06283864999977595,
+      "work": 0.10725843399995938,
+      "draw": 0.006050142000276537,
+      "total": 0.17614722600001187,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06388506399980542,
+      "work": 0.10713734299997668,
+      "draw": 0.005391634000261547,
+      "total": 0.17641404100004365,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.057849243999953615,
+      "work": 0.1394336610001119,
+      "draw": 0.007100446000094962,
+      "total": 0.20438335100016047,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.05986076800036244,
+      "work": 0.10717593499975919,
+      "draw": 0.005859722999957739,
+      "total": 0.17289642600007937,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     }
+    ],
+    "base": [
+     {
+      "build": 0.06612197599997671,
+      "work": 0.7660852859999068,
+      "draw": 0.006007626000155142,
+      "total": 0.8382148880000386,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06012206100012918,
+      "work": 0.757026262999716,
+      "draw": 0.005863757000042824,
+      "total": 0.823012080999888,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.057303108000269276,
+      "work": 0.796584079999775,
+      "draw": 0.005560219000017241,
+      "total": 0.8594474070000615,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06283384600010322,
+      "work": 0.7722877050000534,
+      "draw": 0.005967261000023427,
+      "total": 0.84108881200018,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06980151100015064,
+      "work": 0.8177403739996407,
+      "draw": 0.006320227000287559,
+      "total": 0.8938621120000789,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06899823200001265,
+      "work": 0.7963217269998495,
+      "draw": 0.00625550699987798,
+      "total": 0.8715754659997401,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.06620802799989178,
+      "work": 0.8217272599999887,
+      "draw": 0.005362563999824488,
+      "total": 0.893297851999705,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.05751774200007276,
+      "work": 0.7663673689999086,
+      "draw": 0.006257675000142626,
+      "total": 0.830142786000124,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     },
+     {
+      "build": 0.0676723469996432,
+      "work": 0.8045674540003347,
+      "draw": 0.0066928419996656885,
+      "total": 0.8789326429996436,
+      "canvas": "4fb821d78231209cf28bb96e4503d20f46eea287e02a6b212825963f04f3c597",
+      "read": "152ee17c7b643a49757a3de4916ae02accb6d655c775228dd6f7a365c1bd760d"
+     }
+    ]
+   }
+  }
+ },
+ "tick_ops": {
+  "rounds": 3,
+  "median_seconds": {
+   "mpl": {
+    "xaxis.get_ticks_position()": 6.466240001827827e-07,
+    "xaxis.majorTicks": 3.976750008405361e-08,
+    "xaxis.minorTicks": 3.921550000995921e-08,
+    "xaxis.get_major_ticks(5)": 1.2981000008949194e-07,
+    "xaxis.get_tick_padding()": 4.021300001113559e-07,
+    "xaxis.get_major_ticks()": 6.529665200014278e-05,
+    "xaxis.get_ticklabels()": 0.00023801600000024337,
+    "xaxis.get_gridlines()": 6.654423800000586e-05,
+    "xaxis.get_majorticklines()": 6.660878399998182e-05,
+    "xaxis.get_ticklocs()": 6.56768829999237e-05,
+    "ax.get_xticks()": 6.633041300028708e-05,
+    "tick1line.get_xdata() of each tick": 4.6894599927327365e-07,
+    "gridline.get_xdata() of each tick": 4.7175199961202453e-07,
+    "tick1line.get_visible() of each tick": 4.1760800013435074e-07,
+    "tick1line.get_color() of each tick": 4.2358799964858916e-07,
+    "label1.get_text() of each tick": 4.100159994777641e-07,
+    "label1.get_position() of each tick": 5.630140003631822e-07,
+    "get_loc() of each tick": 3.1711400060885355e-07,
+    "get_pad() of each tick": 3.2639599976391763e-07,
+    "get_tickdir() of each tick": 3.2717400063120296e-07
+   },
+   "rs": {
+    "xaxis.get_ticks_position()": 1.7704074998619035e-06,
+    "xaxis.majorTicks": 4.325125000832486e-07,
+    "xaxis.minorTicks": 4.318955000144342e-07,
+    "xaxis.get_major_ticks(5)": 4.18894000176806e-07,
+    "xaxis.get_tick_padding()": 1.3424730000224372e-06,
+    "xaxis.get_major_ticks()": 6.919815399987783e-05,
+    "xaxis.get_ticklabels()": 3.5594590000073366e-05,
+    "xaxis.get_gridlines()": 7.523356799993053e-05,
+    "xaxis.get_majorticklines()": 7.832076900012907e-05,
+    "xaxis.get_ticklocs()": 6.742466500008959e-05,
+    "ax.get_xticks()": 6.754134699986025e-05,
+    "tick1line.get_xdata() of each tick": 3.1989999997676934e-06,
+    "gridline.get_xdata() of each tick": 3.1699099999968895e-06,
+    "tick1line.get_visible() of each tick": 3.145339999718999e-06,
+    "tick1line.get_color() of each tick": 3.110232000835822e-06,
+    "label1.get_text() of each tick": 3.7975000032020037e-07,
+    "label1.get_position() of each tick": 5.175380001674057e-07,
+    "get_loc() of each tick": 4.216742000608064e-06,
+    "get_pad() of each tick": 1.9348539999555213e-06,
+    "get_tickdir() of each tick": 1.5729759998066584e-06
+   },
+   "base": {
+    "xaxis.get_ticks_position()": 1.0576241500075412e-05,
+    "xaxis.majorTicks": 1.1872569998558902e-06,
+    "xaxis.minorTicks": 1.1745780000183003e-06,
+    "xaxis.get_major_ticks(5)": 1.1785159999817552e-06,
+    "xaxis.get_tick_padding()": 3.828273499948409e-06,
+    "xaxis.get_major_ticks()": 7.20990059999167e-05,
+    "xaxis.get_ticklabels()": 3.7264196000251105e-05,
+    "xaxis.get_gridlines()": 0.00011518880900030126,
+    "xaxis.get_majorticklines()": 0.00015071152300015456,
+    "xaxis.get_ticklocs()": 6.431727899962425e-05,
+    "ax.get_xticks()": 6.535347199996977e-05,
+    "tick1line.get_xdata() of each tick": 3.17854000004445e-05,
+    "gridline.get_xdata() of each tick": 3.0283721999694536e-05,
+    "tick1line.get_visible() of each tick": 3.1732604000353605e-05,
+    "tick1line.get_color() of each tick": 3.166659399994387e-05,
+    "label1.get_text() of each tick": 3.7129599968466207e-07,
+    "label1.get_position() of each tick": 5.060820003564004e-07,
+    "get_loc() of each tick": 5.9895479998886e-06,
+    "get_pad() of each tick": 3.832819999843195e-06,
+    "get_tickdir() of each tick": 3.4915539999929025e-06
+   }
+  },
+  "runs": {
+   "mpl": [
+    {
+     "xaxis.get_ticks_position()": 6.466240001827827e-07,
+     "xaxis.majorTicks": 3.976750008405361e-08,
+     "xaxis.minorTicks": 3.8599999925281736e-08,
+     "xaxis.get_major_ticks(5)": 1.2666600014199502e-07,
+     "xaxis.get_tick_padding()": 4.021300001113559e-07,
+     "xaxis.get_major_ticks()": 6.529665200014278e-05,
+     "xaxis.get_ticklabels()": 0.00023801600000024337,
+     "xaxis.get_gridlines()": 6.628471300018646e-05,
+     "xaxis.get_majorticklines()": 6.646809799985931e-05,
+     "xaxis.get_ticklocs()": 6.470317299999806e-05,
+     "ax.get_xticks()": 6.559744700007286e-05,
+     "tick1line.get_xdata() of each tick": 5.143939997651614e-07,
+     "gridline.get_xdata() of each tick": 4.7175199961202453e-07,
+     "tick1line.get_visible() of each tick": 4.1760800013435074e-07,
+     "tick1line.get_color() of each tick": 4.4926800001121593e-07,
+     "label1.get_text() of each tick": 4.061339996042079e-07,
+     "label1.get_position() of each tick": 5.441180001071188e-07,
+     "get_loc() of each tick": 3.30509999912465e-07,
+     "get_pad() of each tick": 3.340980001667049e-07,
+     "get_tickdir() of each tick": 3.5970599947177107e-07
+    },
+    {
+     "xaxis.get_ticks_position()": 6.511730000511306e-07,
+     "xaxis.majorTicks": 4.307549988880055e-08,
+     "xaxis.minorTicks": 3.921550000995921e-08,
+     "xaxis.get_major_ticks(5)": 1.316679999945336e-07,
+     "xaxis.get_tick_padding()": 4.181839999546355e-07,
+     "xaxis.get_major_ticks()": 6.561019699984172e-05,
+     "xaxis.get_ticklabels()": 0.0002401458179997462,
+     "xaxis.get_gridlines()": 6.751554099992064e-05,
+     "xaxis.get_majorticklines()": 6.761092699980508e-05,
+     "xaxis.get_ticklocs()": 6.56768829999237e-05,
+     "ax.get_xticks()": 6.633041300028708e-05,
+     "tick1line.get_xdata() of each tick": 4.6894599927327365e-07,
+     "gridline.get_xdata() of each tick": 4.631000001609209e-07,
+     "tick1line.get_visible() of each tick": 3.852520003420068e-07,
+     "tick1line.get_color() of each tick": 4.0584199996374084e-07,
+     "label1.get_text() of each tick": 4.191819998595747e-07,
+     "label1.get_position() of each tick": 5.630140003631822e-07,
+     "get_loc() of each tick": 3.1644799946661806e-07,
+     "get_pad() of each tick": 3.2639599976391763e-07,
+     "get_tickdir() of each tick": 3.2717400063120296e-07
+    },
+    {
+     "xaxis.get_ticks_position()": 6.362014999012899e-07,
+     "xaxis.majorTicks": 3.893600000992592e-08,
+     "xaxis.minorTicks": 3.9470999809054775e-08,
+     "xaxis.get_major_ticks(5)": 1.2981000008949194e-07,
+     "xaxis.get_tick_padding()": 4.0138600002137537e-07,
+     "xaxis.get_major_ticks()": 6.52711749999071e-05,
+     "xaxis.get_ticklabels()": 0.00023636353499978212,
+     "xaxis.get_gridlines()": 6.654423800000586e-05,
+     "xaxis.get_majorticklines()": 6.660878399998182e-05,
+     "xaxis.get_ticklocs()": 6.591630100001567e-05,
+     "ax.get_xticks()": 6.872862399995938e-05,
+     "tick1line.get_xdata() of each tick": 4.6147800003382147e-07,
+     "gridline.get_xdata() of each tick": 4.901440006506164e-07,
+     "tick1line.get_visible() of each tick": 4.3837000066559995e-07,
+     "tick1line.get_color() of each tick": 4.2358799964858916e-07,
+     "label1.get_text() of each tick": 4.100159994777641e-07,
+     "label1.get_position() of each tick": 5.733959997087368e-07,
+     "get_loc() of each tick": 3.1711400060885355e-07,
+     "get_pad() of each tick": 3.1815999955142616e-07,
+     "get_tickdir() of each tick": 3.2419599938293687e-07
+    }
+   ],
+   "rs": [
+    {
+     "xaxis.get_ticks_position()": 1.7696899999464221e-06,
+     "xaxis.majorTicks": 4.39226000025883e-07,
+     "xaxis.minorTicks": 4.414239999732672e-07,
+     "xaxis.get_major_ticks(5)": 4.2691899989222293e-07,
+     "xaxis.get_tick_padding()": 1.3638329999139387e-06,
+     "xaxis.get_major_ticks()": 6.919815399987783e-05,
+     "xaxis.get_ticklabels()": 3.57004100001177e-05,
+     "xaxis.get_gridlines()": 7.523356799993053e-05,
+     "xaxis.get_majorticklines()": 7.809962400006043e-05,
+     "xaxis.get_ticklocs()": 6.742466500008959e-05,
+     "ax.get_xticks()": 6.754134699986025e-05,
+     "tick1line.get_xdata() of each tick": 3.255959999478364e-06,
+     "gridline.get_xdata() of each tick": 3.2211039997491754e-06,
+     "tick1line.get_visible() of each tick": 3.1535039997834248e-06,
+     "tick1line.get_color() of each tick": 3.110232000835822e-06,
+     "label1.get_text() of each tick": 3.7975000032020037e-07,
+     "label1.get_position() of each tick": 5.175380001674057e-07,
+     "get_loc() of each tick": 4.395554000439006e-06,
+     "get_pad() of each tick": 1.9348539999555213e-06,
+     "get_tickdir() of each tick": 1.604015999873809e-06
+    },
+    {
+     "xaxis.get_ticks_position()": 1.7704074998619035e-06,
+     "xaxis.majorTicks": 4.325125000832486e-07,
+     "xaxis.minorTicks": 4.2558599989206416e-07,
+     "xaxis.get_major_ticks(5)": 4.1224200003853184e-07,
+     "xaxis.get_tick_padding()": 1.3283610001053604e-06,
+     "xaxis.get_major_ticks()": 6.900277399972765e-05,
+     "xaxis.get_ticklabels()": 3.5216364999996586e-05,
+     "xaxis.get_gridlines()": 7.361956600016129e-05,
+     "xaxis.get_majorticklines()": 7.832076900012907e-05,
+     "xaxis.get_ticklocs()": 6.726538100019752e-05,
+     "ax.get_xticks()": 6.747154699996827e-05,
+     "tick1line.get_xdata() of each tick": 3.1989999997676934e-06,
+     "gridline.get_xdata() of each tick": 3.1699099999968895e-06,
+     "tick1line.get_visible() of each tick": 3.145339999718999e-06,
+     "tick1line.get_color() of each tick": 3.0690020003021343e-06,
+     "label1.get_text() of each tick": 3.928799997083843e-07,
+     "label1.get_position() of each tick": 5.30684000295878e-07,
+     "get_loc() of each tick": 4.216742000608064e-06,
+     "get_pad() of each tick": 1.961021999704826e-06,
+     "get_tickdir() of each tick": 1.5729759998066584e-06
+    },
+    {
+     "xaxis.get_ticks_position()": 1.7862035001598996e-06,
+     "xaxis.majorTicks": 4.3153999990863666e-07,
+     "xaxis.minorTicks": 4.318955000144342e-07,
+     "xaxis.get_major_ticks(5)": 4.18894000176806e-07,
+     "xaxis.get_tick_padding()": 1.3424730000224372e-06,
+     "xaxis.get_major_ticks()": 7.097854399989955e-05,
+     "xaxis.get_ticklabels()": 3.5594590000073366e-05,
+     "xaxis.get_gridlines()": 7.823858800020388e-05,
+     "xaxis.get_majorticklines()": 8.030832800022835e-05,
+     "xaxis.get_ticklocs()": 6.830949999994118e-05,
+     "ax.get_xticks()": 6.876750800029186e-05,
+     "tick1line.get_xdata() of each tick": 3.153028000269842e-06,
+     "gridline.get_xdata() of each tick": 3.1516559993178817e-06,
+     "tick1line.get_visible() of each tick": 3.143226000247523e-06,
+     "tick1line.get_color() of each tick": 3.1386319997182e-06,
+     "label1.get_text() of each tick": 3.7650400008715225e-07,
+     "label1.get_position() of each tick": 5.030620004617958e-07,
+     "get_loc() of each tick": 4.129078000005393e-06,
+     "get_pad() of each tick": 1.8598839997139294e-06,
+     "get_tickdir() of each tick": 1.5594799997415975e-06
+    }
+   ],
+   "base": [
+    {
+     "xaxis.get_ticks_position()": 1.0576241500075412e-05,
+     "xaxis.majorTicks": 1.2319509999088041e-06,
+     "xaxis.minorTicks": 1.1745780000183003e-06,
+     "xaxis.get_major_ticks(5)": 1.1785159999817552e-06,
+     "xaxis.get_tick_padding()": 3.8509299999986975e-06,
+     "xaxis.get_major_ticks()": 7.20990059999167e-05,
+     "xaxis.get_ticklabels()": 3.7264196000251105e-05,
+     "xaxis.get_gridlines()": 0.00011518880900030126,
+     "xaxis.get_majorticklines()": 0.00015071152300015456,
+     "xaxis.get_ticklocs()": 6.431727899962425e-05,
+     "ax.get_xticks()": 6.535347199996977e-05,
+     "tick1line.get_xdata() of each tick": 3.1405024000378035e-05,
+     "gridline.get_xdata() of each tick": 2.944441999989067e-05,
+     "tick1line.get_visible() of each tick": 3.050279800027056e-05,
+     "tick1line.get_color() of each tick": 3.0331613999805997e-05,
+     "label1.get_text() of each tick": 3.5997800023324087e-07,
+     "label1.get_position() of each tick": 5.056339996372117e-07,
+     "get_loc() of each tick": 5.674269999872194e-06,
+     "get_pad() of each tick": 3.761571999348234e-06,
+     "get_tickdir() of each tick": 3.3606479992158712e-06
+    },
+    {
+     "xaxis.get_ticks_position()": 9.861798499969155e-06,
+     "xaxis.majorTicks": 1.1328694999974687e-06,
+     "xaxis.minorTicks": 1.120870000022478e-06,
+     "xaxis.get_major_ticks(5)": 1.1035829998036206e-06,
+     "xaxis.get_tick_padding()": 3.5414060000675816e-06,
+     "xaxis.get_major_ticks()": 6.642550700007632e-05,
+     "xaxis.get_ticklabels()": 3.446798100003434e-05,
+     "xaxis.get_gridlines()": 0.00010610497499965276,
+     "xaxis.get_majorticklines()": 0.00014511823100019682,
+     "xaxis.get_ticklocs()": 6.389602800027205e-05,
+     "ax.get_xticks()": 6.445813500022268e-05,
+     "tick1line.get_xdata() of each tick": 3.17854000004445e-05,
+     "gridline.get_xdata() of each tick": 3.0283721999694536e-05,
+     "tick1line.get_visible() of each tick": 3.1732604000353605e-05,
+     "tick1line.get_color() of each tick": 3.166659399994387e-05,
+     "label1.get_text() of each tick": 3.7129599968466207e-07,
+     "label1.get_position() of each tick": 5.23693999639363e-07,
+     "get_loc() of each tick": 6.104400000367605e-06,
+     "get_pad() of each tick": 3.927837999981421e-06,
+     "get_tickdir() of each tick": 3.562148000128218e-06
+    },
+    {
+     "xaxis.get_ticks_position()": 1.0859542000162037e-05,
+     "xaxis.majorTicks": 1.1872569998558902e-06,
+     "xaxis.minorTicks": 1.1831894998977076e-06,
+     "xaxis.get_major_ticks(5)": 1.1950560001423583e-06,
+     "xaxis.get_tick_padding()": 3.828273499948409e-06,
+     "xaxis.get_major_ticks()": 7.361512699981177e-05,
+     "xaxis.get_ticklabels()": 3.74109290000888e-05,
+     "xaxis.get_gridlines()": 0.00011850012199965931,
+     "xaxis.get_majorticklines()": 0.00016051804100015944,
+     "xaxis.get_ticklocs()": 6.880218400010562e-05,
+     "ax.get_xticks()": 6.871778400000039e-05,
+     "tick1line.get_xdata() of each tick": 3.2819498000208114e-05,
+     "gridline.get_xdata() of each tick": 3.1223945999954596e-05,
+     "tick1line.get_visible() of each tick": 3.266007399997761e-05,
+     "tick1line.get_color() of each tick": 3.2614028000352847e-05,
+     "label1.get_text() of each tick": 3.817279994109413e-07,
+     "label1.get_position() of each tick": 5.060820003564004e-07,
+     "get_loc() of each tick": 5.9895479998886e-06,
+     "get_pad() of each tick": 3.832819999843195e-06,
+     "get_tickdir() of each tick": 3.4915539999929025e-06
+    }
+   ]
+  }
+ },
+ "repeated_in_process": {
+  "grid_layout": {
+   "rounds": 8,
+   "seconds": {
+    "base": [
+     0.18276656900025046,
+     0.18546173799995813,
+     0.19443732000036107,
+     0.27147187999980815,
+     0.18910207900034948,
+     0.3692954589996589,
+     0.17519842800038532,
+     0.17608563100020547,
+     0.17309000800014473,
+     0.15108907799958615,
+     0.15108947399994577,
+     0.15068641299967567,
+     0.1688419619999877,
+     0.16480414199986626,
+     0.18146439300016937,
+     0.16061180299993794,
+     0.15066076400034945,
+     0.27490742700001647,
+     0.14875703200004864,
+     0.1490126590001637,
+     0.14860661199963943,
+     0.1497773229998529,
+     0.15043052999999418,
+     0.15007754499993098,
+     0.15597608899997795,
+     0.15513783699998385,
+     0.15595357299980606,
+     0.1553275019996363,
+     0.1518884660004005,
+     0.27445266199993057,
+     0.14959477399997922,
+     0.14969666099977985,
+     0.14888630999985253,
+     0.1498980940000365,
+     0.15154132799989384,
+     0.15145959800020137,
+     0.15839094300008583,
+     0.1586218980000922,
+     0.15637213899981361,
+     0.15667106900036742,
+     0.1531178350001028,
+     0.2614266780001344,
+     0.15010427900006107,
+     0.14956022100022892,
+     0.15034031000004688,
+     0.15125965099969108,
+     0.15207694400032779,
+     0.153962158000013,
+     0.1583373369999208,
+     0.15812978999974803,
+     0.15870900399977472,
+     0.15885880299993005,
+     0.15499692699995649,
+     0.2851942520001103,
+     0.15170255299972268,
+     0.15193676899980346,
+     0.15174261500033026,
+     0.152860081000199,
+     0.15457499900003313,
+     0.1547687849997601,
+     0.19212904800042452,
+     0.1809920789996795,
+     0.18177425900012167,
+     0.18116184900009102,
+     0.17538268099997367,
+     0.3313083030002417,
+     0.17169092899985117,
+     0.17165174299998398,
+     0.17191561500021635,
+     0.17214840900032868,
+     0.17251581700020324,
+     0.177607708999858,
+     0.17756588500014914,
+     0.17822142800014262,
+     0.17593217900002855,
+     0.16637870600015958,
+     0.15787135299979127,
+     0.27981147799982864,
+     0.1507440340001267,
+     0.1485864380001658,
+     0.14881092800033002,
+     0.14975915400009399,
+     0.15203900599999542,
+     0.15121434599996064,
+     0.15804951799964329,
+     0.15950928600022962,
+     0.15919891499970618,
+     0.15857398800017108,
+     0.15394477299969367,
+     0.2804053509998994,
+     0.14895476799983953,
+     0.14831307500026014,
+     0.1455194590002975,
+     0.14854969899988646,
+     0.15183589200023562,
+     0.15264917800004696
+    ],
+    "rs": [
+     0.15735929199991006,
+     0.15857086999994863,
+     0.15576696800007994,
+     0.15548936000004687,
+     0.15398360600011074,
+     0.15202621499975066,
+     0.15114059300003646,
+     0.15262654300022405,
+     0.15401661199985028,
+     0.15412077400014823,
+     0.1535958380000011,
+     0.1551908490000642,
+     0.15787822200036317,
+     0.15798804999985805,
+     0.1546762050002144,
+     0.15369857499990758,
+     0.15385991399989507,
+     0.16650171999981467,
+     0.16406182400032776,
+     0.16671882799982995,
+     0.16988040299975182,
+     0.17325943400010146,
+     0.16746876799970778,
+     0.17014745699998457,
+     0.15723537999974724,
+     0.1587350919999153,
+     0.1546845019997818,
+     0.1551102590001392,
+     0.15434618899962516,
+     0.15274799799999528,
+     0.15114660999961416,
+     0.15172219799978848,
+     0.15531155799999397,
+     0.15417890799972156,
+     0.15554554700020162,
+     0.15636473199992906,
+     0.1573615070001324,
+     0.15808302499999627,
+     0.15397757900018405,
+     0.15344504900031097,
+     0.1520335699997304,
+     0.15065116300002046,
+     0.1524925560001975,
+     0.15240990000029342,
+     0.1553843090000555,
+     0.1546553429998312,
+     0.15543793999995614,
+     0.15705591100004312,
+     0.19392348900009893,
+     0.18884382700025526,
+     0.18202266799971767,
+     0.1870986979997724,
+     0.19563209500029188,
+     0.17569606799997928,
+     0.17381709100027365,
+     0.17544562000011865,
+     0.18069997600014176,
+     0.18486310999969646,
+     0.18781736699975227,
+     0.18481200799988073,
+     0.18421019199968214,
+     0.196401753000373,
+     0.1803192819998003,
+     0.18795002200022282,
+     0.19996077200039508,
+     0.1749220419997073,
+     0.1727964299998348,
+     0.18042502300022534,
+     0.18306819300005372,
+     0.1778347350000331,
+     0.18475020500000028,
+     0.182388637999793,
+     0.1584773520003182,
+     0.15667929600022035,
+     0.15592185900004552,
+     0.15512325000008786,
+     0.15364208600021811,
+     0.15173136100020201,
+     0.15067925499988633,
+     0.1516931110004407,
+     0.15585265900017475,
+     0.1561149940002906,
+     0.15697077000004356,
+     0.15708431699977154,
+     0.15792389299986098,
+     0.1584630739998829,
+     0.1559480569999323,
+     0.15583457399998224,
+     0.154362126000251,
+     0.1523943980000695,
+     0.15182991300025606,
+     0.1524952370000392,
+     0.15597591799996735,
+     0.1556593199998133,
+     0.15792624000005162,
+     0.1601796490003835
+    ]
+   }
+  },
+  "held_ticks": {
+   "rounds": 6,
+   "seconds": {
+    "base": [
+     0.03664924900022015,
+     0.036896143999911146,
+     0.03724563700006911,
+     0.03691448700010369,
+     0.037256400999922334,
+     0.03753895799991369,
+     0.036648801999945135,
+     0.03802898999992976,
+     0.03766807500005598,
+     0.037221668000256614,
+     0.03735028700020848,
+     0.037372670999957336,
+     0.03006811400018705,
+     0.029001004000292596,
+     0.02999714799989306,
+     0.032792500000141445,
+     0.033237258000099246,
+     0.02866635899999892,
+     0.029572943999937706,
+     0.02879065300021466,
+     0.02881338399993183,
+     0.028838554000230943,
+     0.028603630999896268,
+     0.032331821999832755,
+     0.02937195899994549,
+     0.02916995700024927,
+     0.02940562999992835,
+     0.029429113999867695,
+     0.029699464000259468,
+     0.029388788000233035,
+     0.02925559899995278,
+     0.02962145999981658,
+     0.029580385999906866,
+     0.029838256000402907,
+     0.02946497899984024,
+     0.02935106800032372,
+     0.028632982000090124,
+     0.029254880999815214,
+     0.028592146999926626,
+     0.02901859300027354,
+     0.028934184999798163,
+     0.029254302000026655,
+     0.02879487500013056,
+     0.02893614799995703,
+     0.029148518000056356,
+     0.028726238000217563,
+     0.029031342000052973,
+     0.028810877000069013,
+     0.028950762000022223,
+     0.028796792999855825,
+     0.028772087000106694,
+     0.02891212499980611,
+     0.029383965999841166,
+     0.028908700999636494,
+     0.028826977999869996,
+     0.029575174000001425,
+     0.02940149799997016,
+     0.02873311699977421,
+     0.02901464600017789,
+     0.033841891000065516,
+     0.03336055599993415,
+     0.03388071900008072,
+     0.03368030599995109,
+     0.03339304200017068,
+     0.03334070399978373,
+     0.033548258999871905,
+     0.03341535899971859,
+     0.033734252999693126,
+     0.033711389000018244,
+     0.03411245000006602,
+     0.033291982999799075,
+     0.0333845619998101
+    ],
+    "rs": [
+     0.029181021999647783,
+     0.028874600999643008,
+     0.029158781000205636,
+     0.028875839000193082,
+     0.028867633000118076,
+     0.029112998000073276,
+     0.029134897999938403,
+     0.029589401000066573,
+     0.02932921499996155,
+     0.029866478000258212,
+     0.029034827000032237,
+     0.029177605000313633,
+     0.037188758999946,
+     0.03891582500000368,
+     0.03758762500001467,
+     0.037256952000007004,
+     0.03837150000026668,
+     0.03535654899997098,
+     0.03274886400004107,
+     0.034609115999955975,
+     0.03351551000014297,
+     0.033240584999930434,
+     0.0328733920000559,
+     0.03636413899994295,
+     0.029714331999912247,
+     0.0339968109997244,
+     0.032777878000160854,
+     0.03313106299992796,
+     0.03361018699979468,
+     0.033547074999660254,
+     0.033259322000048996,
+     0.03425560800042149,
+     0.03409826000006433,
+     0.033293204000074184,
+     0.033725113999935274,
+     0.03333668100003706,
+     0.029515200999867375,
+     0.029445755000324425,
+     0.029172665999794845,
+     0.029111111000020173,
+     0.029730665999977646,
+     0.029125776999990194,
+     0.02943026299999474,
+     0.029552522000358294,
+     0.028759559000263835,
+     0.02925837600014347,
+     0.02879066600007718,
+     0.029031279999799153,
+     0.0378716419995726,
+     0.03821709900012138,
+     0.03799642400008452,
+     0.04677702600019984,
+     0.038177721000010933,
+     0.037515902999984974,
+     0.03745980199983023,
+     0.03869964899968181,
+     0.038902173999758816,
+     0.03825934399992548,
+     0.03795337100018514,
+     0.037762898999972094,
+     0.03673120000030394,
+     0.03670997500012163,
+     0.03655686999991303,
+     0.036989374999848224,
+     0.034210382999845024,
+     0.033743207000043185,
+     0.03347700199992687,
+     0.033938490000309685,
+     0.03459116299973175,
+     0.03342649700016409,
+     0.033161459999973886,
+     0.033687449999888486
+    ]
+   }
+  }
+ }
+}

@@ -568,6 +568,57 @@ impl<T> Lock<T> for Shared<T> {
     }
 }
 
+/// A count of the times the Rust model may have changed through the Python
+/// API: locking a figure (when the lock is taken and when it is released),
+/// setting properties through the handle of a line, text or patch, and
+/// changing rcParams add to it.  While it is unchanged, what Python has read
+/// from the model is still what the model holds (see `model_gen`).
+static MODEL_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Count a change (or a possible change) of the model.
+pub fn model_changed() {
+    MODEL_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The count of `model_changed`: views read before it last changed may be
+/// out of date.
+pub fn model_gen() -> u64 {
+    MODEL_GEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The lock of a figure taken through the Python API, counting as a change
+/// of the model when taken and when released (see `model_changed`).
+pub struct ModelGuard<'a, T>(std::sync::MutexGuard<'a, T>);
+
+impl<'a, T> ModelGuard<'a, T> {
+    pub fn new(guard: std::sync::MutexGuard<'a, T>) -> Self {
+        model_changed();
+        ModelGuard(guard)
+    }
+}
+
+impl<T> std::ops::Deref for ModelGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for ModelGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T> Drop for ModelGuard<'_, T> {
+    fn drop(&mut self) {
+        // (counted while the lock is still held: whatever read the count
+        // before this reads the model again)
+        model_changed();
+    }
+}
+
 /// An artist implemented outside the Rust model (a Python artist drawn by
 /// its own `draw` method through a renderer proxy).
 pub trait ExtArtist: Send + Sync + std::fmt::Debug {

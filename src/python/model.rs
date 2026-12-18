@@ -7,7 +7,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods, PyList, PyTuple, PyWeakrefReference};
 
 use crate::agg::pixfmt::Rgba;
-use crate::mpl::artist::{capstyle_name, joinstyle_name, shared, ClipBoxSpec, Lock, Shared, TSpec};
+use crate::mpl::artist::{capstyle_name, joinstyle_name, model_changed, shared, ClipBoxSpec, Lock, Shared, TSpec};
 use crate::mpl::colors::ColorSpec;
 use crate::mpl::fonts::{self, FontEntry, NumOrName};
 use crate::mpl::lines::{DrawStyle, Line2D};
@@ -419,7 +419,9 @@ impl PyLine2D {
     }
 
     fn set(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        line_set(&mut self.inner.lk(), name, value)
+        let r = line_set(&mut self.inner.lk(), name, value);
+        model_changed();
+        r
     }
 
     fn get<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -432,10 +434,9 @@ impl PyLine2D {
 
     fn set_many(&self, props: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut l = self.inner.lk();
-        for (k, v) in props.iter() {
-            line_set(&mut l, &k.extract::<String>()?, &v)?;
-        }
-        Ok(())
+        let r = props.iter().try_for_each(|(k, v)| line_set(&mut l, &k.extract::<String>()?, &v));
+        model_changed();
+        r
     }
 
     /// Copy a validated style while giving the new artist independent data.
@@ -536,12 +537,22 @@ fn rc_set(values: &Bound<'_, PyDict>) -> PyResult<()> {
             rc.map.insert(k, v);
         }
     });
+    model_changed();
     Ok(())
 }
 
 #[pyfunction]
 fn rc_clear() {
     crate::mpl::rc::rc_replace(crate::mpl::rc::Rc::default());
+    model_changed();
+}
+
+/// The count of the times the model may have changed through the Python API
+/// (see `mpl::artist::model_changed`): while it is unchanged, the views of
+/// Rust artists read before are up to date.
+#[pyfunction]
+fn model_gen() -> u64 {
+    crate::mpl::artist::model_gen()
 }
 
 /// Font list entries: (fname, index, name, style, variant, weight, stretch, size).
@@ -653,6 +664,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLine2D>()?;
     m.add_function(wrap_pyfunction!(rc_set, m)?)?;
     m.add_function(wrap_pyfunction!(rc_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(model_gen, m)?)?;
     m.add_function(wrap_pyfunction!(set_font_list, m)?)?;
     m.add_function(wrap_pyfunction!(font_entries, m)?)?;
     m.add_function(wrap_pyfunction!(set_dot_uses_fma, m)?)?;

@@ -479,13 +479,17 @@ python tests/bench/titles_text.py --rounds 9 --base-source /path/to/matplotlib-r
 
 ## 刻度的讀取
 
-`tick_reads.py` 量測刻度的讀取，以及會讀取刻度的版面配置與繪製。四種工作負載各記錄建圖、工作、之後的一次繪製與全部時間：
+`tick_reads.py` 量測刻度的讀取，以及會讀取刻度的版面配置與繪製。六種工作負載各記錄建圖、工作、之後的一次繪製與全部時間：
 
 - `many_ticks`：30 × 4 英吋的圖，5,400 個有標籤的 x 刻度；工作是 `tight_layout()` 與 `savefig(bbox_inches="tight")`；
 - `grid_layout`：4 × 4 個 Axes，各有一條線、標題與軸標籤；工作是 `tight_layout()`；
 - `tick_reads`：一個 Axes；工作是在首次繪製前，2,000 次讀取兩個軸的 `get_ticks_position()`、`majorTicks`、
   `get_major_ticks(5)` 與 `get_tick_padding()`；
-- `held_ticks`：一個 Axes，先取得兩個軸的主刻度；工作是移動 x 範圍 20 次，每次繪製後讀取這些刻度的標籤。
+- `held_ticks`：一個 Axes，先取得兩個軸的主刻度；工作是移動 x 範圍 20 次，每次繪製後讀取這些刻度的標籤；
+- `tick_parts`：一個已繪製的 Axes，先取得 x 軸的主刻度；工作是 500 次逐一讀取每個刻度的位置、間距、方向、
+  刻度線與格線的資料，以及標籤文字；
+- `changed_reads`：一個有一條線的 Axes，先取得 x 軸的 3 個主刻度；工作是在首次繪製前 2,000 次先改變線寬，
+  再讀取 x 軸的 `get_ticks_position()` 與這些刻度的刻度線資料。
 
 每個版本各在全新行程執行，每輪交替順序：
 
@@ -495,7 +499,8 @@ python tests/bench/tick_reads.py --rounds 9 --base-source /path/to/matplotlib-rs
 ```
 
 - 版本：`mpl`（Matplotlib）、`rs`（預設）與 `base`（`--base-source` 指定的另一份 `python` 目錄）。
-- `rs` 的畫布與 `held_ticks` 讀到的標籤必須與 Matplotlib 相同，否則以非零狀態結束；`base` 是否相同只會列出。
+- `rs` 的畫布與讀到的刻度（`held_ticks`、`tick_parts` 與 `changed_reads`）必須與 Matplotlib 相同，否則以非零狀態結束；
+  `base` 是否相同只會列出。
 
 九輪中位數（工作時間，毫秒；Matplotlib 3.11.2 → `4ed2d94` → 之後）：
 
@@ -503,6 +508,23 @@ python tests/bench/tick_reads.py --rounds 9 --base-source /path/to/matplotlib-rs
 - `tick_reads`：8.9 → 1,680.3 → **54.7**。
 
 `4ed2d94` 在 `held_ticks` 讀到的標籤與 Matplotlib 不同。作法與其他數據見[報告](../../docs/benchmarks/tick-reads.md)。
+
+之後 Python 端記住從 Rust 核心讀到的刻度，只在可能有變動時才向 Rust 核心確認。九輪中位數（工作時間，毫秒；Matplotlib 3.11.2 → `2a849ca` → 之後）：
+
+- `tick_reads`：10.0 → 603.0 → **15.5**；
+- `tick_parts`：1.0 → 44.2 → **10.1**；
+- `changed_reads`：4.1 → 796.3 → **107.4**。
+
+`tick_ops.py` 量測單一的刻度讀取，例如 `get_ticks_position()`、`get_gridlines()`，以及逐一讀取 8 個刻度的刻度線、
+`get_loc()` 與 `get_pad()`。每種操作量 7 批，每批用一個新的、已繪製的 Axes，連續呼叫 500 到 2,000 次，取每批平均的中位數。
+版本與交替方式同 `tick_reads.py`：
+
+```bash
+python tests/bench/tick_ops.py --rounds 3 --base-source /path/to/matplotlib-rs/python \
+    --output tests/output/tick-ops
+```
+
+作法與其他數據見[報告](../../docs/benchmarks/tick-reads-cache.md)。
 
 ## 一般四格圖
 

@@ -120,12 +120,18 @@ class _DirtyArtists:
     Keep the queue on the root figure so subfigures share it and pending
     changes follow the figure when it is handed to another thread.
     """
+    # The number of artists queued so far: what is read from the Rust model
+    # while it is unchanged (see `_mplrs.model_gen`) is kept while this is
+    # too, nothing being queued meanwhile (see `.axis.Tick._rs_line`).
+    gen = 0
 
     def add(self, artist):
         fig = artist.get_figure(root=True)
         # Unattached artists are synced when attached to the model.
         if fig is not None:
             fig._rs_dirty.add(artist)
+        # (counted once queued: whatever read the count before reads again)
+        self.gen += 1
 
     def discard(self, artist):
         fig = artist.get_figure(root=True)
@@ -453,29 +459,34 @@ class _RsOwned:
             # skip re-reading a Rust object that has not changed (nor what
             # else its reading follows, see `_rs_read_key`)
             sig = h.state_hash() if hasattr(h, "state_hash") else None
-            if sig is not None and (sig, self._rs_read_key()) == self.__dict__.get("_rs_sig"):
+            if sig is not None and (sig, self._rs_read_key(h)) == self.__dict__.get("_rs_sig"):
                 return
             self._rs_read(h.get)
         finally:
             self.__dict__["_h"] = h
         self._rs_snap = self._rs_props()
-        self._rs_sig = None if sig is None else (sig, self._rs_read_key())
+        self._rs_sig = None if sig is None else (sig, self._rs_read_key(h))
 
-    def _rs_read_key(self):
-        """What the view's reading of the Rust state follows besides that
-        state: for a label or line of a tick, what the types of its tick's
-        location and the forms of its colours follow (see
-        `.axis.Axis._rs_hint_key`); a new object, never the same, while the
-        tick has no location yet (its data may stay as the location comes)."""
+    def _rs_read_key(self, h):
+        """What the view's reading of the Rust state (of handle *h*) follows
+        besides that state: for a label or line of a tick, what the types of
+        its tick's location and the forms of its colours follow (see
+        `.axis.Axis._rs_hint_key`), and while the tick has no location yet,
+        whether it has one now (its data may stay the same as the location
+        comes, to be read then as matplotlib's tick holds it)."""
         d = self.__dict__
         name = d.get("_rs_tick_axis")
         if name is None:
             return None
-        if d.get("_rs_unpositioned"):
-            return object()
         axis = getattr(self._rs_owner, "_axis_map", {}).get(name)
-        key = getattr(axis, "_rs_hint_key", None)
-        return None if key is None else key()
+        hint_key = getattr(axis, "_rs_hint_key", None)
+        key = None if hint_key is None else hint_key()
+        if d.get("_rs_unpositioned"):
+            positioned = getattr(axis, "_rs_tick_positioned", None)
+            if key is None or positioned is None:
+                return object()  # (never the same: read it each time)
+            return key, positioned(h)
+        return key
 
     def _rs_sync(self):
         d = self._rs_props()
