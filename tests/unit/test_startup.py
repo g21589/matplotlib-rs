@@ -71,6 +71,9 @@ class StartupTests(unittest.TestCase):
         # namespaces of matplotlib's modules (see _api.deferred_imports).
         self.run_fresh("""
             import datetime
+            # (units imports decimal, as matplotlib's does; in a Python built
+            # without the C _decimal, its Python version imports locale)
+            import decimal
             import importlib
             import io
             import pickle
@@ -80,7 +83,7 @@ class StartupTests(unittest.TestCase):
                         "matplotlib_rs.dates", "numpy.ma", "packaging.version",
                         "plistlib", "pprint", "shlex", "shutil", "socket",
                         "subprocess", "tempfile", "uuid"}
-            deferred -= set(sys.modules)  # (any that Python or numpy imported)
+            deferred -= set(sys.modules)  # (any that Python, numpy or decimal imported)
             import matplotlib_rs as m
             m.install()
             import matplotlib.pyplot as plt

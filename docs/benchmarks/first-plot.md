@@ -128,6 +128,7 @@ Matplotlib 定義 Artist 類別時，會用 `ArtistInspector` 檢查所有 sette
 - NumPy：繪圖一定需要，匯入約 59 毫秒，Matplotlib 也一樣。
 - `json`：讀取字型快取時需要。
 - `decimal`：與 Matplotlib 相同，`units` 匯入時就為 `Decimal` 登錄轉換器。
+  - Python 沒有 C 版本的 `_decimal` 時（例如沒有連結 libmpdec 而建置的 CPython），`decimal` 是純 Python 的版本，匯入時也匯入 `locale`，約多 7 毫秒。Matplotlib 也一樣。
 - `matplotlib.widgets`（約 1.5–1.9 毫秒）：`backend_bases` 用到其中的 `LockDraw`，pyplot 也匯出 `Button`、`Slider`、`Widget`。延後匯入會改變 `from matplotlib.pyplot import *` 的結果。
 - `matplotlib.axis`：與 Matplotlib 相同，匯入時用 `ArtistInspector` 檢查 `Line2D` 的屬性，約 1.5 毫秒。
 - 垃圾回收：第一張圖約 19 毫秒。試過在載入期間暫停回收，只省約 4 毫秒，又會改變應用程式的回收時機，所以沒有採用。
