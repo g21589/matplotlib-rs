@@ -372,17 +372,53 @@ def _rs_cycle_changed():
         _DIRTY.add(axis)
 
 
-def _rs_color_read(raw, value):
+def _rs_color_read(raw, value, hints=()):
     """The colour a view of an artist of the Rust model keeps when it reads
     the colour *value* there: its own colour *raw*, as it was given (e.g.
-    "C1"), if that is *value*."""
-    if raw is None or isinstance(value, str) or isinstance(raw, np.ndarray):
+    "C1"), if that is *value*, else the first of *hints* (the colours the
+    artist would have in matplotlib, e.g. "black" for a tick line) that is."""
+    if isinstance(value, str) or raw is None and not hints:
         return value
     from . import colors as mcolors
-    try:
-        return raw if mcolors.to_rgba(raw) == tuple(value) else value
-    except (ValueError, TypeError):
-        return value
+    for c in (raw, *hints):
+        if c is None or isinstance(c, np.ndarray):
+            continue
+        try:
+            if mcolors.to_rgba(c) == tuple(value):
+                return c
+        except (ValueError, TypeError):
+            pass
+    return value
+
+
+def _rs_data_read(raw, value, hint=None):
+    """The data (x or y) a view of a line of the Rust model keeps when it
+    reads the array *value* there: *hint*, the data the line would have in
+    matplotlib (e.g. the tuple that `Tick.update_position` gives a tick line,
+    which may have been the list of an equal value before), if that is
+    *value*, else its own data *raw*, as it was given, if that is."""
+    for c in (hint, raw):
+        if c is None:
+            continue
+        try:
+            a = np.asarray(c, float)
+        except (TypeError, ValueError):
+            continue
+        if a.shape == value.shape and np.array_equal(a, value, equal_nan=True):
+            return c
+    return value
+
+
+def _rs_tick_hints(view, h):
+    """For *view*, a view of a label or a line of a tick of the Rust model
+    (with handle *h*), what matplotlib's own tick would hold for it (see
+    `.axis.Axis._rs_part_hints`); None for other views."""
+    name = view.__dict__.get("_rs_tick_axis")
+    if name is None:
+        return None
+    axis = getattr(view._rs_owner, "_axis_map", {}).get(name)
+    hints = getattr(axis, "_rs_part_hints", None)
+    return None if hints is None else hints(h)
 
 
 class _RsOwned:
@@ -398,10 +434,11 @@ class _RsOwned:
     _rs_owner = None  # the Python Axes or Figure whose Rust model holds it
 
     @classmethod
-    def _from_rs(cls, h, owner=None):
+    def _from_rs(cls, h, owner=None, **attrs):
         self = cls._rs_blank()
         self._rs_owner = owner
         self.__dict__["_h"] = h
+        self.__dict__.update(attrs)  # (read by `_rs_read`)
         self._rs_refresh()
         return self
 
@@ -412,15 +449,32 @@ class _RsOwned:
             self._rs_sync()
         h = self.__dict__.pop("_h")
         try:
-            # skip re-reading a Rust object that has not changed
+            # skip re-reading a Rust object that has not changed (nor what
+            # else its reading follows, see `_rs_read_key`)
             sig = h.state_hash() if hasattr(h, "state_hash") else None
-            if sig is not None and sig == self.__dict__.get("_rs_sig"):
+            if sig is not None and (sig, self._rs_read_key()) == self.__dict__.get("_rs_sig"):
                 return
             self._rs_read(h.get)
         finally:
             self.__dict__["_h"] = h
         self._rs_snap = self._rs_props()
-        self._rs_sig = sig
+        self._rs_sig = None if sig is None else (sig, self._rs_read_key())
+
+    def _rs_read_key(self):
+        """What the view's reading of the Rust state follows besides that
+        state: for a label or line of a tick, what the types of its tick's
+        location and the forms of its colours follow (see
+        `.axis.Axis._rs_hint_key`); a new object, never the same, while the
+        tick has no location yet (its data may stay as the location comes)."""
+        d = self.__dict__
+        name = d.get("_rs_tick_axis")
+        if name is None:
+            return None
+        if d.get("_rs_unpositioned"):
+            return object()
+        axis = getattr(self._rs_owner, "_axis_map", {}).get(name)
+        key = getattr(axis, "_rs_hint_key", None)
+        return None if key is None else key()
 
     def _rs_sync(self):
         d = self._rs_props()

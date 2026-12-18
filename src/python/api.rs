@@ -863,7 +863,17 @@ fn tickkw_from(d: &Bound<'_, PyDict>) -> PyResult<TickKw> {
                 })
             }
             "labelrotation_mode" => kw.labelrotation_mode = Some(v.extract()?),
-            "grid_color" => kw.grid.color = Some(color_from(&v)?),
+            "grid_color" => {
+                // (colour, whether it was given with an alpha channel), or a
+                // colour, which has one if its alpha is not 1
+                kw.grid.color = Some(match v.extract::<(Bound<'_, PyAny>, bool)>() {
+                    Ok((c, alpha_channel)) => (color_from(&c)?, alpha_channel),
+                    Err(_) => {
+                        let c = color_from(&v)?;
+                        (c, matches!(c, ColorSpec::Rgba(c) if c.a != 1.0))
+                    }
+                })
+            }
             "grid_alpha" => kw.grid.alpha = Some(opt_f64(&v)?),
             "grid_linestyle" => {
                 if let Ok(s) = v.extract::<String>() {
@@ -2736,6 +2746,38 @@ impl PyAxes {
     fn tick_loc(&self, axis: &str, major: bool, idx: usize, label1: PyRef<'_, PyText>) -> PyResult<Option<(f64, bool)>> {
         let x = axis_of(axis)?;
         self.with(|a, _| a.axis_mut(x).find_tick_mut(major, idx, &label1.inner).map(|t| (t.loc, t.positioned)))
+    }
+
+    /// For the text or line `h` of a tick of the axis (part 0, 1, 2: its
+    /// tick1line, tick2line, gridline; 3, 4: its label1, label2):
+    /// `(major, part, positioned, loc, ident of its label1)`; None for an
+    /// artist of no tick of the axis.
+    fn tick_part(&self, axis: &str, h: &Bound<'_, PyAny>) -> PyResult<Option<(bool, u8, bool, f64, usize)>> {
+        let x = axis_of(axis)?;
+        let (text, line) = if let Ok(t) = h.cast::<PyText>() {
+            (Some(t.borrow().inner.clone()), None)
+        } else if let Ok(l) = h.cast::<PyLine2D>() {
+            (None, Some(l.borrow().inner.clone()))
+        } else {
+            return Ok(None);
+        };
+        self.with(|a, _| {
+            let ax = a.axis(x);
+            for (major, ticks) in [(true, &ax.major_ticks), (false, &ax.minor_ticks)] {
+                for t in ticks.iter().flatten() {
+                    let part = match (&text, &line) {
+                        (Some(s), _) if Arc::ptr_eq(&t.label1, s) => 3,
+                        (Some(s), _) if Arc::ptr_eq(&t.label2, s) => 4,
+                        (_, Some(l)) if Arc::ptr_eq(&t.tick1line, l) => 0,
+                        (_, Some(l)) if Arc::ptr_eq(&t.tick2line, l) => 1,
+                        (_, Some(l)) if Arc::ptr_eq(&t.gridline, l) => 2,
+                        _ => continue,
+                    };
+                    return Some((major, part, t.positioned, t.loc, Arc::as_ptr(&t.label1) as usize));
+                }
+            }
+            None
+        })
     }
 
     /// `(_size, _width, _base_pad, _tickdir, _zorder)` of the tick whose

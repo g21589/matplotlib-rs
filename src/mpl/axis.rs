@@ -17,7 +17,10 @@ pub const GRIDLINE_INTERPOLATION_STEPS: usize = 180;
 /// Grid line properties passed through `grid(**kwargs)` / `tick_params(grid_*)`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GridKw {
-    pub color: Option<ColorSpec>,
+    /// The colour, and whether it was given with an alpha channel (see
+    /// matplotlib's `colors._has_alpha_channel`): that alpha then becomes
+    /// the grid line's when no alpha is given with it.
+    pub color: Option<(ColorSpec, bool)>,
     pub alpha: Option<Option<f64>>,
     pub linestyle: Option<String>,
     pub dashes: Option<(f64, Option<Vec<f64>>)>,
@@ -173,9 +176,14 @@ impl Tick {
         let labelrotation = kw.labelrotation.clone().unwrap_or(("default".into(), 0.0));
         let zorder = kw.zorder.unwrap_or(if major { 2.0 + 0.01 } else { 2.0 });
         // grid properties
-        let grid_color = kw.grid.color.unwrap_or_else(|| match r.get(&format!("grid.{mm}.color")) {
-            Some(RcValue::Color(c)) => ColorSpec::Rgba(*c),
-            _ => ColorSpec::Rgba(r.color("grid.color")),
+        let (grid_color, alpha_channel) = kw.grid.color.unwrap_or_else(|| {
+            let c = match r.get(&format!("grid.{mm}.color")) {
+                Some(RcValue::Color(c)) => ColorSpec::Rgba(*c),
+                _ => ColorSpec::Rgba(r.color("grid.color")),
+            };
+            // (an rcParams colour is held as RGBA: one with an alpha channel
+            // shows as alpha other than 1)
+            (c, matches!(c, ColorSpec::Rgba(c) if c.a != 1.0))
         });
         let grid_ls = kw.grid.linestyle.clone().unwrap_or_else(|| match r.get(&format!("grid.{mm}.linestyle")) {
             Some(RcValue::Str(s)) => s.clone(),
@@ -187,11 +195,11 @@ impl Tick {
         });
         let mut grid_color_v = grid_color;
         let grid_alpha = match kw.grid.alpha {
-            Some(a) => a,
-            None => {
+            Some(Some(a)) => Some(a),
+            _ => {
                 // a colour with an explicit alpha channel provides the alpha
                 match grid_color {
-                    ColorSpec::Rgba(c) if c.a != 1.0 => {
+                    ColorSpec::Rgba(c) if alpha_channel => {
                         grid_color_v = ColorSpec::rgba(c.r, c.g, c.b, 1.0);
                         Some(c.a)
                     }
@@ -458,9 +466,9 @@ impl Tick {
         }
         let g = &kw.grid;
         let mut gl = self.gridline.lk();
-        if let Some(c) = g.color {
+        if let Some((c, alpha_channel)) = g.color {
             match (c, g.alpha) {
-                (ColorSpec::Rgba(cc), None) if cc.a != 1.0 => {
+                (ColorSpec::Rgba(cc), None) if alpha_channel => {
                     gl.color = ColorSpec::rgba(cc.r, cc.g, cc.b, 1.0);
                     gl.base.alpha = Some(cc.a);
                 }

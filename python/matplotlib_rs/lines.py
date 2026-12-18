@@ -1859,15 +1859,32 @@ class _RsLine2D(_martist._RsOwned, _martist._RsOwnedTransformMixin, Line2D):
             self.set_figure(fig)
         if axes is not None:
             self.__dict__["_axes"] = axes
-        self.set_data(np.asarray(g("xdata"), float), np.asarray(g("ydata"), float))
+        # the data and colours as given are kept while equal to those read:
+        # the view's own (none yet for a new view), else those matplotlib's
+        # tick would hold for a tick line (e.g. a tuple, and "black")
+        first = self._rs_snap is None
+        own = (lambda k: None) if first else self.__dict__.get
+        hints = _martist._rs_tick_hints(self, g.__self__) or {}
+        own_colors = own
+        if hints:
+            d = self.__dict__
+            d["_rs_unpositioned"] = not hints.get("positioned", True)
+            epoch = hints.get("color_epoch", 0)
+            if epoch != d.get("_rs_color_epoch", 0):
+                # (tick parameters set the colours since it was read)
+                own_colors = lambda k: None  # noqa: E731
+            d["_rs_color_epoch"] = epoch
+        data = _martist._rs_data_read
+        self.set_data(
+            data(own("_xorig"), np.asarray(g("xdata"), float), hints.get("xdata")),
+            data(own("_yorig"), np.asarray(g("ydata"), float), hints.get("ydata")))
         self.set_linewidth(g("linewidth"))
         try:
             self.set_linestyle(g("linestyle"))
         except (ValueError, TypeError):
             pass
-        own = self.__dict__.get
         keep = _martist._rs_color_read
-        self.set_color(keep(own("_color"), g("color")))
+        self.set_color(keep(own_colors("_color"), g("color"), hints.get("color", ())))
         self._gapcolor = keep(own("_gapcolor"), g("gapcolor"))
         dash_cap, solid_cap, dash_join, solid_join = g("styles")
         self.set_dash_capstyle(dash_cap)
@@ -1880,7 +1897,8 @@ class _RsLine2D(_martist._RsOwned, _martist._RsOwnedTransformMixin, Line2D):
             self._marker = MarkerStyle(_RS_NAMED_MARKERS.get(m, m), fs)
         self.set_markersize(g("markersize"))
         self.set_markeredgewidth(g("markeredgewidth"))
-        self.set_markeredgecolor(keep(own("_markeredgecolor"), g("markeredgecolor")))
+        self.set_markeredgecolor(keep(own_colors("_markeredgecolor"), g("markeredgecolor"),
+                                      hints.get("markeredgecolor", ())))
         self.set_markerfacecolor(keep(own("_markerfacecolor"), g("markerfacecolor")))
         self.set_markerfacecoloralt(keep(own("_markerfacecoloralt"), g("markerfacecoloralt")))
         self.set_drawstyle(g("drawstyle"))

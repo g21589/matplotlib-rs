@@ -16,6 +16,7 @@ import functools
 import logging
 from numbers import Real
 import warnings
+import weakref
 
 import numpy as np
 
@@ -112,9 +113,27 @@ class _PyLocatorAdapter:
     def __init__(self, loc):
         self._loc = loc
         self.rs_is_null = isinstance(loc, mticker.NullLocator)
+        # what the locator returned last, which matplotlib gives the ticks
+        # and the formatter as it is (see `Axis._rs_typed_values`)
+        self.last = None
+        self._by_value = None
 
     def rs_call(self, info):
-        return [float(v) for v in np.asarray(self._loc(), float).ravel()]
+        self.last = out = self._loc()
+        self._by_value = None
+        return [float(v) for v in np.asarray(out, float).ravel()]
+
+    def by_value(self):
+        """The items of the last output by their float values."""
+        m = self._by_value
+        if m is None:
+            m = self._by_value = {}
+            try:
+                for v in self.last:
+                    m.setdefault(float(v), v)
+            except (TypeError, ValueError):
+                pass
+        return m
 
     def rs_tick_values(self, vmin, vmax, info):
         return [float(v) for v in np.asarray(self._loc.tick_values(vmin, vmax), float).ravel()]
@@ -131,11 +150,20 @@ class _PyLocatorAdapter:
 class _PyFormatterAdapter:
     """Lets the Rust core call a Python formatter."""
 
-    def __init__(self, fmt):
+    def __init__(self, fmt, axis=None, major=True):
         self._fmt = fmt
+        # (the axis, to give the formatter the locations as its locator
+        # gives them: ints stay ints, see `Axis._rs_typed_values`)
+        self._axis = None if axis is None else weakref.ref(axis)
+        self._major = major
 
     def rs_format_ticks(self, values, info):
-        return [str(s) for s in self._fmt.format_ticks(np.asarray(values, float))]
+        axis = None if self._axis is None else self._axis()
+        if axis is None:
+            values = np.asarray(values, float)
+        else:
+            values = axis._rs_typed_values(self._major, values)
+        return [str(s) for s in self._fmt.format_ticks(values)]
 
     def rs_get_offset(self):
         return str(self._fmt.get_offset())
@@ -249,7 +277,8 @@ class Tick(martist.Artist):
         if v is not None and v._h is self._rs_line_handles[i]:
             v._rs_refresh()
             return v
-        v = _wrap_rs_line(self._axis_proxy._line_cache, self._rs_line_handles[i], self.axes)
+        axis = self._axis_proxy
+        v = _wrap_rs_line(axis._line_cache, self._rs_line_handles[i], self.axes, axis.axis_name)
         self._rs_line_views[i] = v
         return v
 
@@ -280,10 +309,7 @@ class Tick(martist.Artist):
                 v, positioned = found
                 if not positioned:
                     return 0  # (as _get_tick makes it)
-                # the location as given to update_position (e.g. an int of a
-                # categorical axis) while the Rust tick is still there
-                loc = d.get("_loc")
-                return loc if loc is not None and loc == v else np.float64(v)
+                return axis._rs_typed_loc(self, self._major, v)
         return d.get("_loc", 0)
 
     def _rs_attrs(self):
@@ -458,23 +484,24 @@ class Ticker:
 # Axis
 
 
-def _wrap_rs_text(cache, h, owner):
-    """A Python Text view of an existing Rust text handle."""
+def _wrap_rs_text(cache, h, owner, tick_axis=None):
+    """A Python Text view of an existing Rust text handle (a tick label of
+    the axis named *tick_axis*, see `Axis._rs_part_hints`)."""
     key = h.ident()
     t = cache.get(key)
     if t is None:
-        t = mtext._RsText._from_rs(h, owner)
+        t = mtext._RsText._from_rs(h, owner, _rs_tick_axis=tick_axis)
         cache[key] = t
     else:
         t._rs_refresh()
     return t
 
 
-def _wrap_rs_line(cache, h, owner):
+def _wrap_rs_line(cache, h, owner, tick_axis=None):
     key = h.ident()
     ln = cache.get(key)
     if ln is None:
-        ln = mlines._RsLine2D._from_rs(h, owner)
+        ln = mlines._RsLine2D._from_rs(h, owner, _rs_tick_axis=tick_axis)
         cache[key] = ln
     else:
         ln._rs_refresh()
@@ -566,6 +593,132 @@ class Axis(martist.Artist):
     def _get_tick_kw(self, major):
         return self._major_tick_kw if major else self._minor_tick_kw
 
+    def _rs_loc_source(self, major):
+        """What the major (minor) locator gave the ticks at their last update
+        (as matplotlib's ticks and formatter get it): ``(output, adapter)``
+        of a locator run in Python (its last call), ``(locs, None)`` of a
+        FixedLocator, else ``(None, None)`` (float64 locations)."""
+        locator = (self.major if major else self.minor).locator
+        pushed = self._pushed.get(("major" if major else "minor", "loc"))
+        if (isinstance(pushed, tuple) and pushed[0] == "py" and pushed[1] is locator
+                and len(pushed) > 2):
+            return pushed[2].last, pushed[2]
+        if type(locator) is mticker.FixedLocator:
+            return locator.locs, None
+        return None, None
+
+    def _rs_typed_values(self, major, values):
+        """The locations *values* (floats from the Rust core) as matplotlib
+        gives them to the major (minor) formatter (see `_update_ticks` and
+        `get_minorticklocs`): for the major ticks, the very output of a
+        locator run in Python; else an array of the dtype of what the
+        locator gives (float64 but for e.g. the ints of `set_xticks`)."""
+        values = np.asarray(values, float)
+        src, _ = self._rs_loc_source(major)
+        if src is None:
+            return values
+        try:
+            if major and not isinstance(src, np.ndarray):
+                if np.array_equal(np.asarray(src, float).ravel(), values):
+                    return src
+            dtype = np.asarray(src).dtype
+        except (TypeError, ValueError):
+            return values
+        if dtype.kind in "iuf" and dtype != values.dtype:
+            return values.astype(dtype)
+        return values
+
+    def _rs_typed_loc(self, tick, major, v):
+        """The location *v* of a Rust tick, as matplotlib's tick holds it:
+        as given to `Tick.update_position` (*tick*: the view of the tick, if
+        any) while it is *v*, else as the major (minor) locator gives it to
+        the ticks (see `_rs_typed_values`)."""
+        loc = None if tick is None else tick.__dict__.get("_loc")
+        if loc is not None and loc == v:
+            return loc
+        src, adapter = self._rs_loc_source(major)
+        if src is None:
+            return np.float64(v)
+        if major and not isinstance(src, np.ndarray) and adapter is not None:
+            item = adapter.by_value().get(v)
+            if item is not None:
+                return item
+        try:
+            dtype = np.asarray(src).dtype
+        except (TypeError, ValueError):
+            return np.float64(v)
+        return dtype.type(v) if dtype.kind in "iuf" else np.float64(v)
+
+    def _rs_hint_key(self):
+        """What the hints of `_rs_part_hints` follow besides the Rust ticks
+        (for views to read again when it changes): the locators (the types
+        of the locations) and the tick parameters (the colours)."""
+        return (self.__dict__.get("_rs_hint_epoch", 0), self.major.locator,
+                self.minor.locator)
+
+    def _rs_tick_colors(self, major):
+        """The colours matplotlib gives the major (minor) ticks, from their
+        tick parameters or rcParams: of the tick lines, of the grid lines
+        (the forms it may take, see `Tick.__init__` and `_apply_params`) and
+        of the labels."""
+        kw = self._get_tick_kw(major)
+        name = f"{self.axis_name}tick"
+        which = "major" if major else "minor"
+        color = mpl._val_or_rc(kw.get("color"), f"{name}.color")
+        labelcolor = mpl._val_or_rc(kw.get("labelcolor"), f"{name}.labelcolor")
+        if cbook._str_equal(labelcolor, "inherit"):
+            labelcolor = mpl.rcParams[f"{name}.color"]
+        grid = mpl._val_or_rc(kw.get("grid_color"), f"grid.{which}.color", "grid.color")
+        grids = [grid]
+        try:
+            if mcolors._has_alpha_channel(grid):
+                # (its alpha taken out, made the grid line's alpha)
+                grids.insert("grid_alpha" in kw, mcolors.to_rgba(grid)[:3])
+        except (ValueError, TypeError):
+            pass
+        if "grid_c" in kw:
+            grids.insert(0, kw["grid_c"])
+        return (color,), tuple(grids), (labelcolor,)
+
+    def _rs_part_hints(self, h):
+        """
+        What matplotlib's own tick would hold for the label or line of a tick
+        whose Rust handle is *h*, for its view to read it so while equal (see
+        `.artist._rs_tick_hints`): the colours it may have and its position
+        (``x``, ``y`` of a label) or data (``xdata``, ``ydata`` of a line),
+        as `XTick.__init__` (`YTick.__init__`) and then `update_position`
+        give them; whether the tick is ``positioned``; the ``color_epoch``
+        of the colour (it changes as tick parameters set it: then that colour
+        holds over the view's own, as `Tick._apply_params` sets it).  None if
+        *h* is no longer part of a tick of this axis.
+        """
+        found = self.axes._rs.tick_part(self.axis_name, h)
+        if found is None:
+            return None
+        major, part, positioned, v, key = found
+        loc = None
+        if positioned:
+            tick = self.__dict__.get("_tick_cache", {}).get((major, key))
+            loc = self._rs_typed_loc(tick, major, v)
+        tick_colors, grid_colors, label_colors = self._rs_tick_colors(major)
+        x = self.axis_name == "x"
+        epochs = self.__dict__.get("_rs_color_epochs", {})
+        if part >= 3:  # label1, label2
+            along, across = (0 if loc is None else loc), part - 3
+            return {"x": along if x else across, "y": across if x else along,
+                    "color": label_colors, "positioned": positioned,
+                    "color_epoch": epochs.get((major, "label"), 0)}
+        across = ([0], [1], [0, 1])[part]
+        along = ([0], [0], [0, 0])[part] if loc is None else (loc,)
+        hints = {"xdata": along if x else across, "ydata": across if x else along,
+                 "positioned": positioned,
+                 "color_epoch": epochs.get((major, "grid" if part == 2 else "tick"), 0)}
+        if part == 2:  # gridline
+            hints["color"] = grid_colors
+        else:
+            hints["color"] = hints["markeredgecolor"] = tick_colors
+        return hints
+
     def _rs_sync_tickers(self):
         """Push the current locators and formatters if they changed."""
         rs = self.axes._rs
@@ -578,8 +731,9 @@ class Axis(martist.Artist):
                 if spec is None:
                     old = self._pushed.get(key)
                     if not (isinstance(old, tuple) and old[0] == "py" and old[1] is loc):
-                        rs.set_locator(self.axis_name, ("py", _PyLocatorAdapter(loc)), minor)
-                        self._pushed[key] = ("py", loc)
+                        adapter = _PyLocatorAdapter(loc)
+                        rs.set_locator(self.axis_name, ("py", adapter), minor)
+                        self._pushed[key] = ("py", loc, adapter)
                 elif self._pushed.get(key) != spec:
                     rs.set_locator(self.axis_name, spec, minor)
                     self._pushed[key] = spec
@@ -590,7 +744,8 @@ class Axis(martist.Artist):
                 if spec is None:
                     old = self._pushed.get(key)
                     if not (isinstance(old, tuple) and old[0] == "py" and old[1] is fmt):
-                        rs.set_formatter(self.axis_name, ("py", _PyFormatterAdapter(fmt)), minor)
+                        rs.set_formatter(self.axis_name,
+                                         ("py", _PyFormatterAdapter(fmt, self, not minor)), minor)
                         self._pushed[key] = ("py", fmt)
                 elif self._pushed.get(key) != spec:
                     rs.set_formatter(self.axis_name, spec, minor)
@@ -863,15 +1018,21 @@ class Axis(martist.Artist):
         ones a draw updates.  The tick and grid lines are read when used.
         With *lists*, the ``majorTicks`` and ``minorTicks`` lists given out
         are grown with the ticks too.  Return whether the ticks had changed.
+        The views are read again too when what they read the ticks as
+        changed (see `_rs_hint_key`: e.g. ints given as tick locations).
         """
         d = self.__dict__
-        if gen == d.get("_rs_ticks_gen"):
+        key = (gen, self._rs_hint_key())
+        prev = d.get("_rs_ticks_gen")
+        if key == prev:
             return False
-        d["_rs_ticks_gen"] = gen
+        d["_rs_ticks_gen"] = key
         label, offset = d.get("label"), d.get("offsetText")
         for t in list(self._text_cache.values()):
             if t is not label and t is not offset:
                 t._rs_refresh()
+        if prev is not None and prev[0] == gen:
+            return False
         if lists:
             for major in list(d.get("_rs_tick_lists", ())):
                 self._rs_ticks(major)
@@ -942,6 +1103,18 @@ class Axis(martist.Artist):
         if reset:
             self._rs_forget_ticks()  # (the Rust core resets the ticks)
         self.axes._rs.tick_params(self.axis_name, which, bool(reset), _rs_tick_kw(kwtrans))
+        # (the views of the ticks read their colours anew, see `_rs_hint_key`;
+        # those given here hold over the views' own, see `_rs_part_hints`)
+        d = self.__dict__
+        d["_rs_hint_epoch"] = d.get("_rs_hint_epoch", 0) + 1
+        kinds = [kind for kind, keys in (("tick", ("color",)), ("label", ("labelcolor",)),
+                                         ("grid", ("grid_color", "grid_c")))
+                 if any(k in kwtrans for k in keys)]
+        if kinds:
+            epochs = d.setdefault("_rs_color_epochs", {})
+            for major in {"major": (True,), "minor": (False,)}.get(which, (True, False)):
+                for kind in kinds:
+                    epochs[(major, kind)] = epochs.get((major, kind), 0) + 1
         if any(_rs_cycle_kw(kw) for kw in (self._major_tick_kw, self._minor_tick_kw)):
             martist._CYCLE_AXES.add(self)
         elif martist._CYCLE_AXES:
@@ -1226,7 +1399,7 @@ class Axis(martist.Artist):
         rs = self.axes._rs
         handles = rs.get_ticklabels(self.axis_name, which, visible_only)
         self._rs_sync_tick_views(rs.ticks_gen(self.axis_name))
-        return [_wrap_rs_text(self._text_cache, h, self.axes) for h in handles]
+        return [_wrap_rs_text(self._text_cache, h, self.axes, self.axis_name) for h in handles]
 
     def get_majorticklabels(self):
         return self._labels("major")
@@ -1328,8 +1501,8 @@ class Axis(martist.Artist):
             texts = self._text_cache
             ticks = []
             for i, h in enumerate(label1s):
-                label1 = _wrap_rs_text(texts, h, self.axes)
-                label2 = _wrap_rs_text(texts, label2s[i], self.axes)
+                label1 = _wrap_rs_text(texts, h, self.axes, self.axis_name)
+                label2 = _wrap_rs_text(texts, label2s[i], self.axes, self.axis_name)
                 lines = (tick1s[i], tick2s[i], grids[i])
                 t = cache.get((major, h.ident()))
                 if t is None:
@@ -1909,9 +2082,17 @@ def _rs_tick_kw(kw):
     for k, v in kw.items():
         if k in ("color", "labelcolor", "grid_color", "grid_c"):
             key = "grid_color" if k.startswith("grid") else k
-            if isinstance(v, str) and v.lower() == "inherit":
+            if isinstance(v, str) and v.lower() in ("inherit", "none"):
+                if v.lower() == "none":
+                    out[key] = ("none", False) if key == "grid_color" else "none"
                 continue
-            out[key] = mcolors.to_rgba(v)
+            if key == "grid_color":
+                # whether its alpha becomes the grid line's (see
+                # `Tick._apply_params`; not that of the alias "grid_c")
+                out[key] = (mcolors.to_rgba(v),
+                            k == "grid_color" and mcolors._has_alpha_channel(v))
+            else:
+                out[key] = mcolors.to_rgba(v)
         elif k in ("size", "width", "pad", "zorder", "grid_linewidth", "grid_lw",
                    "grid_zorder"):
             key = {"grid_lw": "grid_linewidth"}.get(k, k)
