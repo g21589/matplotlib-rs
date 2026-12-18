@@ -15,6 +15,12 @@ use crate::backend::renderer_agg::{Dashes, RendererAgg};
 use crate::font::outline::FtMatrix;
 use crate::font::{face, FontData, FtFont, GlyphBitmap};
 
+/// The `FT_LOAD_*` flags of raster text: matplotlib's
+/// `backend_agg.get_hinting_flag()`.
+pub fn raster_load_flags() -> u32 {
+    face::load_flags::from_rc(&super::rc::rc().string("text.hinting"))
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct MetricsKey {
     text: String,
@@ -47,7 +53,8 @@ struct Metrics {
 struct TextCache {
     metrics: HashMap<MetricsKey, Metrics>,
     glyph_count: usize,
-    sized_font: Option<(Arc<ResolvedFont>, f64, f64)>,
+    /// the sized fonts (and load flags) `bounds` holds the glyphs of
+    sized_font: Option<(Arc<ResolvedFont>, f64, f64, u32)>,
     bounds: face::GlyphBounds,
 }
 
@@ -59,11 +66,12 @@ impl TextCache {
         let Some(font) = resolve_font(prop) else {
             return Metrics { size: (0.0, 0.0, 0.0), shaped: None };
         };
-        if !matches!(&self.sized_font, Some((f, size, d)) if Arc::ptr_eq(f, &font) && *size == prop.size && *d == dpi) {
+        let flags = raster_load_flags();
+        if !matches!(&self.sized_font, Some((f, size, d, fl)) if Arc::ptr_eq(f, &font) && *size == prop.size && *d == dpi && *fl == flags) {
             self.bounds.clear();
-            self.sized_font = Some((font.clone(), prop.size, dpi));
+            self.sized_font = Some((font.clone(), prop.size, dpi, flags));
         }
-        let fts = font.ft_fonts(prop.size, dpi);
+        let fts = font.ft_fonts(prop.size, dpi, flags);
         let refs: Vec<_> = fts.iter().collect();
         let warn: Vec<_> = (0..fts.len()).map(|i| Some(i) == font.last_resort).collect();
         let cps: Vec<_> = s.chars().map(|c| c as u32).collect();
@@ -203,7 +211,8 @@ fn current_foreign() -> Option<Arc<dyn ForeignRenderer>> {
 #[derive(Default)]
 struct GlyphCache {
     font: Option<Arc<FontData>>,
-    style: Option<(crate::font::face::SizeMetrics, FtMatrix, bool)>,
+    /// size, transform, antialiasing and load flags of the images
+    style: Option<(crate::font::face::SizeMetrics, FtMatrix, bool, u32)>,
     images: HashMap<(u32, u8, u8), GlyphBitmap>,
     bytes: usize,
 }
@@ -215,7 +224,7 @@ impl GlyphCache {
     }
 
     fn bitmap(&mut self, font: &FtFont, gid: u32, aa: bool) -> Option<(&GlyphBitmap, i32, i32)> {
-        let style = (font.size, font.matrix, aa);
+        let style = (font.size, font.matrix, aa, font.load_flags);
         let (x, y) = font.delta;
         let key = (gid, (x & 63) as u8, (y & 63) as u8);
         if self.style != Some(style) || !self.font.as_ref().is_some_and(|f| Arc::ptr_eq(f, &font.data))
@@ -576,7 +585,7 @@ impl Renderer {
         let glyphs: Arc<[GlyphDraw]> = match cached {
             Some((f, glyphs)) if f.as_ptr() == Arc::as_ptr(&font) => glyphs.clone(),
             _ => {
-                let fts = font.ft_fonts(prop.size, self.dpi);
+                let fts = font.ft_fonts(prop.size, self.dpi, raster_load_flags());
                 let refs: Vec<_> = fts.iter().collect();
                 let cps: Vec<_> = s.chars().map(|c| c as u32).collect();
                 draw_glyphs(&face::layout_with_fallbacks(&refs, &cps), prop.size).into()
@@ -602,12 +611,15 @@ impl Renderer {
         let sin = rad.sin();
         let g = gc.to_agg();
         let height_i = self.height as i64;
+        let flags = raster_load_flags();
         let mut ft: Option<(usize, FtFont)> = None;
         for gl in glyphs {
             let font = match &mut ft {
                 Some((idx, f)) if *idx == gl.font => f,
                 _ => {
-                    ft = Some((gl.font, FtFont::new(fonts[gl.font].clone())));
+                    let mut f = FtFont::new(fonts[gl.font].clone());
+                    f.load_flags = flags;
+                    ft = Some((gl.font, f));
                     &mut ft.as_mut().unwrap().1
                 }
             };
@@ -685,7 +697,7 @@ pub fn text_metrics(s: &str, prop: &FontProperties, ismath: bool, dpi: f64) -> (
         return super::mathtext::mathtext_metrics(s, prop, dpi);
     }
     let Some(font) = resolve_font(prop) else { return (0.0, 0.0, 0.0) };
-    let fts = font.ft_fonts(prop.size, dpi);
+    let fts = font.ft_fonts(prop.size, dpi, raster_load_flags());
     let refs: Vec<&FtFont> = fts.iter().collect();
     let warn: Vec<bool> = (0..fts.len()).map(|i| Some(i) == font.last_resort).collect();
     let cps: Vec<u32> = s.chars().map(|c| c as u32).collect();

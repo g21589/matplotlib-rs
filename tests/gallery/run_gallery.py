@@ -53,7 +53,8 @@ def run(impl, script, outdir, timeout):
     os.makedirs(outdir, exist_ok=True)
     for f in glob.glob(os.path.join(outdir, "*")):
         os.remove(f)
-    rc = os.path.join(here, "..", "mplrc")
+    # GALLERY_RC selects another matplotlibrc directory (e.g. the system one)
+    rc = os.environ.get("GALLERY_RC") or os.path.join(here, "..", "mplrc")
     try:
         p = subprocess.run([sys.executable, "-c", RUNNER, impl, script, outdir, rc],
                            capture_output=True, text=True, errors="replace", timeout=timeout)

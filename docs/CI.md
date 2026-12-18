@@ -16,7 +16,10 @@ Linux x86_64／Ubuntu 24.04，Python 3.11、3.12、3.13、3.14、3.15 分別建�
   Rust 寫出的 PNG 由 Pillow 與內建讀取器讀回比對像素，非 IDAT chunk 與 Pillow 逐位元組相同，
   另以不同 `MPLRS_THREADS` 確認檔案相同；JPEG／TIFF／GIF／WebP／AVIF 的寫入與 `imread`
   以 Pillow 為參考比對（WebP 逐位元組相同），本套件本身從不匯入 Pillow；
-  `test_numpy_only.py` 以不含 site-packages、只有 NumPy 的子行程繪圖，與完整環境比較。
+  `test_numpy_only.py` 以不含 site-packages、只有 NumPy 的子行程繪圖，與完整環境比較；
+  `diff_font_hinting.py` 以 `text.hinting` 各設定的載入旗標，比較內建 DejaVu 與 Computer Modern
+  字型經 TrueType bytecode hinting 的外框、度量、點陣與排版，另以 fontTools 建立的探測字型，
+  檢查 GETINFO 與 INSTCTRL 在各渲染模式的結果。
 - 全部自有繪圖案例；PNG 逐像素一致，EPS 內容一致；SVG／PDF 的內嵌影像由本專案編碼
   （`COMPARE_DECODE_IMAGES=1`：解碼後像素相同，其餘內容仍須逐位元組相同）。
 

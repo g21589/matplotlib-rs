@@ -68,7 +68,7 @@ plt.close(fig)
 
 ## 相容性
 
-測試以非互動式繪圖為主，統一使用 `text.hinting: no_hinting`。原版預設的字型微調可能影響文字與排版。另測的 [61 支腳本](docs/benchmarks/comparison.md#scripts)中，0.1.2 有 59 支輸出一致，1 支單色文字有差異，1 支在對齊標題時失敗。
+測試以非互動式繪圖為主，統一使用 `text.hinting: no_hinting`。原版預設的字型微調可能影響文字與排版；開發版只剩 STIX 等由 FreeType autohint 的字型與 CFF 字型會受影響。另測的 [61 支腳本](docs/benchmarks/comparison.md#scripts)中，0.1.2 有 59 支輸出一致，1 支單色文字有差異，1 支在對齊標題時失敗。
 
 選用套件、影像格式、分組箱形圖、環境設定與開發方式詳見[使用指南](docs/guide.zh-TW.md)。
 

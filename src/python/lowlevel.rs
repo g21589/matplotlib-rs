@@ -725,12 +725,19 @@ impl PyRendererAgg {
     }
 }
 
-/// `FT2Font.layout` with a fallback list: (font index, glyph index, cluster,
-/// x_advance, y_advance, x_offset, y_offset) for each glyph.
+/// The fonts of a fallback list, loading glyphs with *flags*.
+fn fonts_with_flags(fonts: &[PyRef<'_, PyFont>], flags: u32) -> Vec<crate::font::FtFont> {
+    fonts.iter().map(|f| f.with_flags(flags)).collect()
+}
+
+/// `FT2Font.layout` with a fallback list and load flags: (font index, glyph
+/// index, cluster, x_advance, y_advance, x_offset, y_offset) for each glyph.
 #[pyfunction]
+#[pyo3(signature = (fonts, text, flags=2))]
 #[allow(clippy::type_complexity)]
-fn layout_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str) -> Vec<(usize, u32, u32, i32, i32, i32, i32)> {
-    let refs: Vec<&crate::font::FtFont> = fonts.iter().map(|f| &f.inner).collect();
+fn layout_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str, flags: u32) -> Vec<(usize, u32, u32, i32, i32, i32, i32)> {
+    let fts = fonts_with_flags(&fonts, flags);
+    let refs: Vec<&crate::font::FtFont> = fts.iter().collect();
     let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
     crate::font::face::layout_with_fallbacks(&refs, &cps)
         .into_iter()
@@ -738,12 +745,15 @@ fn layout_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str) -> Vec<(usize, u32, u
         .collect()
 }
 
-/// `FT2Font.set_text` with a fallback list: (width, height, descent) in
-/// pixels and the characters to warn about (`warn[i]`: last-resort font).
+/// `FT2Font.set_text` with a fallback list and load flags: (width, height,
+/// descent) in pixels and the characters to warn about (`warn[i]`:
+/// last-resort font).
 #[pyfunction]
+#[pyo3(signature = (fonts, text, warn, flags=2))]
 #[allow(clippy::type_complexity)]
-fn set_text_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str, warn: Vec<bool>) -> ((f64, f64, f64), Vec<u32>, Vec<usize>) {
-    let refs: Vec<&crate::font::FtFont> = fonts.iter().map(|f| &f.inner).collect();
+fn set_text_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str, warn: Vec<bool>, flags: u32) -> ((f64, f64, f64), Vec<u32>, Vec<usize>) {
+    let fts = fonts_with_flags(&fonts, flags);
+    let refs: Vec<&crate::font::FtFont> = fts.iter().collect();
     let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
     let (adv, bbox, missing, seen) = crate::font::face::set_text_with_fallbacks(&refs, &cps, &warn);
     ((adv as f64 / 64.0, (bbox.y_max - bbox.y_min) as f64 / 64.0, (-bbox.y_min) as f64 / 64.0), missing, seen)
@@ -861,6 +871,15 @@ pub struct PyFont {
     last: Option<crate::font::outline::Outline>,
 }
 
+impl PyFont {
+    /// The font loading glyphs with *flags* (`FT_LOAD_*`).
+    fn with_flags(&self, flags: u32) -> crate::font::FtFont {
+        let mut f = self.inner.clone();
+        f.load_flags = flags;
+        f
+    }
+}
+
 #[pymethods]
 impl PyFont {
     #[new]
@@ -883,12 +902,12 @@ impl PyFont {
         Ok(PyFont { inner, last: None })
     }
 
-    /// `load_glyph(gid, flags)` (unhinted; `no_scale` for `LoadFlags.NO_SCALE`):
-    /// (width, height, horiBearingX, horiBearingY, horiAdvance,
-    /// linearHoriAdvance, bbox).  The outline is kept for `get_path`.
+    /// `load_glyph(gid, flags)` (`FT_LOAD_*` flags): (width, height,
+    /// horiBearingX, horiBearingY, horiAdvance, linearHoriAdvance, bbox).
+    /// The outline is kept for `get_path`.
     #[allow(clippy::type_complexity)]
-    fn load(&mut self, gid: u32, no_scale: bool) -> PyResult<(i64, i64, i64, i64, i64, i64, (i64, i64, i64, i64))> {
-        let (o, m) = self.inner.load_glyph_full(gid, no_scale).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    fn load(&mut self, gid: u32, flags: u32) -> PyResult<(i64, i64, i64, i64, i64, i64, (i64, i64, i64, i64))> {
+        let (o, m) = self.inner.load_glyph_full(gid, flags).map_err(|e| PyValueError::new_err(e.to_string()))?;
         self.last = Some(o);
         Ok((m.width, m.height, m.hori_bearing_x, m.hori_bearing_y, m.hori_advance, m.linear_hori_advance,
             (m.bbox.x_min, m.bbox.y_min, m.bbox.x_max, m.bbox.y_max)))
@@ -994,25 +1013,29 @@ impl PyFont {
         self.inner.set_transform(m, (delta[0], delta[1]));
     }
 
-    /// Returns (left, top, buffer[rows, width]); with *mono*, FreeType's
-    /// monochrome rendering, as 0 or 255.
-    #[pyo3(signature = (gid, mono=false))]
-    fn _render_glyph<'py>(&self, py: Python<'py>, gid: u32, mono: bool) -> PyResult<(i32, i32, Bound<'py, numpy::PyArray2<u8>>)> {
-        let bm = if mono { self.inner.render_glyph_mono(gid) } else { self.inner.render_glyph(gid) }
+    /// `FT_Load_Glyph(gid, flags)` and `FT_Render_Glyph`: (left, top,
+    /// buffer[rows, width]); with *mono*, FreeType's monochrome rendering, as
+    /// 0 or 255.
+    #[pyo3(signature = (gid, mono=false, flags=2))]
+    fn _render_glyph<'py>(&self, py: Python<'py>, gid: u32, mono: bool, flags: u32) -> PyResult<(i32, i32, Bound<'py, numpy::PyArray2<u8>>)> {
+        let f = self.with_flags(flags);
+        let bm = if mono { f.render_glyph_mono(gid) } else { f.render_glyph(gid) }
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let arr = numpy::PyArray1::from_slice(py, &bm.buffer).reshape([bm.rows as usize, bm.width as usize])?;
         Ok((bm.left, bm.top, arr))
     }
 
     /// Returns list of (glyph_index, x, y).
-    fn _layout(&self, text: &str) -> Vec<(u32, f64, f64)> {
+    #[pyo3(signature = (text, flags=2))]
+    fn _layout(&self, text: &str, flags: u32) -> Vec<(u32, f64, f64)> {
         let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
-        self.inner.layout(&cps)
+        self.with_flags(flags).layout(&cps)
     }
 
-    fn get_width_height_descent(&self, text: &str) -> (f64, f64, f64) {
+    #[pyo3(signature = (text, flags=2))]
+    fn get_width_height_descent(&self, text: &str, flags: u32) -> (f64, f64, f64) {
         let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
-        self.inner.text_width_height_descent(&cps)
+        self.with_flags(flags).text_width_height_descent(&cps)
     }
 
     /// `get_sfnt_table(name)` for 'OS/2', 'head' and 'hhea'.

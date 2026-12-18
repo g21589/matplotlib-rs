@@ -123,7 +123,7 @@ plt.close(fig)
 
 ### 文字與排版差異
 
-- **字型微調**。matplotlib-rs 繪製字形時不做 hinting。比對時將原版的 `text.hinting` 設為 `no_hinting`。原版預設值可能使字形與字寬相差一兩個像素，影響 tight layout 等依文字大小計算的位置。
+- **字型微調**。matplotlib-rs 移植了 FreeType 的 TrueType bytecode 直譯器，但沒有移植 autohinter 與 CFF hinter；原版 FreeType 用到這兩者時，matplotlib-rs 不做 hinting。原版在 `text.hinting` 為 `force_autohint` 或 `auto` 時使用 autohinter；設為 `default` 或 `either` 時，沒有 hinting 程式的 TrueType 字型也會用 autohinter，例如 STIX（mathtext 的 `stix` 字型組會用到，其他字型組的部分符號也是）。CFF 格式的 OpenType 字型則使用 CFF hinter。這些情況下字形可能相差一兩個像素，影響 tight layout 等依文字大小計算的位置。其他情況，例如內建的 DejaVu 與 Computer Modern 字型，任何設定下都與原版一致。比對時將 `text.hinting` 設為 `no_hinting`。
 - **點陣字**。部分 Windows 與中日韓字型內嵌特定大小的點陣字形。這些大小下，原版 Matplotlib 3.11.2 可能在 Agg 輸出中遺失文字。matplotlib-rs 的繪圖器使用字形外框，`FT2Font` API 則依 FreeType 的方式使用點陣字。
 - **標題位置**。開發版會將標題放在相關 Axes 的頂端 x 軸之上。若多個 y 軸的偏移文字都與標題重疊，走訪 Axes 的順序會影響最後的標題高度，兩套實作可能選到不同的偏移文字。
 
