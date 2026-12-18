@@ -15,7 +15,12 @@ and against Matplotlib:
 - data limits from one pass over a path's vertices in the Rust core;
 - pie wedges and labels copied from a styled prototype;
 - violin bodies copied from a styled prototype;
-- the worker threads after a fork and with drawing threads.
+- the worker threads after a fork and with drawing threads;
+- sequences of RGB(A) arrays converted as one array by `to_rgba_array`;
+- `_path.affine_transform` without calls into NumPy;
+- the paths of a path collection read by the Rust renderer itself;
+- changes of the artists of Axes drawn by Python (polar, 3D), which the Rust
+  model never has, left out of its queue of changes.
 """
 import enum
 import gc
@@ -1511,6 +1516,174 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(r, [expected[seed]] * 3)
         # (what a legend keeps while it draws is per thread, and gone)
         self.assertIsNone(roffsetbox._rs_kept.extents)
+
+
+# --- colours, transforms and Python-drawn Axes -------------------------------
+
+def rgba_rows():
+    f = np.random.default_rng(3).uniform(size=(30, 4))
+    return {
+        "rows": list(f), "rgb rows": list(f[:, :3]), "float32": list(f.astype(np.float32)),
+        "float16 rgb": list(f[:, :3].astype(np.float16)), "big-endian": list(f.astype(">f8")),
+        "strided": list(f[:, ::-1]), "tuple": tuple(f[:4]),
+        "nan and -0": [np.array([np.nan, 0.5, -0.0, 1.0])] * 3,
+        # (not rows of one kind: converted one colour at a time)
+        "mixed lengths": [f[0], f[1, :3]], "ints": [np.array([0, 1, 1, 1])] * 2,
+        "masked": [np.ma.array(f[0], mask=[0, 1, 0, 0])] * 2,
+        "2-D rows": [f[:1]] * 2, "with a name": [f[0], "red", "none"],
+        "bools": [np.array([True, False, True, True])] * 2,
+    }
+
+
+class RgbaRowsTests(unittest.TestCase):
+    def test_same_bits_as_matplotlib(self):
+        for name, c in rgba_rows().items():
+            for alpha in (None, 0.25, np.linspace(0, 1, len(c))):
+                with self.subTest(name, alpha=alpha):
+                    try:
+                        expected = mpl.colors.to_rgba_array(c, alpha)
+                    except ValueError as e:
+                        with self.assertRaises(ValueError) as got:
+                            rs.colors.to_rgba_array(c, alpha)
+                        self.assertEqual(str(got.exception), str(e))
+                        continue
+                    got = rs.colors.to_rgba_array(c, alpha)
+                    self.assertEqual((got.dtype, got.shape, got.flags.c_contiguous),
+                                     (expected.dtype, expected.shape, expected.flags.c_contiguous))
+                    self.assertEqual(got.tobytes(), expected.tobytes())
+
+    def test_out_of_range_values_raise_as_matplotlib(self):
+        for c in ([np.array([0.1, 1.5, 0.2, 1.0])], [np.zeros(4), np.array([0.1, -0.5, 0.2])],
+                  [np.array([0.1, np.inf, 0.2])]):
+            with self.assertRaises(ValueError) as expected:
+                mpl.colors.to_rgba_array(c)
+            with self.assertRaises(ValueError) as got:
+                rs.colors.to_rgba_array(c)
+            self.assertEqual(str(got.exception), str(expected.exception))
+
+    def test_rows_are_not_converted_one_at_a_time(self):
+        from unittest.mock import patch
+        rows = rgba_rows()["rows"]
+        with patch.object(rs.colors, "to_rgba", wraps=rs.colors.to_rgba) as to_rgba:
+            rs.colors.to_rgba_array(rows)
+        # (only the attempt to read the whole sequence as one colour)
+        self.assertEqual(to_rgba.call_count, 1)
+
+    def test_bar3d_same_as_matplotlib(self):
+        def bars(ax):
+            x, y = np.indices((4, 3)).reshape(2, -1)
+            ax.bar3d(x, y, 0, 0.8, 0.8, x + y + 1, color=["C1", "C2", "C3"] * 4)
+        figs = [figure(m, p, bars, subplot_kw={"projection": "3d"}) for m, p in SIDES]
+        np.testing.assert_array_equal(canvas(figs[0][0]), canvas(figs[1][0]))
+        rplt.close(figs[0][0])
+        mplt.close(figs[1][0])
+
+
+class AffineTransformTests(unittest.TestCase):
+    def test_same_bits_and_errors_as_matplotlib(self):
+        from matplotlib import _path as mpl_path
+        rng = np.random.default_rng(5)
+        m = np.array([[2.0, 0.1, 3.0], [0.2, 1.5, -1.0], [0.0, 0.0, 1.0]])
+        big = rng.normal(size=(1001, 2)) * 1e3
+        points = {
+            "rows": big, "float32": big.astype(np.float32), "ints": np.arange(10).reshape(5, 2),
+            "strided": big[::3], "fortran": np.asfortranarray(big), "list": [[1.0, 2.0], [3.0, 4.0]],
+            "point": np.array([1.0, -2.0]), "row of an array": big[5], "tuple point": (1.5, 2.5),
+            "empty": np.zeros((0, 2)), "empty, 3 columns": np.zeros((0, 3)),
+            "special values": np.array([[np.nan, -0.0], [np.inf, -np.inf], [1e308, 5e-324]]),
+            "objects": np.array([[1.0, 2.0]], dtype=object), "read-only": np.frombuffer(big.tobytes()).reshape(-1, 2),
+            "3 values": np.array([1.0, 2.0, 3.0]), "3 columns": np.ones((3, 3)),
+            "3-D": np.ones((2, 2, 2)), "0-D": np.array(1.0),
+        }
+        matrices = {"float64": m, "float32": m.astype(np.float32), "list": m.tolist(), "None": None,
+                    "fortran": np.asfortranarray(m), "ints": np.eye(3, dtype=int), "2 x 3": np.ones((2, 3))}
+
+        def call(f, pts, mtx):
+            try:
+                r = f(pts, mtx)
+            except Exception as e:
+                return type(e), str(e)
+            return type(r), r.dtype, r.shape, r.flags.c_contiguous, r.tobytes()
+
+        for pname, pts in points.items():
+            for mname, mtx in matrices.items():
+                with self.subTest(pname, matrix=mname):
+                    self.assertEqual(call(_path.affine_transform, pts, mtx),
+                                     call(mpl_path.affine_transform, pts, mtx))
+
+
+def python_drawn_scenes():
+    th = np.linspace(0, 2 * np.pi, 200)
+
+    def polar(ax):
+        line, = ax.plot(th, 1 + 0.4 * np.sin(4 * th))
+        text = ax.text(1.0, 1.2, "polar")
+        return line, text
+
+    def space(ax):
+        line, = ax.plot(np.cos(th), np.sin(th), th / 5)
+        text = ax.text(0, 0, 1, "3D")
+        ax.plot_trisurf([0, 1, 0, 1], [0, 0, 1, 1], [0, 1, 1, 2])
+        return line, text
+
+    return {"polar": polar, "3d": space}
+
+
+class PythonDrawnAxesTests(unittest.TestCase):
+    def test_changes_after_a_draw_are_drawn(self):
+        for proj, scene in python_drawn_scenes().items():
+            with self.subTest(proj):
+                images = []
+                for m, p in SIDES:
+                    fig, ax, (line, text) = figure(m, p, scene, subplot_kw={"projection": proj})
+                    first = canvas(fig)
+                    line.set_color("C3")
+                    line.set_linewidth(3)
+                    text.set_text("changed")
+                    text.set_color("C2")
+                    ax.xaxis.get_major_ticks()[0].label1.set_color("C1")
+                    images.append((first, canvas(fig)))
+                    p.close(fig)
+                (rs_first, rs_changed), (mpl_first, mpl_changed) = images
+                np.testing.assert_array_equal(rs_first, mpl_first)
+                np.testing.assert_array_equal(rs_changed, mpl_changed)
+                self.assertFalse(np.array_equal(rs_first, rs_changed))
+
+    def test_their_artists_are_not_queued(self):
+        for proj, scene in python_drawn_scenes().items():
+            with self.subTest(proj):
+                fig, ax, (line, text) = figure(rs, rplt, scene, subplot_kw={"projection": proj})
+                fig.canvas.draw()
+                line.set_color("C3")
+                text.set_text("changed")
+                self.assertNotIn(line, fig._rs_dirty)
+                self.assertNotIn(text, fig._rs_dirty)
+                rplt.close(fig)
+
+    def test_artists_of_the_rust_model_are_queued(self):
+        def scene(ax):
+            line, = ax.plot([0, 1], [1, 0])
+            return line, ax.text(0.5, 0.5, "added")
+
+        def change(ax, line, text):
+            # (reading the ticks pushes the changes made so far)
+            label = ax.xaxis.get_major_ticks()[0].label1
+            line.set_color("C3")
+            text.set_color("C2")
+            label.set_color("C1")
+            return label
+
+        images = []
+        for m, p in SIDES:
+            fig, ax, (line, text) = figure(m, p, scene)
+            fig.canvas.draw()
+            label = change(ax, line, text)
+            if m is rs:
+                for a in (line, text, label):
+                    self.assertIn(a, fig._rs_dirty)
+            images.append(canvas(fig))
+            p.close(fig)
+        np.testing.assert_array_equal(*images)
 
 
 if __name__ == "__main__":

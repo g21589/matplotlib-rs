@@ -256,6 +256,30 @@ class TitlePositionTest(unittest.TestCase):
                 np.testing.assert_array_equal(ax._position.get_points(), expected)
                 np.testing.assert_array_equal(twin._position.get_points(), expected)
 
+    def test_titles_set_after_a_draw(self):
+        # (the titles are made before the Rust axes has them: a draw before
+        # set_title must not leave them at the x of a new Rust text, nor
+        # read that x back)
+        def scene(draw_first, twin):
+            fig, ax = plt.subplots()
+            self.addCleanup(plt.close, fig)
+            if twin:
+                ax.twinx()
+            if draw_first:
+                fig.canvas.draw()
+            titles = [ax.set_title(loc, loc=loc) for loc in ("left", "center", "right")]
+            fig.canvas.draw()
+            return np.asarray(fig.canvas.buffer_rgba()).copy(), titles
+
+        for twin in (False, True):
+            with self.subTest(twin=twin):
+                expected, _ = scene(False, twin)
+                image, titles = scene(True, twin)
+                np.testing.assert_array_equal(image, expected)
+                for t, x in zip(titles, (0.0, 0.5, 1.0)):
+                    self.assertEqual(t.get_position(), (x, 1.0))
+                    self.assertIs(type(t.get_position()[0]), float)
+
     def test_inset_offset_text(self):
         # an inset's y-axis offset text above the Axes lifts the title that
         # it overlaps (its limits come from the inset's data)

@@ -5,7 +5,7 @@
 use numpy::{PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyDictMethods, PyList, PyListMethods};
+use pyo3::types::{PyBytes, PyDict, PyDictMethods, PyList, PyListMethods, PyTuple, PyTupleMethods};
 
 use crate::agg::pixfmt::Rgba;
 use crate::agg::stroke::{LineCap, LineJoin};
@@ -50,6 +50,40 @@ fn path_from(
         }
     }
     Ok(MplPath { vertices: verts.into(), codes, should_simplify, simplify_threshold })
+}
+
+/// The vertices and codes of *item*, a Path or a `(vertices, codes)` pair,
+/// as the arrays Agg reads: (n, 2) float64 vertices, uint8 codes or None (as
+/// matplotlib's C++ path iterator reads a Path's `vertices` and `codes`).
+fn path_arrays<'py>(item: &Bound<'py, PyAny>) -> PyResult<(PyReadonlyArray2<'py, f64>, Option<PyReadonlyArray1<'py, u8>>)> {
+    let py = item.py();
+    let (v, c) = match item.cast::<PyTuple>() {
+        Ok(t) if t.len() == 2 => (t.get_item(0)?, t.get_item(1)?),
+        _ => (item.getattr(pyo3::intern!(py, "vertices"))?, item.getattr(pyo3::intern!(py, "codes"))?),
+    };
+    let v = match v.extract::<PyReadonlyArray2<f64>>() {
+        Ok(a) => a,
+        Err(_) => {
+            let np = py.import(pyo3::intern!(py, "numpy"))?;
+            np.call_method1(pyo3::intern!(py, "ascontiguousarray"), (v, np.getattr(pyo3::intern!(py, "float64"))?))?
+                .call_method1(pyo3::intern!(py, "reshape"), (-1, 2))?
+                .extract()?
+        }
+    };
+    let c = if c.is_none() {
+        None
+    } else {
+        Some(match c.extract::<PyReadonlyArray1<u8>>() {
+            Ok(a) => a,
+            Err(_) => {
+                let np = py.import(pyo3::intern!(py, "numpy"))?;
+                np.call_method1(pyo3::intern!(py, "ascontiguousarray"), (c, np.getattr(pyo3::intern!(py, "uint8"))?))?
+                    .call_method1(pyo3::intern!(py, "ravel"), ())?
+                    .extract()?
+            }
+        })
+    };
+    Ok((v, c))
 }
 
 /// The rows of an (n, 2) array (of a contiguous one, without indexing each
@@ -333,7 +367,8 @@ impl PyRendererAgg {
         Ok(())
     }
 
-    /// paths: list of (vertices, codes), or packed (n, 2, 2) line segments
+    /// paths: list of Paths or (vertices, codes) pairs, or packed (n, 2, 2)
+    /// line segments
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (gc, master_transform, paths, transforms, offsets, offset_trans, facecolors,
                         edgecolors, linewidths, dashes, antialiaseds, hatchcolors=None))]
@@ -358,7 +393,7 @@ impl PyRendererAgg {
             // borrow against all live ones sharing the same base array.
             list.iter()
                 .map(|item| {
-                    let (v, c): (PyReadonlyArray2<f64>, Option<PyReadonlyArray1<u8>>) = item.extract()?;
+                    let (v, c) = path_arrays(&item)?;
                     path_from(&v, c.as_ref(), false, 1.0 / 9.0)
                 })
                 .collect::<PyResult<_>>()?

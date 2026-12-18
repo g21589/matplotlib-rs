@@ -445,6 +445,29 @@ def _to_rgba_no_colorcycle(c, alpha=None):
     return c
 
 
+def _rgba_rows(c):
+    """
+    The sequence *c* of float RGB or RGBA arrays (such as the rows of an
+    array) as one (n, 4) array, as converting each with `to_rgba` gives it,
+    or None if *c* holds anything else.
+    """
+    # (e.g. the 6 faces of each bar of Axes3D.bar3d; to_rgba checks and
+    # converts the arrays one value at a time)
+    shape = c[0].shape if type(c[0]) is np.ndarray else None
+    if shape not in ((3,), (4,)):
+        return None
+    for cc in c:
+        if (type(cc) is not np.ndarray or cc.shape != shape
+                or cc.dtype.char not in "dfe"):
+            return None
+    rgba = np.array(c, float)
+    if shape == (3,):
+        rgba = np.column_stack([rgba, np.ones(len(rgba))])
+    if np.any((rgba < 0) | (rgba > 1)):
+        raise ValueError("RGBA values should be within 0-1 range")
+    return rgba
+
+
 def to_rgba_array(c, alpha=None):
     """
     Convert *c* to a (n, 4) array of RGBA colors.
@@ -538,7 +561,7 @@ def to_rgba_array(c, alpha=None):
             rgba = np.column_stack([c, np.ones(len(c))])
         elif lens == {4}:
             rgba = np.array(c)
-        else:
+        elif lens != {-1} or (rgba := _rgba_rows(c)) is None:
             rgba = np.array([to_rgba(cc) for cc in c])
     else:
         rgba = np.array([to_rgba(cc) for cc in c])

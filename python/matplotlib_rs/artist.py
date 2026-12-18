@@ -220,6 +220,7 @@ def _sync_dirty(fig):
 # Rust twins of plain lines, texts and patches: only those given to the Rust
 # model (flagged by ``_rs_native_in``) need their state mirrored.
 _PLAIN_HANDLES = (_mplrs.Line2D, _mplrs.Text, _mplrs.Patch)
+_PLAIN_HANDLE_TYPES = frozenset(_PLAIN_HANDLES)
 
 
 def _rs_clip_path(a):
@@ -870,8 +871,15 @@ Supported properties are
     @stale.setter
     def stale(self, val):
         self._stale = val
-        if val and self.__dict__.get("_h") is not None:
-            _DIRTY.add(self)
+        if val:
+            d = self.__dict__
+            h = d.get("_h")
+            # (not an artist never handed to the Rust model, e.g. of an
+            # Axes drawn by Python: `_sync_dirty` skips those)
+            if h is not None and ("_rs_switch" in d or "_rs_native_in" in d
+                                  or type(h) not in _PLAIN_HANDLE_TYPES
+                                  or isinstance(self, _RsOwned)):
+                _DIRTY.add(self)
 
         # if the artist is animated it does not take normal part in the
         # draw stack and is not expected to be drawn as part of the normal

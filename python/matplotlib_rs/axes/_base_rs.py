@@ -1054,6 +1054,9 @@ def _patch_axes_base(cls):
                        ("right", self._right_title)):
             rs.set_title_handle(loc, t._h)
             t._rs_native_in = True
+            # (pushed at the next sync: its changes so far were not queued,
+            # see Artist.stale)
+            martist._DIRTY.add(t)
         # matplotlib sets the spine positions when it creates the first
         # ticks; the Rust core creates the ticks itself.
         if not _rs_py_drawn(self):
