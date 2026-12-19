@@ -1,7 +1,8 @@
 """Properties of the artists the Rust core owns (grid, tick and axis lines,
 tick and axis labels, titles) read back as matplotlib 3.11 gives them: path
-effects, the cap and join styles of the grid lines, and the size, width and
-pad of ticks made in an rc_context.
+effects, the cap and join styles of the grid lines, the line styles of tick
+and grid lines and their dashes, and the size, width and pad of ticks made
+in an rc_context.
 """
 from pathlib import Path
 import io
@@ -11,8 +12,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
 import numpy as np
+import matplotlib_rs.lines as mlines
 import matplotlib_rs.pyplot as plt
 import matplotlib_rs.patheffects as pe
+from matplotlib_rs.ticker import MultipleLocator
 
 
 def rgba(fig):
@@ -60,6 +63,90 @@ class OwnedLinePropsTest(unittest.TestCase):
                     ln.set_dash_capstyle("butt")
             images.append(rgba(fig))
         self.assertTrue(np.array_equal(*images))
+
+    def test_tick_and_grid_line_styles(self):
+        # (the style as set, by its name, and its dashes as matplotlib's line
+        # holds them: those of the style, scaled by the width)
+        styles = [(":", ":"), ("dotted", ":"), ("-.", "-."), ("dashdot", "-."), ("--", "--"),
+                  ((0, (5, 2, 1, 2)), "--"), ((3, [4, 2]), "--"), ("-", "-"), ("", "None")]
+        self.assertEqual(mlines._get_dash_pattern(":"), (0.0, (1.0, 1.65)))
+        for style, name in styles:
+            fig, ax = self.subplots()
+            dashes = mlines._get_dash_pattern(style)
+
+            def lines():
+                xt, yt = ax.xaxis.get_major_ticks(), ax.yaxis.get_major_ticks()
+                return {"tick1line": xt[1].tick1line, "tick2line": xt[1].tick2line,
+                        "x gridline": xt[2].gridline, "y gridline": yt[1].gridline}
+
+            for ln in lines().values():
+                ln.set_linestyle(style)
+            for when in ("set", "after the draw", "read again", "with a new width"):
+                if when == "after the draw":
+                    fig.canvas.draw()
+                elif when == "read again":
+                    # (the Rust lines change: the views read them again)
+                    ax.tick_params(length=5, grid_alpha=0.5)
+                elif when == "with a new width":
+                    for ln in lines().values():
+                        ln.set_linewidth(2.5)
+                    fig.canvas.draw()
+                for part, ln in lines().items():
+                    with self.subTest(style=style, when=when, line=part):
+                        self.assertEqual(ln.get_linestyle(), name)
+                        self.assertEqual(ln._unscaled_dash_pattern, dashes)
+                        self.assertEqual(ln._dash_pattern,
+                                         mlines._scale_dashes(*dashes, ln.get_linewidth()))
+
+    def test_dashes_follow_widths_set_after_the_style(self):
+        # (as grid lines given the style and width at once draw them; the
+        # dashes are those of the rcParams of when the style was set)
+        cases = {":": ":", "-.": "-.", (0, (5, 2, 1, 2)): (0, (5, 2, 1, 2)),
+                 "rc dotted": (0, (1, 3))}
+        for style, given in cases.items():
+            images = []
+            for at_once in (True, False):
+                fig, ax = self.subplots(figsize=(2, 2), dpi=50)
+                ax.set(xlim=(0, 1), ylim=(0, 1))
+                if at_once:
+                    ax.grid(True, linestyle=given, linewidth=2.5)
+                else:
+                    ax.grid(True)
+                    fig.canvas.draw()
+                    rc = {"lines.dotted_pattern": [1, 3]} if style == "rc dotted" else {}
+                    with plt.rc_context(rc):
+                        for ln in [*ax.xaxis.get_gridlines(), *ax.yaxis.get_gridlines()]:
+                            ln.set_linestyle(":" if style == "rc dotted" else style)
+                    fig.canvas.draw()
+                    for ln in [*ax.xaxis.get_gridlines(), *ax.yaxis.get_gridlines()]:
+                        ln.set_linewidth(2.5)
+                images.append(rgba(fig))
+            with self.subTest(style=style):
+                self.assertTrue(np.array_equal(*images))
+                if style == "rc dotted":
+                    self.assertEqual({ln.get_linestyle() for ln in ax.xaxis.get_gridlines()},
+                                     {":"})
+
+    def test_new_ticks_copy_the_line_styles(self):
+        # (from the first tick, as matplotlib's `Axis._copy_tick_props` does)
+        fig, ax = self.subplots()
+        first = ax.xaxis.get_major_ticks()[0]
+        with plt.rc_context({"lines.dotted_pattern": [1, 3]}):
+            first.gridline.set_linestyle(":")
+        first.tick1line.set_linestyle((0, (5, 2)))
+        n = len(ax.xaxis.get_major_ticks())
+        ax.xaxis.set_major_locator(MultipleLocator(0.1))
+        fig.canvas.draw()
+        ticks = ax.xaxis.get_major_ticks()
+        self.assertGreater(len(ticks), n)
+        for i, tick in enumerate(ticks[n:]):
+            for ln, name, dashes in ((tick.gridline, ":", (0.0, (1.0, 3.0))),
+                                     (tick.tick1line, "--", (0, (5, 2)))):
+                with self.subTest(tick=n + i, name=name):
+                    self.assertEqual(ln.get_linestyle(), name)
+                    self.assertEqual(ln._unscaled_dash_pattern, dashes)
+                    self.assertEqual(ln._dash_pattern,
+                                     mlines._scale_dashes(*dashes, ln.get_linewidth()))
 
     def test_labels_and_titles(self):
         fig, ax = self.subplots()

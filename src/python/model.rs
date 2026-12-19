@@ -220,6 +220,13 @@ pub fn line_set(l: &mut Line2D, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()
         "linestyle" => {
             if let Ok(s) = v.extract::<String>() {
                 l.set_linestyle(&s);
+            } else if let Ok((s, o, d)) = v.extract::<(String, f64, Option<Vec<f64>>)>() {
+                // a dashed style by its name, with the dashes it was set
+                // with (from the rcParams of then, or an on-off sequence)
+                l.set_dashes(o, d);
+                if matches!(s.as_str(), "--" | "-." | ":") {
+                    l.linestyle = s;
+                }
             } else {
                 let (o, d): (f64, Option<Vec<f64>>) = v.extract()?;
                 l.set_dashes(o, d);
@@ -355,6 +362,10 @@ fn line_get<'py>(py: Python<'py>, l: &mut Line2D, name: &str) -> PyResult<Bound<
         .into_pyobject(py)?
         .into_any(),
         "dash_pattern" => (l.dash_pattern.0, l.dash_pattern.1.clone()).into_pyobject(py)?.into_any(),
+        "unscaled_dash_pattern" => {
+            let p = &l.unscaled_dash_pattern;
+            (p.0, p.1.clone()).into_pyobject(py)?.into_any()
+        }
         "clip_on" => l.base.clip_on.into_pyobject(py)?.to_owned().into_any(),
         "transform" => tspec_to(py, &l.base.transform)?,
         "sketch_params" => l.base.sketch.into_pyobject(py)?.into_any(),

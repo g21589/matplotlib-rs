@@ -972,8 +972,11 @@ class Line2D(Artist):
         d["ydata"] = np.ascontiguousarray(_to_unmasked_float_array(y).ravel(), dtype=float)
         d["linewidth"] = float(self._linewidth)
         ls = self._linestyle
+        # (a dashed style by its name, with the dashes it was set with: the
+        # name alone would take the rcParams' dashes of now, and an on-off
+        # sequence is named '--')
         d["linestyle"] = ls if ls in ("-", "None") else (
-            float(self._unscaled_dash_pattern[0]), self._unscaled_dash_pattern[1])
+            ls, float(self._unscaled_dash_pattern[0]), self._unscaled_dash_pattern[1])
         d["color"] = _rs_color(self._color)
         d["gapcolor"] = None if self._gapcolor is None else _rs_color(self._gapcolor)
         d["marker_parts"] = _rs_marker_parts(self._marker)
@@ -1844,6 +1847,29 @@ _RS_NAMED_MARKERS = {
 from . import artist as _martist
 
 
+def _same_dashes(a, b):
+    """Whether the dash patterns ``(offset, dashes)`` *a* and *b* are equal."""
+    try:
+        (ao, ad), (bo, bd) = a, b
+        if ad is None or bd is None:
+            return ad is None and bd is None and ao == bo
+        return ao == bo and len(ad) == len(bd) and all(x == y for x, y in zip(ad, bd))
+    except (TypeError, ValueError):
+        return False
+
+
+def _rs_dashes_read(raw, computed, value, seq):
+    """The dash pattern a view of a line of the Rust model keeps when it
+    reads the pattern *value* there: its own pattern *raw*, as it was given,
+    if that is *value*, else *computed* (from the style's name, as matplotlib
+    computes it now) if that is, else *value*, with its dashes as a *seq*."""
+    for c in (raw, computed):
+        if c is not None and _same_dashes(c, value):
+            return c
+    offset, dashes = value
+    return offset, None if dashes is None else seq(dashes)
+
+
 class _RsLine2D(_martist._RsOwned, _martist._RsOwnedTransformMixin, Line2D):
     """A `Line2D` view of a line owned by the Rust model (tick/grid lines)."""
 
@@ -1878,11 +1904,23 @@ class _RsLine2D(_martist._RsOwned, _martist._RsOwnedTransformMixin, Line2D):
         self.set_data(
             data(own("_xorig"), np.asarray(g("xdata"), float), hints.get("xdata")),
             data(own("_yorig"), np.asarray(g("ydata"), float), hints.get("ydata")))
+        own_dashes = own("_unscaled_dash_pattern"), own("_dash_pattern")
         self.set_linewidth(g("linewidth"))
         try:
             self.set_linestyle(g("linestyle"))
         except (ValueError, TypeError):
             pass
+        else:
+            if self._linestyle not in ("-", "None"):
+                # the dashes as the Rust line holds them: they were set with
+                # the style (from the rcParams of then, or an on-off sequence
+                # that its name '--' does not tell), and scaled by the width
+                # of then
+                self._unscaled_dash_pattern = _rs_dashes_read(
+                    own_dashes[0], self._unscaled_dash_pattern,
+                    g("unscaled_dash_pattern"), tuple)
+                self._dash_pattern = _rs_dashes_read(
+                    own_dashes[1], self._dash_pattern, g("dash_pattern"), list)
         keep = _martist._rs_color_read
         self.set_color(keep(own_colors("_color"), g("color"), hints.get("color", ())))
         self._gapcolor = keep(own("_gapcolor"), g("gapcolor"))
