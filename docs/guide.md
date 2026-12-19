@@ -30,7 +30,7 @@ If one of these packages is missing, the feature raises an `ImportError` that ex
 **Building from source** needs a stable Rust toolchain and a C compiler (gcc or clang on Linux, MSVC on Windows). pip uses maturin to compile the Rust extension and the bundled qhull:
 
 ```bash
-git clone --branch v0.1.2 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.1.3 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m pip install .
 ```
@@ -314,6 +314,7 @@ See the [CI/CD documentation][ci-doc] for details.
 
 | Version | Highlights |
 | --- | --- |
+| [0.1.3][rn-013] | Faster first plots, polar and 3D rendering, improved text and tick compatibility, and cross-thread figure saving |
 | [0.1.2][rn-012] | Faster bar charts, histograms, multi-line plots and automatic legend placement |
 | [0.1.1][rn-011] | Faster pie charts, violin plots and data limits |
 | [0.1.0][rn-010] | Faster startup, large-data rendering optimizations, opt-in static redraws and memory fixes |
@@ -327,7 +328,7 @@ See the [CI/CD documentation][ci-doc] for details.
 | [0.0.2][rn-002] | Faster creation of many boxplots; GitHub Actions CI/CD |
 | [0.0.1][release-001] | First release, with a full validation report |
 
-The distribution version is `0.1.2`. The public API and `matplotlib_rs.__version__` follow Matplotlib 3.11.2.
+The distribution version is `0.1.3`. The public API and `matplotlib_rs.__version__` follow Matplotlib 3.11.2.
 
 ## License
 
@@ -368,6 +369,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [rn-005]: releases/0.0.5.md
 [rn-006]: releases/0.0.6.md
 [rn-007]: releases/0.0.7.md
+[rn-013]: releases/0.1.3.md
 [rn-012]: releases/0.1.2.md
 [rn-011]: releases/0.1.1.md
 [rn-010]: releases/0.1.0.md

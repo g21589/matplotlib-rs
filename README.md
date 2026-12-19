@@ -68,7 +68,7 @@ A ratio below 1× means slower. Each result is the median of five fresh processe
 
 ## Compatibility
 
-Tests focus on non-interactive rendering with `text.hinting: no_hinting`. Default Matplotlib hinting can change text and layout; on the development branch, only in fonts that FreeType autohints, such as STIX, and in CFF fonts. In [61 separate scripts][bench], 0.1.2 matched 59, rendered monochrome text differently in one and failed on aligned titles in another.
+Tests focus on non-interactive rendering with `text.hinting: no_hinting`. Default Matplotlib hinting can change text and layout. In 0.1.3, these differences are limited to fonts that FreeType autohints, such as STIX, and in CFF fonts. In [61 separate scripts][bench], 0.1.2 matched 59, rendered monochrome text differently in one and failed on aligned titles in another.
 
 See the [guide][guide] for optional dependencies, image formats, grouped boxplots, configuration and development.
 
