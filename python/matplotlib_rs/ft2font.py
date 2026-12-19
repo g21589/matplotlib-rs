@@ -92,6 +92,11 @@ class Glyph:
                 f"horiAdvance={self.horiAdvance}, bbox={self.bbox})")
 
 
+def _flag_value(flags):
+    """The ``FT_LOAD_*`` bits of a `LoadFlags` (or int) value."""
+    return LoadFlags(flags).value
+
+
 def _fixed(v):
     """FIXED_MAJOR/FIXED_MINOR of a 16.16 value."""
     v &= 0xffffffff
@@ -258,7 +263,7 @@ class FT2Font:
     def load_glyph(self, glyph_index, flags=LoadFlags.FORCE_AUTOHINT):
         if not isinstance(flags, LoadFlags):
             flags = LoadFlags(flags)
-        return Glyph(self._f.load(int(glyph_index), bool(flags & LoadFlags.NO_SCALE)))
+        return Glyph(self._f.load(int(glyph_index), flags.value))
 
     def load_char(self, charcode, flags=LoadFlags.FORCE_AUTOHINT):
         return self.load_glyph(self.get_char_index(charcode), flags)
@@ -284,7 +289,7 @@ class FT2Font:
     def _layout(self, text, flags, *, features=None, language=None):
         items = []
         fonts = self._fonts()
-        glyphs = _mplrs.layout_fonts([f._f for f in fonts], text)
+        glyphs = _mplrs.layout_fonts([f._f for f in fonts], text, _flag_value(flags))
         clusters = sorted({g[2] for g in glyphs})
         x = y = 0
         prev_advance = None
@@ -307,15 +312,25 @@ class FT2Font:
     def set_text(self, string, angle=0.0, flags=LoadFlags.DEFAULT, **kwargs):
         fonts = self._fonts()
         self._last, warn, seen = _mplrs.set_text_fonts(
-            [f._f for f in fonts], string, [f._warn_if_used for f in fonts])
+            [f._f for f in fonts], string, [f._warn_if_used for f in fonts],
+            _flag_value(flags))
         if warn:
             from ._text_helpers import warn_on_missing_glyph
             names = ", ".join(fonts[i].family_name for i in seen)
             for c in warn:
                 warn_on_missing_glyph(c, names)
         import numpy as np
-        return np.array([(it.x, it.y) for it in self._layout(string, flags)],
-                        dtype=float).reshape(-1, 2)
+        # the pen position of each glyph that is not missing, in 26.6 (the
+        # pen skips missing glyphs)
+        xys = []
+        x = y = 0
+        for _fi, gid, _cluster, xa, ya, xo, yo in _mplrs.layout_fonts(
+                [f._f for f in fonts], string, _flag_value(flags)):
+            if gid:
+                xys.append((x + xo, y + yo))
+                x += xa
+                y += ya
+        return np.array(xys, dtype=float).reshape(-1, 2)
 
     def get_width_height(self):
         w, h, d = self._last

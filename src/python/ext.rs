@@ -2,8 +2,7 @@
 //! `draw` method, through a renderer proxy for the figure's renderer.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
@@ -44,15 +43,15 @@ pub fn take_error() -> PyResult<()> {
 /// Run `f` with a Python proxy for `r`, invalidated when `f` returns.
 ///
 /// A renderer forwarding to a Python renderer is passed as that renderer.
-fn with_target<R>(py: Python<'_>, r: &mut Renderer, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<R>) -> PyResult<R> {
+pub(crate) fn with_target<R>(py: Python<'_>, r: &mut Renderer, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<R>) -> PyResult<R> {
     if let Some(fr) = r.foreign.as_ref().and_then(|f| f.as_any().downcast_ref::<super::foreign::PyForeign>()) {
         let target = fr.renderer(py)?;
         return f(&target);
     }
-    let alive = Rc::new(Cell::new(true));
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let t = Bound::new(py, PyRendererAgg::borrowed(r, alive.clone()))?;
     let res = f(t.as_any());
-    alive.set(false);
+    alive.store(false, std::sync::atomic::Ordering::Release);
     res
 }
 
@@ -72,6 +71,33 @@ impl ExtArtist for PyExt {
     fn draw(&self, r: &mut Renderer) {
         Python::attach(|py| {
             if let Err(e) = with_target(py, r, |t| self.obj.bind(py).call_method1("_rs_draw", (t,)).map(|_| ())) {
+                record_error(e);
+            }
+        })
+    }
+
+    fn composites(&self) -> bool {
+        Python::attach(|py| {
+            // (objects other than matplotlib's artists have no such method)
+            let Ok(m) = self.obj.bind(py).getattr(pyo3::intern!(py, "_rs_composites")) else { return false };
+            match m.call0().and_then(|v| v.is_truthy()) {
+                Ok(b) => b,
+                Err(e) => {
+                    record_error(e);
+                    false
+                }
+            }
+        })
+    }
+
+    fn draw_composited(&self, group: &[Arc<dyn ExtArtist>], r: &mut Renderer, in_axes: bool) {
+        Python::attach(|py| {
+            let objs: Vec<Py<PyAny>> = group.iter().filter_map(|e| py_object(e).map(|o| o.clone_ref(py))).collect();
+            let res = with_target(py, r, |t| {
+                let list = pyo3::types::PyList::new(py, objs)?;
+                self.obj.bind(py).call_method1("_rs_draw_group", (list, t, in_axes)).map(|_| ())
+            });
+            if let Err(e) = res {
                 record_error(e);
             }
         })

@@ -14,7 +14,7 @@ Core functions and attributes for the matplotlib style library:
 """
 
 import contextlib
-import importlib.resources
+import importlib
 import logging
 import os
 from pathlib import Path
@@ -117,6 +117,7 @@ def use(style):
             elif "." in style:
                 pkg, _, name = style.rpartition(".")
                 try:
+                    import importlib.resources
                     path = importlib.resources.files(pkg) / f"{name}.{_STYLE_EXTENSION}"
                     style = rc_params_from_file(path, use_default_template=False)
                 except (ModuleNotFoundError, OSError, TypeError) as exc:

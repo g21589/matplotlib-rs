@@ -1,7 +1,7 @@
 //! Rust implementations of matplotlib's `_path` extension functions.
 
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
-use pyo3::exceptions::PyValueError;
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArrayDyn, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyTuple};
 
@@ -36,7 +36,13 @@ pub fn trans_from_py(obj: &Bound<'_, PyAny>) -> PyResult<TransAffine> {
     if obj.is_none() {
         return Ok(TransAffine::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0));
     }
-    let m = if obj.hasattr("get_matrix")? { obj.call_method0("get_matrix")? } else { obj.clone() };
+    // (a float64 matrix first: asking any other object for `get_matrix`
+    // raises and catches an AttributeError)
+    let m = if obj.extract::<PyReadonlyArray2<f64>>().is_err() && obj.hasattr("get_matrix")? {
+        obj.call_method0("get_matrix")?
+    } else {
+        obj.clone()
+    };
     if let Ok(a) = m.extract::<PyReadonlyArray2<f64>>() {
         let a = a.as_array();
         if a.shape() != [3, 3] {
@@ -51,35 +57,62 @@ pub fn trans_from_py(obj: &Bound<'_, PyAny>) -> PyResult<TransAffine> {
     Ok(TransAffine { sx: v[0][0], shx: v[0][1], tx: v[0][2], shy: v[1][0], sy: v[1][1], ty: v[1][2] })
 }
 
-/// `affine_transform(points, trans)`: a*x + c*y + e (no FMA).
+/// `affine_transform(points, trans)`: a*x + c*y + e (no FMA), for one point
+/// (a 1-D array) or the rows of an (n, 2) array, with the checks and errors
+/// of matplotlib's `_path.affine_transform`.
 #[pyfunction]
 fn affine_transform<'py>(py: Python<'py>, points: &Bound<'py, PyAny>, trans: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let t = trans_from_py(trans)?;
-    let np = py.import("numpy")?;
-    let arr = np.call_method1("asarray", (points, "float64"))?;
-    let ndim: usize = arr.getattr("ndim")?.extract()?;
-    if ndim == 1 {
-        let v: Vec<f64> = arr.extract()?;
-        if v.len() != 2 {
-            return Err(PyValueError::new_err("Invalid vertices array"));
+    // (a float64 array as it is, in any layout; anything else as matplotlib's
+    // pybind11 converter takes it: as a float64 array)
+    let arr: PyReadonlyArrayDyn<f64> = match points.extract() {
+        Ok(a) => a,
+        Err(_) => py
+            .import(pyo3::intern!(py, "numpy"))?
+            .call_method1(pyo3::intern!(py, "asarray"), (points, pyo3::intern!(py, "float64")))?
+            .extract()?,
+    };
+    let v = arr.as_array();
+    match v.ndim() {
+        1 => {
+            if v.shape()[0] != 2 {
+                return Err(PyRuntimeError::new_err("Invalid vertices array."));
+            }
+            let (x, y) = (v[0], v[1]);
+            Ok(PyArray1::from_slice(py, &[t.sx * x + t.shx * y + t.tx, t.shy * x + t.sy * y + t.ty]).into_any())
         }
-        let (x, y) = (v[0], v[1]);
-        let out = vec![t.sx * x + t.shx * y + t.tx, t.shy * x + t.sy * y + t.ty];
-        return Ok(PyArray1::from_vec(py, out).into_any());
+        2 => {
+            let (n, m) = (v.shape()[0], v.shape()[1]);
+            if m != 2 {
+                if n * m != 0 {
+                    return Err(PyValueError::new_err(format!("vertices must have shape (N, 2), got ({n}, {m})")));
+                }
+                if n != 0 {
+                    // (matplotlib reads past an (n, 0) array)
+                    return Err(PyRuntimeError::new_err("Invalid vertices array."));
+                }
+            }
+            let out = PyArray2::<f64>::zeros(py, [n, 2], false);
+            {
+                // SAFETY: the array was just created here and is not shared.
+                let o = unsafe { out.as_slice_mut()? };
+                let f = |x: f64, y: f64, q: &mut [f64]| {
+                    q[0] = t.sx * x + t.shx * y + t.tx;
+                    q[1] = t.shy * x + t.sy * y + t.ty;
+                };
+                match v.as_slice() {
+                    Some(s) => s.chunks_exact(2).zip(o.chunks_exact_mut(2)).for_each(|(p, q)| f(p[0], p[1], q)),
+                    None => {
+                        for (row, q) in v.outer_iter().zip(o.chunks_exact_mut(2)) {
+                            f(row[0], row[1], q)
+                        }
+                    }
+                }
+            }
+            Ok(out.into_any())
+        }
+        d => Err(PyValueError::new_err(format!("vertices must be 1D or 2D, not{d}D"))),
     }
-    let a: PyReadonlyArray2<f64> = np.call_method1("ascontiguousarray", (arr,))?.extract()?;
-    let s = a.as_slice()?;
-    let n = a.shape()[0];
-    if n > 0 && a.shape()[1] != 2 {
-        return Err(PyValueError::new_err("Invalid vertices array"));
-    }
-    let mut out = Vec::with_capacity(n * 2);
-    for i in 0..n {
-        let (x, y) = (s[2 * i], s[2 * i + 1]);
-        out.push(t.sx * x + t.shx * y + t.tx);
-        out.push(t.shy * x + t.sy * y + t.ty);
-    }
-    Ok(PyArray1::from_vec(py, out).reshape([n, 2])?.into_any())
 }
 
 #[pyfunction]

@@ -18,7 +18,14 @@ Workloads:
   ``get_major_ticks(5)`` and ``get_tick_padding()``, before the first draw;
 - ``held_ticks``: one Axes with the major ticks of both axes held; the work
   is 20 moves of the x limits, each followed by a draw and a read of the
-  held tick labels.
+  held tick labels;
+- ``tick_parts``: one drawn Axes with the major x ticks held; the work is
+  500 rounds of reading each tick's location, pad, direction, tick line and
+  grid line data and label text;
+- ``changed_reads``: one Axes with a line and 3 major x ticks held; the work
+  is 2,000 rounds of a change of the line width (none of the ticks) and a
+  read of ``get_ticks_position()`` and of the tick line data of the held
+  ticks, before the first draw.
 
 A worker measures ``build`` (the figure and the plotting calls), ``work``,
 the ``draw`` after it and ``total``.  The printed times are the medians over
@@ -27,9 +34,10 @@ order: ``mpl`` (Matplotlib), ``rs`` (matplotlib_rs) and, with
 ``--base-source DIR``, ``base`` (another matplotlib_rs: its ``python``
 directory with a built extension).
 
-The RGBA canvases of ``rs`` and the held tick labels read must be identical
-to Matplotlib's; the script exits with status 1 when they are not.  Whether
-``base`` is identical is only reported.
+The RGBA canvases of ``rs`` and what its ticks read (in ``held_ticks``,
+``tick_parts`` and ``changed_reads``) must be identical to Matplotlib's; the
+script exits with status 1 when they are not.  Whether ``base`` is identical
+is only reported.
 """
 
 import argparse
@@ -44,7 +52,8 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKLOADS = ("many_ticks", "grid_layout", "tick_reads", "held_ticks")
+WORKLOADS = ("many_ticks", "grid_layout", "tick_reads", "held_ticks", "tick_parts",
+             "changed_reads")
 PHASES = ("build", "work", "draw", "total")
 
 
@@ -104,6 +113,35 @@ def worker(args):
                 ax.set_xlim(i, 30 + 2 * i)
                 fig.canvas.draw()
                 read.append([t.label1.get_text() for t in ticks])
+        return fig, work
+
+    def tick_parts():
+        fig, ax = plt.subplots(figsize=(8, 6), dpi=100)
+        ax.plot([0, 10], [0, 1])
+        fig.canvas.draw()
+        ticks = ax.xaxis.get_major_ticks()
+
+        def work():
+            for _ in range(500):
+                parts = [(t.get_loc(), t.get_pad(), t.get_tickdir(), t.tick1line.get_xdata(),
+                          t.gridline.get_xdata(), t.label1.get_text()) for t in ticks]
+            # (as numbers: the types of these sometimes differ from Matplotlib's)
+            read.append([[float(loc), float(pad), tickdir, [float(v) for v in tick],
+                          [float(v) for v in grid], text]
+                         for loc, pad, tickdir, tick, grid, text in parts])
+        return fig, work
+
+    def changed_reads():
+        fig, ax = plt.subplots(figsize=(8, 6), dpi=100)
+        (line,) = ax.plot([0, 10], [0, 1])
+        ticks = ax.xaxis.get_major_ticks(3)
+
+        def work():
+            for i in range(2000):
+                line.set_linewidth(1 + i % 2)
+                position = ax.xaxis.get_ticks_position()
+                data = [t.tick1line.get_xdata() for t in ticks]
+            read.append([position, [[float(v) for v in d] for d in data]])
         return fig, work
 
     t = time.perf_counter()

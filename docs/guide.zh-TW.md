@@ -44,7 +44,9 @@ Matplotlib 原本依賴的套件改由本專案提供，不需另外安裝：
 | Pillow（影像檔讀寫、PDF／SVG 內嵌影像、`PillowWriter`） | **完全不使用 Pillow**：PNG、JPEG、TIFF、GIF、WebP、AVIF（只寫）由 Rust 讀寫，預設值與 `pil_kwargs` 同 Pillow，見下方〈影像檔〉 |
 | fontTools、packaging | 只有 Type 42 字型嵌入需要 fontTools；packaging 改為內建版本解析 |
 
-即使已安裝 Pillow，本套件也不會匯入它；傳入的 PIL 影像物件仍可用於 `imshow` 等。
+即使已安裝 Pillow，本套件自身的工作也不會匯入它；傳入的 PIL 影像物件仍可用於 `imshow` 等。
+原版的 `import matplotlib` 會匯入 `PIL.Image` 與 `PIL.PngImagePlugin`，為原版寫的腳本可能只 `import PIL` 就讀取這兩個屬性；
+呼叫 `install()` 後，本套件會在腳本第一次讀取時才匯入它們。
 下列功能仍需選用套件（`pip install "matplotlib-rs[full]"`），缺少時會丟出說明用途的 `ImportError`：
 `pdf.fonttype`／`ps.fonttype` 設為 42 需要 fontTools；`contour.algorithm` 為
 `serial`／`threaded`／`mpl2005` 需要 ContourPy。usetex、GUI 後端與影片輸出需要的外部程式不變。
@@ -121,7 +123,7 @@ plt.close(fig)
 
 ### 文字與排版差異
 
-- **字型微調**。matplotlib-rs 繪製字形時不做 hinting。比對時將原版的 `text.hinting` 設為 `no_hinting`。原版預設值可能使字形與字寬相差一兩個像素，影響 tight layout 等依文字大小計算的位置。
+- **字型微調**。matplotlib-rs 移植了 FreeType 的 TrueType bytecode 直譯器，但沒有移植 autohinter 與 CFF hinter；原版 FreeType 用到這兩者時，matplotlib-rs 不做 hinting。原版在 `text.hinting` 為 `force_autohint` 或 `auto` 時使用 autohinter；設為 `default` 或 `either` 時，沒有 hinting 程式的 TrueType 字型也會用 autohinter，例如 STIX（mathtext 的 `stix` 字型組會用到，其他字型組的部分符號也是）。CFF 格式的 OpenType 字型則使用 CFF hinter。這些情況下字形可能相差一兩個像素，影響 tight layout 等依文字大小計算的位置。其他情況，例如內建的 DejaVu 與 Computer Modern 字型，任何設定下都與原版一致。比對時將 `text.hinting` 設為 `no_hinting`。
 - **點陣字**。部分 Windows 與中日韓字型內嵌特定大小的點陣字形。這些大小下，原版 Matplotlib 3.11.2 可能在 Agg 輸出中遺失文字。matplotlib-rs 的繪圖器使用字形外框，`FT2Font` API 則依 FreeType 的方式使用點陣字。
 - **標題位置**。開發版會將標題放在相關 Axes 的頂端 x 軸之上。若多個 y 軸的偏移文字都與標題重疊，走訪 Axes 的順序會影響最後的標題高度，兩套實作可能選到不同的偏移文字。
 
@@ -142,9 +144,9 @@ plt.close(fig)
 NumPy、繪圖設定及相關模組會在首次存取 `rcParams` 或使用繪圖功能時按需載入。
 建議在匯入前設定環境變數和設定檔路徑，批次繪圖時用 `plt.close(fig)` 關閉已完成的圖。
 
-開發版在 Linux 的 50 個全新 CPython 3.12 行程中，從匯入到確認 Agg 後端的中位數為 **1.72 毫秒**，
-最慢 4.96 毫秒。若包含建立並繪製第一張三點折線圖，總時間中位數為 243 毫秒。
-冷啟動、快取上限及關閉圖表後的回收測試見[啟動與記憶體報告](benchmarks/startup.md)。
+開發版在 Linux 的 50 個全新 CPython 3.13 行程中，從匯入到確認 Agg 後端的中位數為 **1.72 毫秒**，
+最慢 2.69 毫秒。若包含建立並繪製第一張三點折線圖，總時間中位數為 177 毫秒，同一台機器上的 Matplotlib 3.11.2 為 416 毫秒。
+冷啟動、快取上限及關閉圖表後的回收測試見[啟動與記憶體報告](benchmarks/startup.md)，第一張圖的時間花在哪裡見[第一張圖的時間](benchmarks/first-plot.md)。
 
 ### 靜態圖表重繪
 

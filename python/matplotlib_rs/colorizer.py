@@ -23,7 +23,6 @@ normalization and a colormap.
 import functools
 
 import numpy as np
-from numpy import ma
 
 from matplotlib_rs import _api, colors, cbook, artist, scale
 import matplotlib_rs as mpl
@@ -141,7 +140,7 @@ class Colorizer:
             return self._pass_image_data(x, alpha, bytes, norm)
 
         # Otherwise run norm -> colormap pipeline
-        x = ma.asarray(x)
+        x = np.ma.asarray(x)
         if norm:
             x = self.norm(x)
         rgba = self.cmap(x, alpha=alpha, bytes=bytes)
@@ -907,3 +906,6 @@ def _ensure_multivariate_data(data, n_components):
         raise ValueError("Invalid data entry for multivariate data. The shape"
                          f" of the data must have a first dimension {n_components}"
                          f" or be of a dtype with {n_components} fields")
+
+
+__getattr__, __dir__ = _api.deferred_imports(globals(), {"ma": "numpy.ma"})

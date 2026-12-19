@@ -9,7 +9,6 @@ import math
 from numbers import Integral
 
 import numpy as np
-from numpy import ma
 
 import matplotlib_rs as mpl
 from matplotlib_rs import _api, _docstring
@@ -945,11 +944,12 @@ class ContourSet(ContourLabeler, mcoll.Collection):
         if hasattr(cg, "filled_paths"):
             # matplotlib_rs: all levels at once (on several threads), each
             # level's polygons already concatenated
-            lowers, uppers = self._get_lowers_and_uppers()
-            paths = (
-                cg.filled_paths(list(map(float, lowers)), list(map(float, uppers)))
-                if self.filled else
-                cg.lines_paths(list(map(float, self.levels))))
+            if self.filled:
+                lowers, uppers = self._get_lowers_and_uppers()
+                paths = cg.filled_paths(
+                    list(map(float, lowers)), list(map(float, uppers)))
+            else:
+                paths = cg.lines_paths(list(map(float, self.levels)))
             return [empty_path if p is None else Path(*p) for p in paths]
         vertices_and_codes = (
             map(cg.create_filled_contour, *self._get_lowers_and_uppers())
@@ -1374,8 +1374,8 @@ class QuadContourSet(ContourSet):
                 x = transformed_pts[..., 0]
                 y = transformed_pts[..., 1]
 
-            self._mins = [ma.min(x), ma.min(y)]
-            self._maxs = [ma.max(x), ma.max(y)]
+            self._mins = [np.ma.min(x), np.ma.min(y)]
+            self._maxs = [np.ma.max(x), np.ma.max(y)]
 
         self._contour_generator = contour_generator
 
@@ -1390,7 +1390,7 @@ class QuadContourSet(ContourSet):
 
         if 0 < nargs <= 2:
             z, *args = args
-            z = ma.asarray(z)
+            z = np.ma.asarray(z)
             x, y = self._initialize_x_y(z)
         elif 2 < nargs <= 4:
             x, y, z_orig, *args = args
@@ -1398,11 +1398,11 @@ class QuadContourSet(ContourSet):
 
         else:
             raise _api.nargs_error(fn, takes="from 1 to 4", given=nargs)
-        z = ma.masked_invalid(z, copy=False)
+        z = np.ma.masked_invalid(z, copy=False)
         self.zmax = z.max().astype(float)
         self.zmin = z.min().astype(float)
         if self.logscale and self.zmin <= 0:
-            z = ma.masked_where(z <= 0, z)
+            z = np.ma.masked_where(z <= 0, z)
             _api.warn_external('Log scale: values of z <= 0 have been masked')
             self.zmin = z.min().astype(float)
         self._process_contour_level_args(args, z.dtype)
@@ -1417,7 +1417,7 @@ class QuadContourSet(ContourSet):
 
         x = np.asarray(x, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64)
-        z = ma.asarray(z)
+        z = np.ma.asarray(z)
 
         if z.ndim != 2:
             raise TypeError(f"Input z must be 2D, not {z.ndim}D")
@@ -1754,3 +1754,6 @@ Notes
    compute contour locations.  More information can be found in
    `ContourPy documentation <https://contourpy.readthedocs.io>`_.
 """ % _docstring.interpd.params)
+
+
+__getattr__, __dir__ = _api.deferred_imports(globals(), {"ma": "numpy.ma"})

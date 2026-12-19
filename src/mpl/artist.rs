@@ -217,10 +217,29 @@ impl TransCtx {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipBoxSpec {
     None,
-    /// The axes bbox (`TransformedBbox(unit, axes.patch transform)`).
+    /// The box of the Axes, `TransformedBbox(unit, axes.patch transform)`
+    /// while the patch is the unit square of the Axes (the clip box of
+    /// `set_clip_path(axes.patch)` is a snapshot of the patch's rectangle,
+    /// so a later `set_bounds` of the patch leaves it alone).
     AxesBbox,
     /// A bbox in display coordinates.
     Display(Bbox),
+    /// `TransformedBbox(bbox, transform)`, evaluated when drawing (as for
+    /// the clip box of a resized Axes patch, which follows layouts and
+    /// the dpi of `savefig`).
+    Transformed(Bbox, TSpec),
+}
+
+impl ClipBoxSpec {
+    /// The clip box in display coordinates, as drawing reads it.
+    pub fn resolve(&self, axes_bbox: Option<Bbox>, tc: &TransCtx) -> Option<Bbox> {
+        match self {
+            ClipBoxSpec::None => None,
+            ClipBoxSpec::AxesBbox => axes_bbox,
+            ClipBoxSpec::Display(b) => Some(*b),
+            ClipBoxSpec::Transformed(b, t) => Some(b.transformed_bbox(&tc.resolve(t))),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -265,9 +284,47 @@ pub struct ArtistBase {
     /// instead of this artist's address, if not 0: for artists that only
     /// exist while they are drawn (see `batch`)
     pub clip_ident: usize,
+    /// `get_path_effects()`, if not empty
+    pub path_effects: Option<std::sync::Arc<dyn super::renderer::PathEffects>>,
+}
+
+static RC_PATH_EFFECTS: std::sync::RwLock<Option<std::sync::Arc<dyn super::renderer::PathEffects>>> =
+    std::sync::RwLock::new(None);
+
+/// Set `rcParams["path.effects"]` (None: no effects), which artists made
+/// afterwards take.
+pub fn set_rc_path_effects(e: Option<std::sync::Arc<dyn super::renderer::PathEffects>>) {
+    *RC_PATH_EFFECTS.write().unwrap_or_else(|e| e.into_inner()) = e;
+}
+
+/// `rcParams["path.effects"]`.
+pub fn rc_path_effects() -> Option<std::sync::Arc<dyn super::renderer::PathEffects>> {
+    RC_PATH_EFFECTS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// (rc version + 1, `rcParams["path.sketch"]`): 0 before the first read
+static RC_SKETCH: std::sync::RwLock<(u64, Option<(f64, f64, f64)>)> = std::sync::RwLock::new((0, None));
+
+/// `rcParams["path.sketch"]` (read again only after an rc change).
+pub fn rc_sketch() -> Option<(f64, f64, f64)> {
+    let version = super::rc::rc_version() + 1;
+    {
+        let c = RC_SKETCH.read().unwrap_or_else(|e| e.into_inner());
+        if c.0 == version {
+            return c.1;
+        }
+    }
+    let v = match super::rc::rc().get("path.sketch") {
+        Some(super::rc::RcValue::NumList(v)) if v.len() == 3 => Some((v[0], v[1], v[2])),
+        _ => None,
+    };
+    *RC_SKETCH.write().unwrap_or_else(|e| e.into_inner()) = (version, v);
+    v
 }
 
 impl Default for ArtistBase {
+    /// The properties of a new artist: as `Artist.__init__`, its sketch
+    /// parameters and path effects are those of the rcParams.
     fn default() -> Self {
         ArtistBase {
             visible: true,
@@ -280,13 +337,14 @@ impl Default for ArtistBase {
             gid: None,
             url: None,
             snap: None,
-            sketch: None,
+            sketch: rc_sketch(),
             transform: TSpec::Identity,
             transform_set: false,
             animated: false,
             in_layout: true,
             rasterized: false,
             clip_ident: 0,
+            path_effects: rc_path_effects(),
         }
     }
 }
@@ -385,10 +443,8 @@ impl GcState {
     pub fn set_clip_from(&mut self, base: &ArtistBase, ctx: &ClipCtx) {
         self.clip_owner = if base.clip_ident != 0 { base.clip_ident } else { base as *const ArtistBase as usize };
         if base.clip_on {
-            match &base.clip_box {
-                ClipBoxSpec::None => {}
-                ClipBoxSpec::AxesBbox => self.cliprect = ctx.axes_bbox,
-                ClipBoxSpec::Display(b) => self.cliprect = Some(*b),
+            if !matches!(base.clip_box, ClipBoxSpec::None) {
+                self.cliprect = base.clip_box.resolve(ctx.axes_bbox, ctx.trans);
             }
             self.clippath = base.clip_path.as_ref().map(|cp| {
                 let t = ctx.trans.resolve(&cp.trans);
@@ -476,6 +532,24 @@ pub fn parse_joinstyle(s: &str) -> LineJoin {
     }
 }
 
+/// The name of the cap style *c* (`CapStyle`), as `parse_capstyle` takes it.
+pub fn capstyle_name(c: LineCap) -> &'static str {
+    match c {
+        LineCap::Butt => "butt",
+        LineCap::Square => "projecting",
+        LineCap::Round => "round",
+    }
+}
+
+/// The name of the join style *j* (`JoinStyle`), as `parse_joinstyle` takes it.
+pub fn joinstyle_name(j: LineJoin) -> &'static str {
+    match j {
+        LineJoin::Miter | LineJoin::MiterRevert | LineJoin::MiterRound => "miter",
+        LineJoin::Round => "round",
+        LineJoin::Bevel => "bevel",
+    }
+}
+
 /// Shared, mutable artist storage (artists are referenced from Python
 /// handles as well as from their container).
 pub type Shared<T> = std::sync::Arc<std::sync::Mutex<T>>;
@@ -494,6 +568,57 @@ impl<T> Lock<T> for Shared<T> {
     }
 }
 
+/// A count of the times the Rust model may have changed through the Python
+/// API: locking a figure (when the lock is taken and when it is released),
+/// setting properties through the handle of a line, text or patch, and
+/// changing rcParams add to it.  While it is unchanged, what Python has read
+/// from the model is still what the model holds (see `model_gen`).
+static MODEL_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Count a change (or a possible change) of the model.
+pub fn model_changed() {
+    MODEL_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The count of `model_changed`: views read before it last changed may be
+/// out of date.
+pub fn model_gen() -> u64 {
+    MODEL_GEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The lock of a figure taken through the Python API, counting as a change
+/// of the model when taken and when released (see `model_changed`).
+pub struct ModelGuard<'a, T>(std::sync::MutexGuard<'a, T>);
+
+impl<'a, T> ModelGuard<'a, T> {
+    pub fn new(guard: std::sync::MutexGuard<'a, T>) -> Self {
+        model_changed();
+        ModelGuard(guard)
+    }
+}
+
+impl<T> std::ops::Deref for ModelGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for ModelGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T> Drop for ModelGuard<'_, T> {
+    fn drop(&mut self) {
+        // (counted while the lock is still held: whatever read the count
+        // before this reads the model again)
+        model_changed();
+    }
+}
+
 /// An artist implemented outside the Rust model (a Python artist drawn by
 /// its own `draw` method through a renderer proxy).
 pub trait ExtArtist: Send + Sync + std::fmt::Debug {
@@ -504,6 +629,26 @@ pub trait ExtArtist: Send + Sync + std::fmt::Debug {
         false
     }
     fn draw(&self, renderer: &mut super::renderer::Renderer);
+    /// Whether matplotlib's `_draw_list_compositing_images` puts the artist
+    /// in a group of images composited together when they follow each other
+    /// (an image that `can_composite()`, clipped, without a clip path),
+    /// visible or not.
+    fn composites(&self) -> bool {
+        false
+    }
+    /// Draw *group*, artists that follow each other and all `composites()`
+    /// (this one first), as `_draw_list_compositing_images` does: composited
+    /// into one image unless the figure or the renderer says not to (as Agg
+    /// does).  *in_axes*: whether they are children of an Axes (else of a
+    /// figure or a subfigure), which clips the image composited.
+    fn draw_composited(&self, group: &[std::sync::Arc<dyn ExtArtist>], renderer: &mut super::renderer::Renderer, in_axes: bool) {
+        let _ = in_axes;
+        for e in group {
+            if e.visible() {
+                e.draw(renderer);
+            }
+        }
+    }
     /// Identity of the underlying object (for removal).
     fn ident(&self) -> usize;
     fn as_any(&self) -> &dyn std::any::Any;

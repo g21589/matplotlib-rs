@@ -21,8 +21,99 @@ class _AliasLoader:
         pass
 
 
+# The Pillow modules that ``import matplotlib`` imports (matplotlib.colors and
+# matplotlib.image) and that saving with the Agg backend adds (PIL.features).
+# matplotlib_rs never imports Pillow itself, but scripts written for Matplotlib
+# can rely on reading them as attributes of PIL after only ``import PIL``.
+_PIL_MODULES = ("PIL.Image", "PIL.PngImagePlugin", "PIL.features")
+
+
+def _pil_initializing():
+    return [name for name, mod in list(sys.modules.items()) if name.startswith("PIL.")
+            and getattr(getattr(mod, "__spec__", None), "_initializing", False)]
+
+
+def _pil_getattr(name):
+    """``PIL.<name>`` as after ``import matplotlib``, which imports
+    ``PIL.Image`` and ``PIL.PngImagePlugin`` (with what they import).  The
+    modules are imported here, on the first such read."""
+    from importlib import import_module
+    pil = sys.modules.get("PIL")
+    missing = AttributeError(f"module 'PIL' has no attribute {name!r}")
+    if pil is None or name.startswith("__"):
+        raise missing
+    # Wait for the Pillow modules that other threads are importing.  While
+    # this thread imports one, Pillow reads PIL's attributes before importing
+    # its own modules: those reads fail, as without matplotlib_rs.
+    while busy := _pil_initializing():
+        for mod in busy:
+            try:
+                import_module(mod)  # returns at once if this thread imports it
+            except ImportError:
+                pass
+            if getattr(getattr(sys.modules.get(mod), "__spec__", None), "_initializing", False):
+                raise missing
+    for mod in _PIL_MODULES:
+        try:
+            import_module(mod)
+        except ImportError:
+            pass
+    if pil.__dict__.get("__getattr__") is _pil_getattr:
+        pil.__dict__.pop("__getattr__", None)
+    try:
+        return pil.__dict__[name]
+    except KeyError:
+        raise missing from None
+
+
+def _patch_pil(pil):
+    if "__getattr__" not in pil.__dict__ and not all(m in sys.modules for m in _PIL_MODULES):
+        pil.__getattr__ = _pil_getattr
+
+
+def _unpatch_pil():
+    pil = sys.modules.get("PIL")
+    if pil is not None and pil.__dict__.get("__getattr__") is _pil_getattr:
+        pil.__dict__.pop("__getattr__", None)
+
+
+class _PILLoader:
+    """Loads PIL with its own loader, then gives it ``_pil_getattr``."""
+
+    def __init__(self, loader):
+        self._loader = loader
+
+    def __getattr__(self, name):
+        return getattr(self._loader, name)
+
+    def create_module(self, spec):
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module):
+        module.__spec__.loader = module.__loader__ = self._loader
+        self._loader.exec_module(module)
+        _patch_pil(module)
+
+
+def _pil_spec(finder, path, target):
+    for other in sys.meta_path:
+        find = getattr(other, "find_spec", None)
+        if other is finder or other is _fallback_finder or find is None:
+            continue
+        spec = find("PIL", path, target)
+        if spec is not None:
+            break
+    else:
+        return None
+    if spec.loader is not None and hasattr(spec.loader, "exec_module"):
+        spec.loader = _PILLoader(spec.loader)
+    return spec
+
+
 class _Finder:
     def find_spec(self, fullname, path=None, target=None):
+        if fullname == "PIL":
+            return _pil_spec(self, path, target)
         for prefix, repl in _ALIASES:
             if fullname == prefix or fullname.startswith(prefix + "."):
                 tname = repl + fullname[len(prefix):]
@@ -89,6 +180,8 @@ def install():
         sys.meta_path.append(_fallback_finder)
         sys.modules[_PREFIX] = sys.modules[_TARGET]
         sys.modules["matplotlib.pyplot"] = pyplot
+        if "PIL" in sys.modules:
+            _patch_pil(sys.modules["PIL"])
 
 
 def uninstall():
@@ -98,6 +191,7 @@ def uninstall():
             sys.meta_path.remove(_finder)
         if _fallback_finder in sys.meta_path:
             sys.meta_path.remove(_fallback_finder)
+        _unpatch_pil()
         for name in list(sys.modules):
             for prefix, _ in _ALIASES:
                 if name == prefix or name.startswith(prefix + "."):

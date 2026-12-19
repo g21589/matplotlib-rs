@@ -456,7 +456,15 @@ impl ScaleTransform {
             ScaleTransform::Logistic => 1.0 / (1.0 + 10f64.powf(-v)),
             ScaleTransform::AsinH { a } => a * (v / a).asinh(),
             ScaleTransform::InvertedAsinH { a } => a * (v / a).sinh(),
-            ScaleTransform::Custom { .. } => v,
+            ScaleTransform::Custom { .. } => {
+                // (evaluated by Python, as for a slice)
+                let mut one = [v];
+                let hook = SCALE_HOOK.read().unwrap().clone();
+                match hook {
+                    Some(h) if h(self, &mut one) => one[0],
+                    _ => v,
+                }
+            }
         }
     }
 

@@ -15,6 +15,12 @@ use crate::backend::renderer_agg::{Dashes, RendererAgg};
 use crate::font::outline::FtMatrix;
 use crate::font::{face, FontData, FtFont, GlyphBitmap};
 
+/// The `FT_LOAD_*` flags of raster text: matplotlib's
+/// `backend_agg.get_hinting_flag()`.
+pub fn raster_load_flags() -> u32 {
+    face::load_flags::from_rc(&super::rc::rc().string("text.hinting"))
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct MetricsKey {
     text: String,
@@ -47,7 +53,8 @@ struct Metrics {
 struct TextCache {
     metrics: HashMap<MetricsKey, Metrics>,
     glyph_count: usize,
-    sized_font: Option<(Arc<ResolvedFont>, f64, f64)>,
+    /// the sized fonts (and load flags) `bounds` holds the glyphs of
+    sized_font: Option<(Arc<ResolvedFont>, f64, f64, u32)>,
     bounds: face::GlyphBounds,
 }
 
@@ -59,11 +66,12 @@ impl TextCache {
         let Some(font) = resolve_font(prop) else {
             return Metrics { size: (0.0, 0.0, 0.0), shaped: None };
         };
-        if !matches!(&self.sized_font, Some((f, size, d)) if Arc::ptr_eq(f, &font) && *size == prop.size && *d == dpi) {
+        let flags = raster_load_flags();
+        if !matches!(&self.sized_font, Some((f, size, d, fl)) if Arc::ptr_eq(f, &font) && *size == prop.size && *d == dpi && *fl == flags) {
             self.bounds.clear();
-            self.sized_font = Some((font.clone(), prop.size, dpi));
+            self.sized_font = Some((font.clone(), prop.size, dpi, flags));
         }
-        let fts = font.ft_fonts(prop.size, dpi);
+        let fts = font.ft_fonts(prop.size, dpi, flags);
         let refs: Vec<_> = fts.iter().collect();
         let warn: Vec<_> = (0..fts.len()).map(|i| Some(i) == font.last_resort).collect();
         let cps: Vec<_> = s.chars().map(|c| c as u32).collect();
@@ -113,7 +121,9 @@ pub trait ForeignRenderer: Send + Sync {
     fn open_group(&self, name: &str, gid: Option<&str>);
     fn close_group(&self, name: &str);
     /// What matplotlib's `allow_rasterization` does before drawing a
-    /// non-rasterized artist (stop a pending rasterization).
+    /// non-rasterized artist (stop a pending rasterization), and inside a
+    /// rasterized group what it does once an artist is drawn (restart
+    /// rasterizing if the figure's `suppressComposite`).
     fn artist_start(&self);
     /// What `allow_rasterization` does around the draw of a rasterized
     /// group (`Axes.set_rasterization_zorder`); returns the figure dpi
@@ -123,6 +133,37 @@ pub trait ForeignRenderer: Send + Sync {
     /// `flipy()` and the canvas height (for text positions).
     fn flipy(&self) -> bool;
     fn canvas_height(&self) -> f64;
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// The path effects of the artist being drawn (matplotlib's
+/// `PathEffectRenderer`): while a renderer holds them, its drawing calls are
+/// made through them, and they draw with the renderer without them.
+pub trait PathEffects: Send + Sync + std::fmt::Debug {
+    fn draw_path(&self, r: &mut Renderer, gc: &GcState, path: &Path, trans: &Mat, face: Option<Rgba>);
+    #[allow(clippy::too_many_arguments)]
+    fn draw_markers(&self, r: &mut Renderer, gc: &GcState, marker: &Path, marker_trans: &Mat, path: &Path, trans: &Mat, face: Option<Rgba>);
+    #[allow(clippy::too_many_arguments)]
+    fn draw_path_collection(
+        &self,
+        r: &mut Renderer,
+        gc: &GcState,
+        master_transform: &Mat,
+        paths: &[Path],
+        transforms: &[Mat],
+        offsets: &[[f64; 2]],
+        offset_trans: &Mat,
+        facecolors: &[Rgba],
+        edgecolors: &[Rgba],
+        linewidths: &[f64],
+        linestyles: &[(f64, Option<Vec<f64>>)],
+        antialiaseds: &[bool],
+    );
+    /// `draw_text` (matplotlib draws the text as a path through the effects)
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text(&self, r: &mut Renderer, gc: &GcState, x: f64, y: f64, s: &str, prop: &FontProperties, angle: f64, ismath: bool);
+    /// Identity of the underlying object (e.g. a Python list of effects).
+    fn ident(&self) -> usize;
     fn as_any(&self) -> &dyn std::any::Any;
 }
 
@@ -172,7 +213,8 @@ fn current_foreign() -> Option<Arc<dyn ForeignRenderer>> {
 #[derive(Default)]
 struct GlyphCache {
     font: Option<Arc<FontData>>,
-    style: Option<(crate::font::face::SizeMetrics, FtMatrix, bool)>,
+    /// size, transform, antialiasing and load flags of the images
+    style: Option<(crate::font::face::SizeMetrics, FtMatrix, bool, u32)>,
     images: HashMap<(u32, u8, u8), GlyphBitmap>,
     bytes: usize,
 }
@@ -184,7 +226,7 @@ impl GlyphCache {
     }
 
     fn bitmap(&mut self, font: &FtFont, gid: u32, aa: bool) -> Option<(&GlyphBitmap, i32, i32)> {
-        let style = (font.size, font.matrix, aa);
+        let style = (font.size, font.matrix, aa, font.load_flags);
         let (x, y) = font.delta;
         let key = (gid, (x & 63) as u8, (y & 63) as u8);
         if self.style != Some(style) || !self.font.as_ref().is_some_and(|f| Arc::ptr_eq(f, &font.data))
@@ -226,6 +268,8 @@ pub struct Renderer {
     /// the draw in progress, left on the texts it draws (see
     /// [`super::text::DrawStamp`])
     pub draw_stamp: Option<std::sync::Arc<super::text::StampToken>>,
+    /// the path effects of the artist being drawn (see [`Renderer::with_effects`])
+    pub effects: Option<Arc<dyn PathEffects>>,
 }
 
 /// `np.round(v).astype(int)` / Python `round()`.
@@ -246,6 +290,7 @@ impl Renderer {
             glyphs: GlyphCache::default(),
             disabled: false,
             draw_stamp: None,
+            effects: None,
         }
     }
 
@@ -262,6 +307,7 @@ impl Renderer {
             glyphs: GlyphCache::default(),
             disabled: true,
             draw_stamp: None,
+            effects: None,
         }
     }
 
@@ -277,7 +323,21 @@ impl Renderer {
             glyphs: GlyphCache::default(),
             disabled: false,
             draw_stamp: None,
+            effects: None,
         }
+    }
+
+    /// Run `f` with *effects* as the path effects of the drawing calls it
+    /// makes (matplotlib's ``renderer = PathEffectRenderer(effects,
+    /// renderer)`` in an artist's ``draw``).
+    pub fn with_effects<R>(&mut self, effects: Option<&Arc<dyn PathEffects>>, f: impl FnOnce(&mut Renderer) -> R) -> R {
+        if effects.is_none() && self.effects.is_none() {
+            return f(self);
+        }
+        let prev = std::mem::replace(&mut self.effects, effects.cloned());
+        let res = f(self);
+        self.effects = prev;
+        res
     }
 
     /// `open_group` (a no-op for Agg).
@@ -290,7 +350,8 @@ impl Renderer {
         }
     }
 
-    /// Called when a (non-rasterized) artist starts drawing.
+    /// Called when a (non-rasterized) artist starts drawing (see
+    /// `ForeignRenderer::artist_start`).
     pub fn artist_start(&mut self) {
         if self.disabled {
             return;
@@ -344,6 +405,11 @@ impl Renderer {
         if self.disabled {
             return;
         }
+        if let Some(e) = self.effects.take() {
+            e.draw_path(self, gc, path, trans, face);
+            self.effects = Some(e);
+            return;
+        }
         if let Some(f) = &self.foreign {
             f.draw_path(gc, path, trans, face);
             return;
@@ -355,6 +421,11 @@ impl Renderer {
 
     pub fn draw_markers(&mut self, gc: &GcState, marker: &Path, marker_trans: &Mat, path: &Path, trans: &Mat, face: Option<Rgba>) {
         if self.disabled {
+            return;
+        }
+        if let Some(e) = self.effects.take() {
+            e.draw_markers(self, gc, marker, marker_trans, path, trans, face);
+            self.effects = Some(e);
             return;
         }
         if let Some(f) = &self.foreign {
@@ -389,6 +460,24 @@ impl Renderer {
         antialiaseds: &[bool],
     ) {
         if self.disabled {
+            return;
+        }
+        if let Some(e) = self.effects.take() {
+            e.draw_path_collection(
+                self,
+                gc,
+                master_transform,
+                paths,
+                transforms,
+                offsets,
+                offset_trans,
+                facecolors,
+                edgecolors,
+                linewidths,
+                linestyles,
+                antialiaseds,
+            );
+            self.effects = Some(e);
             return;
         }
         if let Some(f) = &self.foreign {
@@ -480,6 +569,11 @@ impl Renderer {
         if self.disabled {
             return;
         }
+        if let Some(e) = self.effects.take() {
+            e.draw_text(self, gc, x, y, s, prop, angle, ismath);
+            self.effects = Some(e);
+            return;
+        }
         if let Some(f) = &self.foreign {
             f.draw_text(gc, x, y, s, prop, angle, ismath, mtext);
             return;
@@ -494,7 +588,7 @@ impl Renderer {
         let glyphs: Arc<[GlyphDraw]> = match cached {
             Some((f, glyphs)) if f.as_ptr() == Arc::as_ptr(&font) => glyphs.clone(),
             _ => {
-                let fts = font.ft_fonts(prop.size, self.dpi);
+                let fts = font.ft_fonts(prop.size, self.dpi, raster_load_flags());
                 let refs: Vec<_> = fts.iter().collect();
                 let cps: Vec<_> = s.chars().map(|c| c as u32).collect();
                 draw_glyphs(&face::layout_with_fallbacks(&refs, &cps), prop.size).into()
@@ -520,12 +614,15 @@ impl Renderer {
         let sin = rad.sin();
         let g = gc.to_agg();
         let height_i = self.height as i64;
+        let flags = raster_load_flags();
         let mut ft: Option<(usize, FtFont)> = None;
         for gl in glyphs {
             let font = match &mut ft {
                 Some((idx, f)) if *idx == gl.font => f,
                 _ => {
-                    ft = Some((gl.font, FtFont::new(fonts[gl.font].clone())));
+                    let mut f = FtFont::new(fonts[gl.font].clone());
+                    f.load_flags = flags;
+                    ft = Some((gl.font, f));
                     &mut ft.as_mut().unwrap().1
                 }
             };
@@ -603,7 +700,7 @@ pub fn text_metrics(s: &str, prop: &FontProperties, ismath: bool, dpi: f64) -> (
         return super::mathtext::mathtext_metrics(s, prop, dpi);
     }
     let Some(font) = resolve_font(prop) else { return (0.0, 0.0, 0.0) };
-    let fts = font.ft_fonts(prop.size, dpi);
+    let fts = font.ft_fonts(prop.size, dpi, raster_load_flags());
     let refs: Vec<&FtFont> = fts.iter().collect();
     let warn: Vec<bool> = (0..fts.len()).map(|i| Some(i) == font.last_resort).collect();
     let cps: Vec<u32> = s.chars().map(|c| c as u32).collect();

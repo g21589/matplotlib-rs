@@ -11,9 +11,9 @@ use pyo3::types::{PyDict, PyDictMethods, PyList, PyTuple};
 use super::model::{base_set, color_from, f64_vec, opt_f64, PyLine2D};
 use crate::agg::stroke::LineCap;
 use crate::backend::png_encode;
-use crate::mpl::artist::{shared, Lock, Shared, SpinePosition, TransCtx};
+use crate::mpl::artist::{model_changed, shared, Lock, ModelGuard, Shared, SpinePosition, TransCtx};
 use crate::mpl::axes::{anchor_coefs, scale_from_name, Aspect, Axes, Child};
-use crate::mpl::axis::{GridKw, TickKw};
+use crate::mpl::axis::{GridKw, HelperAxisInfo, TickKw};
 use crate::mpl::batch::{ArtistBatch, Slot, SlotKind};
 use crate::mpl::colors::ColorSpec;
 use crate::mpl::figure::{snapshot_for, DrawSnapshot, FigChild, Figure, LayoutEngine};
@@ -160,6 +160,8 @@ fn text_get<'py>(py: Python<'py>, t: &Text, name: &str) -> PyResult<Bound<'py, P
         "clip_on" => t.base.clip_on.into_pyobject(py)?.to_owned().into_any(),
         "in_layout" => t.base.in_layout.into_pyobject(py)?.to_owned().into_any(),
         "transform" => super::model::tspec_to(py, &t.base.transform)?,
+        "sketch_params" => t.base.sketch.into_pyobject(py)?.into_any(),
+        "path_effects" => super::effects::effects_to(py, &t.base.path_effects)?,
         _ => return Err(PyKeyError::new_err(format!("Text has no property {name:?}"))),
     })
 }
@@ -195,15 +197,16 @@ impl PyText {
     }
 
     fn set(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        text_set(&mut self.lk(), name, value)
+        let r = text_set(&mut self.lk(), name, value);
+        model_changed();
+        r
     }
 
     fn set_many(&self, props: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut t = self.lk();
-        for (k, v) in props.iter() {
-            text_set(&mut t, &k.extract::<String>()?, &v)?;
-        }
-        Ok(())
+        let r = props.iter().try_for_each(|(k, v)| text_set(&mut t, &k.extract::<String>()?, &v));
+        model_changed();
+        r
     }
 
     fn get<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -406,6 +409,8 @@ fn patch_get<'py>(py: Python<'py>, p: &Patch, name: &str) -> PyResult<Bound<'py,
         "antialiased" => p.antialiased.into_pyobject(py)?.to_owned().into_any(),
         "clip_on" => p.base.clip_on.into_pyobject(py)?.to_owned().into_any(),
         "transform" => super::model::tspec_to(py, &p.base.transform)?,
+        "sketch_params" => p.base.sketch.into_pyobject(py)?.into_any(),
+        "path_effects" => super::effects::effects_to(py, &p.base.path_effects)?,
         "bounds" | "xy" | "width" | "height" | "angle" => {
             let (x, y, w, h, a) = match &p.kind {
                 PatchKind::Rectangle { x0, y0, width, height, angle, .. } => (*x0, *y0, *width, *height, *angle),
@@ -497,15 +502,16 @@ impl PyPatch {
     }
 
     fn set(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        patch_set(&mut self.lk(), name, value)
+        let r = patch_set(&mut self.lk(), name, value);
+        model_changed();
+        r
     }
 
     fn set_many(&self, props: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut p = self.lk();
-        for (k, v) in props.iter() {
-            patch_set(&mut p, &k.extract::<String>()?, &v)?;
-        }
-        Ok(())
+        let r = props.iter().try_for_each(|(k, v)| patch_set(&mut p, &k.extract::<String>()?, &v));
+        model_changed();
+        r
     }
 
     /// One `copy_with_path` per (m, 2) vertex block of the (n, m, 2) array
@@ -859,7 +865,17 @@ fn tickkw_from(d: &Bound<'_, PyDict>) -> PyResult<TickKw> {
                 })
             }
             "labelrotation_mode" => kw.labelrotation_mode = Some(v.extract()?),
-            "grid_color" => kw.grid.color = Some(color_from(&v)?),
+            "grid_color" => {
+                // (colour, whether it was given with an alpha channel), or a
+                // colour, which has one if its alpha is not 1
+                kw.grid.color = Some(match v.extract::<(Bound<'_, PyAny>, bool)>() {
+                    Ok((c, alpha_channel)) => (color_from(&c)?, alpha_channel),
+                    Err(_) => {
+                        let c = color_from(&v)?;
+                        (c, matches!(c, ColorSpec::Rgba(c) if c.a != 1.0))
+                    }
+                })
+            }
             "grid_alpha" => kw.grid.alpha = Some(opt_f64(&v)?),
             "grid_linestyle" => {
                 if let Ok(s) = v.extract::<String>() {
@@ -872,6 +888,20 @@ fn tickkw_from(d: &Bound<'_, PyDict>) -> PyResult<TickKw> {
             "grid_zorder" => kw.grid.zorder = Some(v.extract()?),
             "grid_visible" => kw.grid.visible = Some(v.extract()?),
             "grid_antialiased" => kw.grid.antialiased = Some(v.extract()?),
+            "grid_extra" => {
+                // {set_many key: value} of the other gridline properties
+                let props = v.cast::<PyDict>()?;
+                let mut line = crate::mpl::lines::Line2D::new(Vec::new(), Vec::new());
+                let mut names = Vec::new();
+                for (pk, pv) in props.iter() {
+                    let name: String = pk.extract()?;
+                    super::model::line_set(&mut line, &name, &pv)?;
+                    names.push(name);
+                }
+                if !names.is_empty() {
+                    kw.grid.extra = Some(crate::mpl::axis::GridExtra { line: Arc::new(line), names });
+                }
+            }
             _ => return Err(PyKeyError::new_err(format!("unsupported tick parameter {key}"))),
         }
     }
@@ -903,9 +933,11 @@ fn axes_mut<'a>(f: &'a mut Figure, uid: u64) -> PyResult<&'a mut Axes> {
 }
 
 impl PyFigure {
-    fn lk(&self) -> std::sync::MutexGuard<'_, Figure> {
+    /// The figure, locked (counted as a change of the model, see
+    /// `model_changed`).
+    fn lk(&self) -> ModelGuard<'_, Figure> {
         check_not_drawing(&self.inner);
-        Lock::lk(&self.inner)
+        ModelGuard::new(Lock::lk(&self.inner))
     }
 
     fn snap(&self) -> Option<Rc<DrawSnapshot>> {
@@ -1649,7 +1681,16 @@ fn check_not_drawing(f: &Shared<Figure>) {
 }
 
 impl PyAxes {
-    fn lk(&self) -> std::sync::MutexGuard<'_, Figure> {
+    /// The figure, locked (counted as a change of the model, see
+    /// `model_changed`).
+    fn lk(&self) -> ModelGuard<'_, Figure> {
+        check_not_drawing(&self.fig);
+        ModelGuard::new(Lock::lk(&self.fig))
+    }
+
+    /// The figure, locked for a read that changes nothing in it (not counted
+    /// as a change of the model).
+    fn lk_read(&self) -> std::sync::MutexGuard<'_, Figure> {
         check_not_drawing(&self.fig);
         Lock::lk(&self.fig)
     }
@@ -1672,6 +1713,19 @@ impl PyAxes {
             return Ok(f(l.axes(), &ctx));
         }
         let mut fig = self.lk();
+        let ctx = fig.ctx();
+        let a = axes_mut(&mut fig, self.uid)?;
+        Ok(f(a, &ctx))
+    }
+
+    /// `with` for *f* that changes nothing in the model (it is not counted
+    /// as a change, see `model_changed`; the axes is mutable for lookups).
+    fn with_read<R>(&self, f: impl FnOnce(&mut Axes, &crate::mpl::axes::FigCtx) -> R) -> PyResult<R> {
+        if let Some(mut l) = self.lent() {
+            let ctx = l.fig.clone();
+            return Ok(f(l.axes(), &ctx));
+        }
+        let mut fig = self.lk_read();
         let ctx = fig.ctx();
         let a = axes_mut(&mut fig, self.uid)?;
         Ok(f(a, &ctx))
@@ -1874,6 +1928,17 @@ impl PyArtistBatch {
         Ok(batch.slots[slot].set_facecolors(faces))
     }
 
+    /// Give the lines of slot *slot* the colours of the line *line* (see
+    /// `ArtistBatch::set_line_colors`); False if the slot has no lines.
+    fn set_line_colors(&self, slot: usize, line: &Bound<'_, PyLine2D>) -> PyResult<bool> {
+        let src = line.borrow().inner.lk().clone();
+        let mut batch = self.inner.lk();
+        if slot >= batch.slots.len() {
+            return err("no such slot");
+        }
+        Ok(batch.set_line_colors(slot, &src))
+    }
+
     /// The handles of the artists of slot *slot* (independent artists, as
     /// `copy_many` makes them).  They are not children of the Axes, which
     /// draws the batch, until `Axes.explode_batch`.
@@ -1941,12 +2006,23 @@ impl PyAxes {
         self.with(|a, _| a.children.extend(cs))
     }
 
+    /// Set the axes' `legend_` (see `Axes::legend_ext`).
+    #[pyo3(signature = (obj=None))]
+    fn set_legend_ext(&self, obj: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        let c = obj.map(child_from).transpose()?;
+        self.with(|a, _| a.legend_ext = c)
+    }
+
+    /// Remove the first of the children that is *obj* (as `list.remove`
+    /// does: an artist added twice is drawn once after its first removal).
     fn remove_child(&self, obj: &Bound<'_, PyAny>) -> PyResult<bool> {
         let c = child_from(obj)?;
-        self.with(|a, _| {
-            let n = a.children.len();
-            a.children.retain(|x| !x.same(&c));
-            n != a.children.len()
+        self.with(|a, _| match a.children.iter().position(|x| x.same(&c)) {
+            Some(i) => {
+                a.children.remove(i);
+                true
+            }
+            None => false,
         })
     }
 
@@ -2308,6 +2384,15 @@ impl PyAxes {
                 "remove_overlapping_locs" => ax.remove_overlapping_locs = value.extract()?,
                 "is_default_label" => ax.is_default_label = value.extract()?,
                 "zorder" => ax.zorder = value.extract()?,
+                "helper_axis" => {
+                    let v: Option<(f64, f64, f64, f64, f64, i64)> = value.extract()?;
+                    ax.helper_axis = v.map(|(v0, v1, d0, d1, minpos, tick_space)| HelperAxisInfo {
+                        view: (v0, v1),
+                        data: (d0, d1),
+                        minpos,
+                        tick_space,
+                    });
+                }
                 _ => return Err(PyKeyError::new_err(format!("unknown axis property {name}"))),
             }
             Ok(())
@@ -2505,7 +2590,7 @@ impl PyAxes {
                 }
                 "position" => {
                     let s = &mut a.spines[idx];
-                    s.position = Some(if let Ok(st) = value.extract::<String>() {
+                    let position = Some(if let Ok(st) = value.extract::<String>() {
                         match st.as_str() {
                             "center" => SpinePosition::Axes(0.5),
                             "zero" => SpinePosition::Data(0.0),
@@ -2520,8 +2605,15 @@ impl PyAxes {
                             _ => return err("bad spine position"),
                         }
                     });
-                    let x = idx >= 2;
-                    a.axis_mut(x).reset_ticks();
+                    // (the spine's other properties are pushed with its
+                    // position: `set_position` resets the ticks from Python,
+                    // and pushing the same position again keeps them, with
+                    // the properties set on them, as matplotlib does)
+                    if s.position != position {
+                        s.position = position;
+                        let x = idx >= 2;
+                        a.axis_mut(x).reset_ticks();
+                    }
                 }
                 "bounds" => a.spines[idx].bounds = if value.is_none() { None } else { Some(value.extract()?) },
                 "capstyle" => {
@@ -2627,7 +2719,7 @@ impl PyAxes {
     /// relabelled (see `Axis::ticks_gen`).
     fn ticks_gen(&self, axis: &str) -> PyResult<u64> {
         let x = axis_of(axis)?;
-        self.with(|a, _| a.axis(x).ticks_gen)
+        self.with_read(|a, _| a.axis(x).ticks_gen)
     }
 
     /// matplotlib's `majorTicks[:count]` (`minorTicks[:count]` for `major`
@@ -2650,9 +2742,19 @@ impl PyAxes {
     ) -> PyResult<(u64, u64, Option<(Vec<PyText>, Vec<PyText>, Vec<PyLine2D>, Vec<PyLine2D>, Vec<PyLine2D>)>)> {
         use std::hash::{Hash, Hasher};
         let x = axis_of(axis)?;
-        self.with(|a, _| {
+        self.with_read(|a, _| {
             let ax = a.axis_mut(x);
             let gen = ax.ticks_gen;
+            let made = |ax: &crate::mpl::axis::Axis| {
+                let l = if major { &ax.major_ticks } else { &ax.minor_ticks };
+                l.as_ref().map(|l| l.len())
+            };
+            let before = made(ax);
+            ax.tick_list(major, count);
+            if made(ax) != before {
+                // (made or grown: the other ticks are left as they are)
+                model_changed();
+            }
             let ticks: &[crate::mpl::axis::Tick] = ax.tick_list(major, count);
             let mut h = std::collections::hash_map::DefaultHasher::new();
             ticks.len().hash(&mut h);
@@ -2679,7 +2781,49 @@ impl PyAxes {
     /// it; None for a tick no longer in the tick lists of the axis.
     fn tick_loc(&self, axis: &str, major: bool, idx: usize, label1: PyRef<'_, PyText>) -> PyResult<Option<(f64, bool)>> {
         let x = axis_of(axis)?;
-        self.with(|a, _| a.axis_mut(x).find_tick_mut(major, idx, &label1.inner).map(|t| (t.loc, t.positioned)))
+        self.with_read(|a, _| a.axis_mut(x).find_tick_mut(major, idx, &label1.inner).map(|t| (t.loc, t.positioned)))
+    }
+
+    /// For the text or line `h` of a tick of the axis (part 0, 1, 2: its
+    /// tick1line, tick2line, gridline; 3, 4: its label1, label2):
+    /// `(major, part, positioned, loc, ident of its label1)`; None for an
+    /// artist of no tick of the axis.
+    fn tick_part(&self, axis: &str, h: &Bound<'_, PyAny>) -> PyResult<Option<(bool, u8, bool, f64, usize)>> {
+        let x = axis_of(axis)?;
+        let (text, line) = if let Ok(t) = h.cast::<PyText>() {
+            (Some(t.borrow().inner.clone()), None)
+        } else if let Ok(l) = h.cast::<PyLine2D>() {
+            (None, Some(l.borrow().inner.clone()))
+        } else {
+            return Ok(None);
+        };
+        self.with_read(|a, _| {
+            let ax = a.axis(x);
+            for (major, ticks) in [(true, &ax.major_ticks), (false, &ax.minor_ticks)] {
+                for t in ticks.iter().flatten() {
+                    let part = match (&text, &line) {
+                        (Some(s), _) if Arc::ptr_eq(&t.label1, s) => 3,
+                        (Some(s), _) if Arc::ptr_eq(&t.label2, s) => 4,
+                        (_, Some(l)) if Arc::ptr_eq(&t.tick1line, l) => 0,
+                        (_, Some(l)) if Arc::ptr_eq(&t.tick2line, l) => 1,
+                        (_, Some(l)) if Arc::ptr_eq(&t.gridline, l) => 2,
+                        _ => continue,
+                    };
+                    return Some((major, part, t.positioned, t.loc, Arc::as_ptr(&t.label1) as usize));
+                }
+            }
+            None
+        })
+    }
+
+    /// `(_size, _width, _base_pad, _tickdir, _zorder)` of the tick whose
+    /// label1 is `label1` (at index `idx` when unchanged); None for a tick no
+    /// longer in the tick lists of the axis.
+    fn tick_attrs(&self, axis: &str, major: bool, idx: usize, label1: PyRef<'_, PyText>) -> PyResult<Option<(f64, f64, f64, String, f64)>> {
+        let x = axis_of(axis)?;
+        self.with_read(|a, _| {
+            a.axis_mut(x).find_tick_mut(major, idx, &label1.inner).map(|t| (t.size, t.width, t.base_pad, t.tickdir.clone(), t.zorder))
+        })
     }
 
     /// `Tick.update_position(loc)` of the tick whose label1 is `label1` (at
@@ -2817,6 +2961,14 @@ impl PyAxes {
             Formatter::Scalar(s) => Some((s.offset, s.order_of_magnitude, s.sigfigs, s.use_offset, s.use_mathtext, s.scientific, s.powerlimits)),
             _ => None,
         })
+    }
+
+    /// (view0, view1, data0, data1, minpos, tick_space) of the axis itself,
+    /// for the axes that share its tick helpers (`axis_set("helper_axis")`).
+    fn own_axis_info(&self, axis: &str) -> PyResult<(f64, f64, f64, f64, f64, i64)> {
+        let x = axis_of(axis)?;
+        let h = self.unstaled(|a, ctx| a.own_axis_info(x, ctx))?;
+        Ok((h.view.0, h.view.1, h.data.0, h.data.1, h.minpos, h.tick_space))
     }
 
     /// Axis info tuple for Python tick helpers.
@@ -3031,6 +3183,12 @@ impl PyAxes {
         self.with(|a, _| a.title_axes = uids)
     }
 
+    /// The other axes whose tick labels place the x and the y axis label
+    /// (see `Axes::label_axes`).
+    fn set_label_axes(&self, x: Vec<u64>, y: Vec<u64>) -> PyResult<()> {
+        self.with(|a, _| a.label_axes = [x, y])
+    }
+
     /// The window extent of the axes' "outline" spine, for the titles (see
     /// `Axes::outline_box`).
     fn set_outline_box(&self, extents: Option<(f64, f64, f64, f64)>) -> PyResult<()> {
@@ -3041,6 +3199,12 @@ impl PyAxes {
     /// and its twins, as (uid, extents) (see `Axes::own_position`).
     fn set_own_position(&self, positions: Vec<(u64, (f64, f64, f64, f64))>) -> PyResult<()> {
         self.with(|a, _| a.own_position = positions.into_iter().map(|(u, p)| (u, Bbox::new(p.0, p.1, p.2, p.3))).collect())
+    }
+
+    /// The active position to draw the axes at, None for its own (see
+    /// `Axes::draw_position`).
+    fn set_draw_position(&self, position: Option<(f64, f64, f64, f64)>) -> PyResult<()> {
+        self.with(|a, _| a.draw_position = position.map(|p| Bbox::new(p.0, p.1, p.2, p.3)))
     }
 
     fn twinned(&self) -> PyResult<Vec<u64>> {

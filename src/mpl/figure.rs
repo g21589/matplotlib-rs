@@ -169,6 +169,8 @@ impl Drop for LentAxes {
         if let Some(a) = self.axes.take() {
             LENT.with(|l| l.borrow_mut().push((self.key, self.fig.clone(), a)));
         }
+        // (as the release of a figure lock: see `artist::ModelGuard`)
+        super::artist::model_changed();
     }
 }
 
@@ -179,6 +181,8 @@ pub fn lent_take(key: usize, uid: u64) -> Option<LentAxes> {
         let mut l = l.borrow_mut();
         let i = l.iter().position(|e| e.0 == key && e.2.uid == uid)?;
         let (key, fig, a) = l.remove(i);
+        // (as the lock of a figure: see `artist::ModelGuard`)
+        super::artist::model_changed();
         Some(LentAxes { key, fig, axes: Some(a) })
     })
 }
@@ -239,7 +243,9 @@ impl Figure {
     /// Whether any external (Python-drawn) artist is in the figure.
     pub fn has_ext(&self) -> bool {
         self.children.iter().any(|c| matches!(c, FigChild::Ext(..)))
-            || self.axes.iter().any(|a| a.children.iter().any(|c| matches!(c, super::axes::Child::Ext(_))))
+            || self.axes.iter().any(|a| {
+                a.legend_ext.is_some() || a.children.iter().any(|c| matches!(c, super::axes::Child::Ext(_)))
+            })
     }
 
     pub fn new(figsize: Option<(f64, f64)>, dpi: Option<f64>, facecolor: Option<ColorSpec>, edgecolor: Option<ColorSpec>, linewidth: f64, frameon: Option<bool>) -> Figure {
@@ -323,7 +329,7 @@ impl Figure {
             }
         }
         for a in self.axes.iter().chain(self.detached.iter()) {
-            for c in &a.children {
+            for c in a.children.iter().chain(a.legend_ext.iter()) {
                 if let Child::Ext(e) = c {
                     f(ExtRef::Artist(e));
                 }
@@ -360,6 +366,7 @@ impl Figure {
         }
         for a in self.axes.iter_mut().chain(self.detached.iter_mut()) {
             a.children.retain(|c| !matches!(c, Child::Ext(_)));
+            a.legend_ext = None;
             a.ext_draw = None;
             a.trans_subfigure = None;
             for axis in [&mut a.xaxis, &mut a.yaxis] {
@@ -747,7 +754,9 @@ impl Figure {
             items.push((z, seq, it));
         }
         items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
-        for (_, _, it) in items {
+        let is_ext = |it: &Item| matches!(it, Item::Child(i) if matches!(children[*i], FigChild::Ext(..)));
+        let mut items = items.into_iter().peekable();
+        while let Some((_, _, it)) = items.next() {
             match it {
                 Item::Axes(i) => {
                     let (before, rest) = self.axes.split_at_mut(i);
@@ -765,7 +774,23 @@ impl Figure {
                     FigChild::Patch(p) => p.lk().draw(renderer, tc, &clip),
                     FigChild::Legend(_) => {}
                     FigChild::Ext(e, _) => {
-                        if e.visible() {
+                        // images that follow each other are drawn as one
+                        // image, as `_draw_list_compositing_images` does
+                        let mut group = Vec::new();
+                        if items.peek().is_some_and(|n| is_ext(&n.2)) && e.composites() {
+                            group.push(e.clone());
+                            while let Some((_, _, Item::Child(j))) = items.peek() {
+                                let FigChild::Ext(e2, _) = &children[*j] else { break };
+                                if !e2.composites() {
+                                    break;
+                                }
+                                group.push(e2.clone());
+                                items.next();
+                            }
+                        }
+                        if group.len() > 1 {
+                            e.draw_composited(&group, renderer, false);
+                        } else if e.visible() {
                             e.draw(renderer)
                         }
                     }

@@ -38,7 +38,9 @@ os.chdir(os.path.dirname(script))
 sys.argv = [script]
 t0 = time.perf_counter()
 warnings.simplefilter("ignore")
-runpy.run_path(script, run_name="__main__")
+# keep the script's globals alive while saving, as when it runs as a
+# script (otherwise saving depends on when the garbage collector frees them)
+script_globals = runpy.run_path(script, run_name="__main__")
 t1 = time.perf_counter()
 for num in plt.get_fignums():
     plt.figure(num).savefig(os.path.join(outdir, f"fig{num}.png"))
@@ -51,7 +53,8 @@ def run(impl, script, outdir, timeout):
     os.makedirs(outdir, exist_ok=True)
     for f in glob.glob(os.path.join(outdir, "*")):
         os.remove(f)
-    rc = os.path.join(here, "..", "mplrc")
+    # GALLERY_RC selects another matplotlibrc directory (e.g. the system one)
+    rc = os.environ.get("GALLERY_RC") or os.path.join(here, "..", "mplrc")
     try:
         p = subprocess.run([sys.executable, "-c", RUNNER, impl, script, outdir, rc],
                            capture_output=True, text=True, errors="replace", timeout=timeout)

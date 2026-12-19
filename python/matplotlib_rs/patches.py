@@ -2457,10 +2457,11 @@ class _Style:
         # - %(BoxStyle:table_and_accepts)s
         # - %(ConnectionStyle:table_and_accepts)s
         # - %(ArrowStyle:table_and_accepts)s
+        table = cls.pprint_styles()
         _docstring.interpd.register(**{
-            f"{cls.__name__}:table": cls.pprint_styles(),
+            f"{cls.__name__}:table": table,
             f"{cls.__name__}:table_and_accepts": (
-                cls.pprint_styles()
+                table
                 + "\n\n    .. ACCEPTS: ["
                 + "|".join(map(" '{}' ".format, cls._style_list))
                 + "]")
@@ -5034,6 +5035,8 @@ class _RsRectangle(_martist._RsOwned, Rectangle):
         x, y, w, h = g("bounds")
         self._x0, self._y0, self._width, self._height = x, y, w, h
         self._angle = g("angle")
+        self._sketch = g("sketch_params")
+        self._path_effects = g("path_effects")
 
     def get_data_transform(self):
         return _martist._RsOwnedTransformMixin.get_transform(self)

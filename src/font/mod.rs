@@ -10,5 +10,7 @@ pub mod outline;
 pub mod raster;
 pub mod sbit;
 pub mod sfnt;
+pub mod ttinterp;
+pub mod tthint;
 
 pub use face::{FontData, FtFont, GlyphBitmap};

@@ -45,9 +45,8 @@ from decimal import Decimal
 from numbers import Number
 
 import numpy as np
-from numpy import ma
 
-from matplotlib_rs import cbook
+from matplotlib_rs import _api, cbook
 
 
 class ConversionError(TypeError):
@@ -62,8 +61,9 @@ def _is_natively_supported(x):
     # Matplotlib natively supports all number types except Decimal.
     if np.iterable(x):
         # Assume lists are homogeneous as other functions in unit system.
+        masked = cbook._masked_constant()
         for thisx in x:
-            if thisx is ma.masked:
+            if thisx is masked:
                 continue
             return isinstance(thisx, Number) and not isinstance(thisx, Decimal)
     else:
@@ -151,8 +151,8 @@ class DecimalConverter(ConversionInterface):
         if isinstance(value, Decimal):
             return float(value)
         # value is Iterable[Decimal]
-        elif isinstance(value, ma.MaskedArray):
-            return ma.asarray(value, dtype=float)
+        elif isinstance(value, np.ma.MaskedArray):
+            return np.ma.asarray(value, dtype=float)
         else:
             return np.asarray(value, dtype=float)
 
@@ -171,7 +171,7 @@ class Registry(dict):
             # In case x in a masked array, access the underlying data (only its
             # type matters).  If x is a regular ndarray, getdata() just returns
             # the array itself.
-            x = np.ma.getdata(x).ravel()
+            x = (x if type(x) is np.ndarray else np.ma.getdata(x)).ravel()
             # If there are no elements in x, infer the units from its dtype
             if not x.size:
                 return self.get_converter(np.array([0], dtype=x.dtype))
@@ -194,3 +194,6 @@ class Registry(dict):
 
 registry = Registry()
 registry[Decimal] = DecimalConverter()
+
+
+__getattr__, __dir__ = _api.deferred_imports(globals(), {"ma": "numpy.ma"})

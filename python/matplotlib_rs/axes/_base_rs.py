@@ -112,18 +112,34 @@ def _rs_after_draw(axs, children=True):
                 sync(gen)
         texts = (ax.title, ax._left_title, ax._right_title, ax.xaxis.label,
                  ax.yaxis.label, ax.xaxis.offsetText, ax.yaxis.offsetText)
+        # An axes drawn at another position than its own (see
+        # _rs_draw_positions) keeps the state its texts were given after it
+        # was drawn in matplotlib, by the tight bbox the later locators took:
+        # their Rust twins get it back.
+        moved = ax.__dict__.get("_rs_draw_at") is not None
         for i, t in enumerate(texts):
             d = t.__dict__
             x, y = xy[2 * i], xy[2 * i + 1]
+            snap = d.get("_rs_snap")
+            if snap is not None:
+                # (what the Rust text holds now, for the changes to push)
+                snap["x"] = x
+                snap["y"] = y
+                if i >= 5:
+                    snap["text"] = xoffset if i == 5 else yoffset
+            if moved:
+                martist._DIRTY.add(t)
+                continue
             if x != d.get("_x"):
                 d["_x"] = np.float64(x)
             if y != d.get("_y"):
                 # (_update_title_position puts a title it does not move at
                 # the float 1.0)
                 d["_y"] = 1.0 if i < 3 and y == 1.0 else np.float64(y)
-        for t, s in ((texts[5], xoffset), (texts[6], yoffset)):
-            if s != t.__dict__.get("_text"):
-                t.__dict__["_text"] = s
+        if not moved:
+            for t, s in ((texts[5], xoffset), (texts[6], yoffset)):
+                if s != t.__dict__.get("_text"):
+                    t.__dict__["_text"] = s
         if ax.__dict__.get("_rs_own_position"):
             # twins: the position of the last of them drawn
             p = ax._rs.get_position(False, False)
@@ -131,6 +147,20 @@ def _rs_after_draw(axs, children=True):
                 ax._position.set_points(np.array([p[:2], p[2:]], float))
         if children:
             _rs_after_draw(ax.child_axes)
+
+
+def _rs_draw_positions(located):
+    """Draw the axes of *located*, (axes, position) pairs of what
+    ``_rs_prepare_draw`` returned for them, at the position their locator
+    gave them: matplotlib draws each axes right after applying its locator,
+    and the locators applied after it may move it again (they may apply its
+    aspect without its locator, e.g. for its tight bbox)."""
+    for ax, at in located:
+        d = ax.__dict__
+        at = None if ax._position.get_points().ravel().tolist() == at else tuple(at)
+        if at != d.get("_rs_draw_at"):
+            d["_rs"].set_draw_position(at)
+            d["_rs_draw_at"] = at
 
 
 def _rs_title_related(axs):
@@ -156,6 +186,17 @@ def _rs_title_related(axs):
             if a not in drawn and not _rs_py_drawn(a):
                 related[a] = None
     return list(related)
+
+
+def _rs_sync_helper_axes(axs):
+    """Once the axes *axs* are in place for a draw: give the Rust axes what
+    their locators read of the axes they belong to when those are other axes
+    (see ``Axis._rs_sync_helper``), from their positions for this draw."""
+    for ax in axs:
+        for axis in ax._axis_map.values():
+            sync = getattr(axis, "_rs_sync_helper", None)
+            if sync is not None:
+                sync()
 
 
 def _rs_title_axes(axs):
@@ -185,6 +226,34 @@ def _rs_title_axes(axs):
             d["_rs_title_axes"] = bool(order)
 
 
+def _rs_label_axes(axs):
+    """Give the Rust axes of each of *axs* the other Axes whose tick labels
+    place its x and y axis labels with its own: the Axes of
+    ``align_xlabels`` and ``align_ylabels`` (see
+    ``Axis._get_tick_boxes_siblings``), as uids."""
+    for ax in axs:
+        d = ax.__dict__
+        rs = d.get("_rs")
+        if rs is None:
+            continue
+        fig = ax.get_figure(root=False)
+        groups = fig._align_label_groups if fig is not None else {}
+        uids = []
+        for name in ("x", "y"):
+            group = groups.get(name)
+            if group is None or ax not in group:
+                uids.append(())
+                continue
+            uids.append(tuple(
+                a.__dict__["_rs"].uid for a in group.get_siblings(ax)
+                if a is not ax and a.__dict__.get("_rs") is not None
+                and not _rs_py_drawn(a)))
+        uids = tuple(uids)
+        if uids != d.get("_rs_label_axes", ((), ())):
+            rs.set_label_axes(list(uids[0]), list(uids[1]))
+            d["_rs_label_axes"] = uids
+
+
 def _rs_detach(ax, a):
     """Remove child *a* (just removed from ``ax._children``) from the Rust axes."""
     if isinstance(a, mtext.Text):
@@ -192,6 +261,39 @@ def _rs_detach(ax, a):
     rs = ax.__dict__.get("_rs") if ax is not None else None
     if rs is not None:
         rs.remove_child(a._h if a.__dict__.get("_rs_native_in") else a)
+
+
+class _BatchCycle:
+    """
+    The slots of a `_Pending` whose lines have colours of the property cycle
+    ("C1"), which matplotlib resolves as the lines draw: the batch has them
+    as its prototypes resolved them.  Synced, as the artists with such
+    colours are (see `.artist._rs_cycle_changed`), when the colours of the
+    cycle change: the prototypes resolve them anew, and the batch and the
+    handles made from it take them (all unchanged while the batch is not
+    exploded).  The artists created once the batch is exploded are synced
+    on their own (`_Pending._cycle_artists`).
+    """
+
+    def __init__(self, pending, slots):
+        self._pending = weakref.ref(pending)
+        self.slots = slots
+
+    def get_figure(self, root=True):
+        pending = self._pending()
+        axes = None if pending is None else pending._axref()
+        return None if axes is None else axes.get_figure(root=root)
+
+    def _rs_sync(self):
+        pending = self._pending()
+        if pending is None or pending.dead:
+            return
+        for s in self.slots:
+            if pending.exploded and pending.made[s] is not None:
+                continue
+            prototype = pending.slots[s]["prototype"]
+            prototype._h.set_many(prototype._rs_props())
+            pending.batch.set_line_colors(s, prototype._h)
 
 
 class _Pending:
@@ -253,15 +355,36 @@ class _Pending:
         #: (slot, labels): the labels of the first artists of a slot (see
         #: `set_labels`)
         self.labels = None
+        #: the slots whose lines have colours of the property cycle (see
+        #: `_BatchCycle`)
+        self.cycle = None
+        cycle = [s for s, slot in enumerate(slots)
+                 if martist._rs_has_cycle_colors(slot["prototype"])]
+        if cycle:
+            self.cycle = _BatchCycle(self, cycle)
+            martist._CYCLE_COLORED.add(self.cycle)
 
     def __len__(self):
         return self.n * len(self.slots)
+
+    def _cycle_artists(self, s):
+        """Note the artists created for slot *s* once the batch is exploded:
+        on their own, they are synced again when the colours of the
+        property cycle change, as other artists with such colours."""
+        made = self.made[s]
+        cycle = self.cycle
+        if made is not None and cycle is not None and s in cycle.slots:
+            for a in made:
+                martist._CYCLE_COLORED.add(a)
 
     def explode(self):
         """Hand the Rust axes the handles of the artists instead of the batch."""
         if self.exploded:
             return
         self.exploded = True
+        if self.cycle is not None:
+            for s in self.cycle.slots:
+                self._cycle_artists(s)
         children = self.axes._children
         if isinstance(children, _RsChildren) and self in children._packed:
             children._packed.remove(self)
@@ -285,6 +408,8 @@ class _Pending:
             made = self.made[s] = self.slots[s]["make"](
                 self.batch.handles(s), self._switch, self.dead)
             self._dress(s, made)
+            if self.exploded:
+                self._cycle_artists(s)
         return made
 
     def _dress(self, s, made, stand_in=False):
@@ -828,10 +953,15 @@ def _rs_attr(name):
 
 def _rs_py_drawn(ax):
     """Whether *ax* is drawn by matplotlib's Python code rather than by the
-    Rust core: non-rectilinear projections (polar, geo, 3d) and axes with
-    their own children (mpl_toolkits.axisartist)."""
+    Rust core: non-rectilinear projections (polar, geo, 3d), axes with their
+    own children (mpl_toolkits.axisartist) and classes that draw in Python
+    (``_rs_draw_in_python``: the host and parasite axes of
+    mpl_toolkits.axes_grid1, whose host draws the children of its parasites
+    with its own)."""
     from ._base import _AxesBase
-    return ax.name != "rectilinear" or type(ax).get_children is not _AxesBase.get_children
+    cls = type(ax)
+    return (ax.name != "rectilinear" or cls.get_children is not _AxesBase.get_children
+            or getattr(cls, "_rs_draw_in_python", False))
 
 
 def _patch_axes_base(cls):
@@ -924,6 +1054,9 @@ def _patch_axes_base(cls):
                        ("right", self._right_title)):
             rs.set_title_handle(loc, t._h)
             t._rs_native_in = True
+            # (pushed at the next sync: its changes so far were not queued,
+            # see Artist.stale)
+            martist._DIRTY.add(t)
         # matplotlib sets the spine positions when it creates the first
         # ticks; the Rust core creates the ticks itself.
         if not _rs_py_drawn(self):
@@ -953,10 +1086,13 @@ def _patch_axes_base(cls):
     cls._rs_sync = _rs_sync
 
     def _rs_prepare_draw(self, renderer):
-        """What matplotlib's ``Axes.draw`` does before drawing children."""
+        """What matplotlib's ``Axes.draw`` does before drawing children.
+
+        Returns the active position an axes not twinned gets from its axes
+        locator (for `_rs_draw_positions`), else None."""
         if _rs_py_drawn(self):
             martist._DIRTY.add(self)
-            return
+            return None
         self._unstale_viewLim()
         locator = self.get_axes_locator()
         self.apply_aspect(locator(self, renderer) if locator else None)
@@ -964,15 +1100,23 @@ def _patch_axes_base(cls):
         # last of them applied: each applies them again as it is drawn.
         d = self.__dict__
         twins = self._twinned_axes
+        at = None
         if self in twins:
             d["_rs"].set_own_position([
                 (a.__dict__["_rs"].uid, tuple(a._position.get_points().ravel().tolist()))
                 for a in twins.get_siblings(self) if a.__dict__.get("_rs") is not None])
             d["_rs_own_position"] = True
-        elif d.get("_rs_own_position"):
-            d["_rs"].set_own_position([])
-            d["_rs_own_position"] = False
+        else:
+            if d.get("_rs_own_position"):
+                d["_rs"].set_own_position([])
+                d["_rs_own_position"] = False
+            if locator is not None:
+                at = self._position.get_points().ravel().tolist()
+        if at is None and d.get("_rs_draw_at") is not None:
+            d["_rs"].set_draw_position(None)
+            d["_rs_draw_at"] = None
         self._rs_sync_title_decorations()
+        return at
 
     cls._rs_prepare_draw = _rs_prepare_draw
 
@@ -1046,14 +1190,20 @@ def _patch_axes_base(cls):
             for ax in axs:
                 axs.extend(ax.child_axes)
             # (the child axes apply their aspect as they are drawn)
+            located = []
             for ax in axs:
-                ax._rs_prepare_draw(renderer)
+                at = ax._rs_prepare_draw(renderer)
+                if at is not None:
+                    located.append((ax, at))
+            _rs_draw_positions(located)
             related = _rs_title_related(axs)
             for ax in related:
                 ax._rs_prepare_related()
             _rs_title_axes(axs)
+            _rs_label_axes(axs)
             fig = self.get_figure(root=True)
             fig._rs_sync_all(renderer)
+            _rs_sync_helper_axes(axs)
             stamp = mtext._rs_draw_begin(fig, renderer)
             try:
                 with martist._rs_drawing(fig, renderer):
@@ -1082,18 +1232,16 @@ def _patch_axes_base(cls):
 
     cls.add_child_axes = add_child_axes
 
-    # the legend is drawn among the children
+    # the legend is drawn with the children (after the child axes, as
+    # get_children gives it)
     def _get_legend_(self):
         return self.__dict__.get("_rs_legend_")
 
     def _set_legend_(self, leg):
         rs = self.__dict__.get("_rs")
-        old = self.__dict__.get("_rs_legend_")
-        if old is not None and rs is not None:
-            rs.remove_child(old)
         self.__dict__["_rs_legend_"] = leg
-        if leg is not None and rs is not None:
-            rs.add_child_raw(leg)
+        if rs is not None:
+            rs.set_legend_ext(leg)
 
     cls.legend_ = property(_get_legend_, _set_legend_)
 

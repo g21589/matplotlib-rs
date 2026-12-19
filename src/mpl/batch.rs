@@ -175,6 +175,31 @@ impl ArtistBatch {
         out
     }
 
+    /// Give the lines of slot *s* the colours of *src* (its colour, gap
+    /// colour and marker colours): the style the batch draws them with and
+    /// the handles made from it.  False if the slot has no lines.
+    pub fn set_line_colors(&mut self, s: usize, src: &Line2D) -> bool {
+        const NAMES: [&str; 5] = ["color", "gapcolor", "markeredgecolor", "markerfacecolor", "markerfacecoloralt"];
+        let slot = &mut self.slots[s];
+        match &mut slot.kind {
+            SlotKind::Lines { style, .. } | SlotKind::Ragged { style, .. } => {
+                for name in NAMES {
+                    style.copy_prop(src, name);
+                }
+            }
+            _ => return false,
+        }
+        for child in slot.handles.iter().flatten() {
+            if let Child::Line(line) = child {
+                let mut line = line.lk();
+                for name in NAMES {
+                    line.copy_prop(src, name);
+                }
+            }
+        }
+        true
+    }
+
     /// The artists of slot *s*, as the handles `Line2D.copy_many` and
     /// `Patch.copy_many_paths` make.
     pub fn handles(&mut self, s: usize) -> &[Child] {

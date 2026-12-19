@@ -133,7 +133,6 @@ and examples of using date locators and formatters.
 
 import itertools
 import logging
-import locale
 import math
 from numbers import Integral
 import string
@@ -612,14 +611,15 @@ class ScalarFormatter(Formatter):
         """
         Format *arg* with *fmt*, applying Unicode minus and locale if desired.
         """
+        if not self._useLocale:
+            return self.fix_minus(fmt % arg)
+        import locale
         return self.fix_minus(
                 # Escape commas introduced by locale.format_string if using math text,
                 # but not those present from the beginning in fmt.
-                (",".join(locale.format_string(part, (arg,), True).replace(",", "{,}")
-                          for part in fmt.split(",")) if self._useMathText
-                 else locale.format_string(fmt, (arg,), True))
-                if self._useLocale
-                else fmt % arg)
+                ",".join(locale.format_string(part, (arg,), True).replace(",", "{,}")
+                         for part in fmt.split(",")) if self._useMathText
+                else locale.format_string(fmt, (arg,), True))
 
     def get_useMathText(self):
         """
@@ -3109,3 +3109,6 @@ class AutoMinorLocator(Locator):
     def tick_values(self, vmin, vmax):
         raise NotImplementedError(
             f"Cannot get tick locations for a {type(self).__name__}")
+
+
+__getattr__, __dir__ = _api.deferred_imports(globals(), {"locale": "locale"})

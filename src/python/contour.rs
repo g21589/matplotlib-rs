@@ -8,7 +8,7 @@ use pyo3::types::{PyList, PyTuple};
 
 use crate::mpl::contour2014::{Mpl2014, Output};
 
-#[pyclass(name = "Mpl2014ContourGenerator", module = "matplotlib_rs._mplrs", unsendable)]
+#[pyclass(name = "Mpl2014ContourGenerator", module = "matplotlib_rs._mplrs")]
 pub struct PyMpl2014 {
     inner: Mpl2014,
     corner_mask: bool,

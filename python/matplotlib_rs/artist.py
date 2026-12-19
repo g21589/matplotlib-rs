@@ -10,7 +10,9 @@ import operator
 import os
 import re
 import sys
+import threading
 import warnings
+import weakref
 
 import numpy as np
 
@@ -118,12 +120,18 @@ class _DirtyArtists:
     Keep the queue on the root figure so subfigures share it and pending
     changes follow the figure when it is handed to another thread.
     """
+    # The number of artists queued so far: what is read from the Rust model
+    # while it is unchanged (see `_mplrs.model_gen`) is kept while this is
+    # too, nothing being queued meanwhile (see `.axis.Tick._rs_line`).
+    gen = 0
 
     def add(self, artist):
         fig = artist.get_figure(root=True)
         # Unattached artists are synced when attached to the model.
         if fig is not None:
             fig._rs_dirty.add(artist)
+        # (counted once queued: whatever read the count before reads again)
+        self.gen += 1
 
     def discard(self, artist):
         fig = artist.get_figure(root=True)
@@ -138,8 +146,9 @@ class _DirtyArtists:
 _DIRTY = _DirtyArtists()
 
 
-# The renderers of the native draws in progress (the innermost last).
-_RS_RENDERERS = []
+# The renderers of the native draws in progress in each thread (the
+# innermost last).
+_RS_RENDERERS = threading.local()
 
 
 @contextlib.contextmanager
@@ -147,11 +156,12 @@ def _rs_drawing(fig, renderer=None):
     # Python callbacks during a native draw may dirty this figure, but we
     # must defer those changes until its Rust model is unlocked.
     fig._rs_drawing_depth += 1
-    _RS_RENDERERS.append(renderer)
+    stack = _RS_RENDERERS.__dict__.setdefault("stack", [])
+    stack.append(renderer)
     try:
         yield
     finally:
-        _RS_RENDERERS.pop()
+        stack.pop()
         fig._rs_drawing_depth -= 1
 
 
@@ -167,7 +177,8 @@ def _rs_renderer_for(target):
     renderer for *target* alone, valid only during the draw.
     """
     from .backends.backend_agg import RendererAgg
-    renderer = _RS_RENDERERS[-1] if _RS_RENDERERS else None
+    stack = _RS_RENDERERS.__dict__.get("stack")
+    renderer = stack[-1] if stack else None
     if (type(renderer) is RendererAgg
             and (renderer.width, renderer.height, renderer.dpi)
             == (target.width, target.height, target.dpi)):
@@ -186,31 +197,36 @@ def _sync_dirty(fig):
     if fig is None or fig._rs_drawing_depth:
         return
     dirty = fig._rs_dirty
+    # (one artist at a time: those not synced yet stay in the queue, so that
+    # one re-read during the sync of another (`_RsOwned._rs_refresh`) is
+    # synced first)
     while dirty:
-        items = list(dirty)
-        dirty.clear()
-        for a in items:
-            if a.get_figure(root=True) is not fig:
-                continue  # removed or moved since the last sync
-            # move the artist between native and Python drawing first; the
-            # state of artists drawn by Python is not mirrored
-            switch = a.__dict__.get("_rs_switch")
-            if switch is not None:
-                switch(a)
-            native = a.__dict__.get("_rs_native_in")
-            if native is False:
-                continue
-            if (native is None and not isinstance(a, _RsOwned)
-                    and isinstance(a.__dict__.get("_h"), _PLAIN_HANDLES)):
-                continue  # never handed to the Rust model
-            sync = getattr(a, "_rs_sync", None)
-            if sync is not None:
-                sync()
+        try:
+            a = dirty.pop()
+        except KeyError:  # (only dead references were left)
+            break
+        if a.get_figure(root=True) is not fig:
+            continue  # removed or moved since the last sync
+        # move the artist between native and Python drawing first; the
+        # state of artists drawn by Python is not mirrored
+        switch = a.__dict__.get("_rs_switch")
+        if switch is not None:
+            switch(a)
+        native = a.__dict__.get("_rs_native_in")
+        if native is False:
+            continue
+        if (native is None and not isinstance(a, _RsOwned)
+                and isinstance(a.__dict__.get("_h"), _PLAIN_HANDLES)):
+            continue  # never handed to the Rust model
+        sync = getattr(a, "_rs_sync", None)
+        if sync is not None:
+            sync()
 
 
 # Rust twins of plain lines, texts and patches: only those given to the Rust
 # model (flagged by ``_rs_native_in``) need their state mirrored.
 _PLAIN_HANDLES = (_mplrs.Line2D, _mplrs.Text, _mplrs.Patch)
+_PLAIN_HANDLE_TYPES = frozenset(_PLAIN_HANDLES)
 
 
 def _rs_clip_path(a):
@@ -237,6 +253,7 @@ def _rs_base_props(a, d, *, patch=False):
     d["snap"] = a._snap
     d["in_layout"] = bool(a._in_layout)
     d["sketch_params"] = a._sketch
+    d["path_effects"] = a._path_effects
     d["gid"] = None if a._gid is None else str(a._gid)
     d["url"] = None if a._url is None else str(a._url)
     d["animated"] = bool(a._animated)
@@ -263,14 +280,33 @@ def _rs_base_props(a, d, *, patch=False):
         d["clip_box"] = None
     else:
         spec = getattr(cb, "_rs_clip_spec", None)
-        if spec is None:
-            try:
-                (x0, y0), (x1, y1) = cb.get_points()
-                spec = (float(x0), float(y0), float(x1), float(y1))
-            except Exception:
-                spec = None
-        d["clip_box"] = spec
+        d["clip_box"] = _rs_clip_box_spec(cb) if spec is None else spec
     return d
+
+
+def _rs_clip_box_spec(cb):
+    """
+    The Rust spec of a clip box other than the box of an Axes.
+
+    A `.TransformedBbox` of a `.Bbox` by an affine transform, such as the
+    clip box that ``set_clip_path(rect)`` gives, is evaluated by the Rust
+    core when it draws, as matplotlib evaluates it then: it follows the
+    transform through layouts and the dpi of ``savefig``.  Other clip boxes
+    are given by their points in display coordinates now.
+    """
+    if type(cb) is TransformedBbox and type(cb._bbox) is Bbox and cb._transform.is_affine:
+        from ._live import tspec
+        try:
+            (x0, y0), (x1, y1) = cb._bbox.get_points()
+            return ("tbbox", (float(x0), float(y0), float(x1), float(y1)),
+                    tspec(cb._transform))
+        except NotImplementedError:
+            pass
+    try:
+        (x0, y0), (x1, y1) = cb.get_points()
+        return (float(x0), float(y0), float(x1), float(y1))
+    except Exception:
+        return None
 
 
 _MISSING = object()
@@ -291,6 +327,107 @@ def _rs_same(a, b):
         return False
 
 
+# Colours given as entries of the property cycle ("C1") are resolved by
+# matplotlib as Text and Line2D draw (they keep the colour they are given),
+# by the Rust model as the artists are synced.  The artists with such
+# colours are synced again, before the next draw, when the colours of the
+# cycle change (see `_rcpush`), as are the axes whose tick parameters have
+# such colours (`axis.Axis._rs_cycle_sync`).
+_CYCLE_COLORED = weakref.WeakSet()
+_CYCLE_AXES = weakref.WeakSet()
+_CYCLE_PENDING = weakref.WeakSet()  # (axes to sync)
+_CN = re.compile(r"\AC[0-9]+\Z")
+
+
+def _is_cycle_color(c):
+    """Whether colour *c* (or ``(c, alpha)``) is an entry of the property
+    cycle, "CN"."""
+    if isinstance(c, tuple) and len(c) == 2:
+        c = c[0]
+    return isinstance(c, str) and c[:1] == "C" and _CN.match(c) is not None
+
+
+def _rs_cycle_colors(a, colors):
+    """Note whether *colors*, those of artist *a* its sync resolves, have
+    entries of the property cycle."""
+    try:
+        if any(map(_is_cycle_color, colors)):
+            _CYCLE_COLORED.add(a)
+        elif _CYCLE_COLORED:
+            _CYCLE_COLORED.discard(a)
+    except TypeError:  # (an unhashable artist)
+        pass
+
+
+_COLOR_ATTRS = ("_color", "_gapcolor", "_markeredgecolor", "_markerfacecolor",
+                "_markerfacecoloralt")
+
+
+def _rs_has_cycle_colors(a):
+    """Whether Text or Line2D *a* has colours of the property cycle (which
+    the artists drawn from it as a batch would not follow)."""
+    d = a.__dict__
+    return any(_is_cycle_color(d.get(k)) for k in _COLOR_ATTRS)
+
+
+def _rs_cycle_changed():
+    """The colours of the property cycle changed: see `_CYCLE_COLORED`."""
+    for a in list(_CYCLE_COLORED):
+        _DIRTY.add(a)
+    for axis in list(_CYCLE_AXES):
+        _CYCLE_PENDING.add(axis)
+        _DIRTY.add(axis)
+
+
+def _rs_color_read(raw, value, hints=()):
+    """The colour a view of an artist of the Rust model keeps when it reads
+    the colour *value* there: its own colour *raw*, as it was given (e.g.
+    "C1"), if that is *value*, else the first of *hints* (the colours the
+    artist would have in matplotlib, e.g. "black" for a tick line) that is."""
+    if isinstance(value, str) or raw is None and not hints:
+        return value
+    from . import colors as mcolors
+    for c in (raw, *hints):
+        if c is None or isinstance(c, np.ndarray):
+            continue
+        try:
+            if mcolors.to_rgba(c) == tuple(value):
+                return c
+        except (ValueError, TypeError):
+            pass
+    return value
+
+
+def _rs_data_read(raw, value, hint=None):
+    """The data (x or y) a view of a line of the Rust model keeps when it
+    reads the array *value* there: *hint*, the data the line would have in
+    matplotlib (e.g. the tuple that `Tick.update_position` gives a tick line,
+    which may have been the list of an equal value before), if that is
+    *value*, else its own data *raw*, as it was given, if that is."""
+    for c in (hint, raw):
+        if c is None:
+            continue
+        try:
+            a = np.asarray(c, float)
+        except (TypeError, ValueError):
+            continue
+        if a.shape == value.shape and np.array_equal(a, value, equal_nan=True):
+            return c
+    return value
+
+
+def _rs_tick_hints(view, h):
+    """For *view*, a view of a label or a line of a tick of the Rust model
+    (with handle *h*), what matplotlib's own tick would hold for it (see
+    `.axis.Axis._rs_part_hints`); None for other views."""
+    name = view.__dict__.get("_rs_tick_axis")
+    if name is None:
+        return None
+    axis = getattr(view._rs_owner, "_axis_map", {}).get(name)
+    hints = getattr(axis, "_rs_part_hints", None)
+    return None if hints is None else hints(h)
+
+
 class _RsOwned:
     """
     Mixin for Python views of artists owned by the Rust model (tick labels,
@@ -304,10 +441,11 @@ class _RsOwned:
     _rs_owner = None  # the Python Axes or Figure whose Rust model holds it
 
     @classmethod
-    def _from_rs(cls, h, owner=None):
+    def _from_rs(cls, h, owner=None, **attrs):
         self = cls._rs_blank()
         self._rs_owner = owner
         self.__dict__["_h"] = h
+        self.__dict__.update(attrs)  # (read by `_rs_read`)
         self._rs_refresh()
         return self
 
@@ -318,15 +456,37 @@ class _RsOwned:
             self._rs_sync()
         h = self.__dict__.pop("_h")
         try:
-            # skip re-reading a Rust object that has not changed
+            # skip re-reading a Rust object that has not changed (nor what
+            # else its reading follows, see `_rs_read_key`)
             sig = h.state_hash() if hasattr(h, "state_hash") else None
-            if sig is not None and sig == self.__dict__.get("_rs_sig"):
+            if sig is not None and (sig, self._rs_read_key(h)) == self.__dict__.get("_rs_sig"):
                 return
             self._rs_read(h.get)
         finally:
             self.__dict__["_h"] = h
         self._rs_snap = self._rs_props()
-        self._rs_sig = sig
+        self._rs_sig = None if sig is None else (sig, self._rs_read_key(h))
+
+    def _rs_read_key(self, h):
+        """What the view's reading of the Rust state (of handle *h*) follows
+        besides that state: for a label or line of a tick, what the types of
+        its tick's location and the forms of its colours follow (see
+        `.axis.Axis._rs_hint_key`), and while the tick has no location yet,
+        whether it has one now (its data may stay the same as the location
+        comes, to be read then as matplotlib's tick holds it)."""
+        d = self.__dict__
+        name = d.get("_rs_tick_axis")
+        if name is None:
+            return None
+        axis = getattr(self._rs_owner, "_axis_map", {}).get(name)
+        hint_key = getattr(axis, "_rs_hint_key", None)
+        key = None if hint_key is None else hint_key()
+        if d.get("_rs_unpositioned"):
+            positioned = getattr(axis, "_rs_tick_positioned", None)
+            if key is None or positioned is None:
+                return object()  # (never the same: read it each time)
+            return key, positioned(h)
+        return key
 
     def _rs_sync(self):
         d = self._rs_props()
@@ -428,6 +588,36 @@ def _rs_axes_patch_transform(rect):
     return trf
 
 
+def _rs_axes_patch_clipbox(rect):
+    """
+    The clip box that ``set_clip_path(rect)`` gives for the patch *rect* of
+    an Axes, ``TransformedBbox(Bbox.unit(), rect.get_transform())``.
+
+    While the rectangle is the unit square of the Axes, the box is that of
+    the Axes, which the Rust core finds itself and lazy artists check for.
+    Once it is resized (``ax.patch.set_bounds``), the artists clipped to it
+    from then on are clipped to the new rectangle, as in matplotlib.
+    """
+    trf = _rs_axes_patch_transform(rect)
+    box = TransformedBbox(Bbox.unit(), trf)
+    kept = rect.__dict__.get("_rs_clip_transform")
+    # (key: the bounds, angle, rotation point and aspect ratio correction)
+    if (kept is not None and kept[2] is trf and kept[0][:5] == (0, 0, 1, 1, 0)
+            and kept[0][6] == 1 and getattr(kept[1], "_rs_spec", None) == "axes"):
+        box._rs_clip_spec = "axes"
+    return box
+
+
+# The parameters of the signatures of the set() methods (shared by them, as
+# making them takes long).
+_SET_SELF_PARAMETER = Parameter("self", Parameter.POSITIONAL_OR_KEYWORD)
+
+
+@cache
+def _set_parameter(prop):
+    return Parameter(prop, Parameter.KEYWORD_ONLY, default=_api.UNSET)
+
+
 class Artist:
     """
     Abstract base class for objects that render into a FigureCanvas.
@@ -483,8 +673,8 @@ class Artist:
         if setters is None:
             setters = ArtistInspector(cls).get_setters()
         cls.set.__signature__ = Signature(
-            [Parameter("self", Parameter.POSITIONAL_OR_KEYWORD),
-             *[Parameter(prop, Parameter.KEYWORD_ONLY, default=_api.UNSET)
+            [_SET_SELF_PARAMETER,
+             *[_set_parameter(prop)
                for prop in setters
                if prop not in Artist._PROPERTIES_EXCLUDED_FROM_SET]])
         cls.set._autogenerated_signature = True
@@ -572,6 +762,13 @@ Supported properties are
                 self.draw(renderer)
         else:
             self.draw(target)
+
+    # Called by the Rust core for artists it does not draw itself that
+    # follow each other: whether `.image._draw_list_compositing_images` puts
+    # this one in a group of images composited together (see
+    # `.image._ImageBase._rs_draw_group`).
+    def _rs_composites(self):
+        return False
 
     def _rs_sticky_edges(self):
         se = self._sticky_edges
@@ -695,8 +892,15 @@ Supported properties are
     @stale.setter
     def stale(self, val):
         self._stale = val
-        if val and self.__dict__.get("_h") is not None:
-            _DIRTY.add(self)
+        if val:
+            d = self.__dict__
+            h = d.get("_h")
+            # (not an artist never handed to the Rust model, e.g. of an
+            # Axes drawn by Python: `_sync_dirty` skips those)
+            if h is not None and ("_rs_switch" in d or "_rs_native_in" in d
+                                  or type(h) not in _PLAIN_HANDLE_TYPES
+                                  or isinstance(self, _RsOwned)):
+                _DIRTY.add(self)
 
         # if the artist is animated it does not take normal part in the
         # draw stack and is not expected to be drawn as part of the normal
@@ -1231,9 +1435,7 @@ Supported properties are
         if transform is None:
             if isinstance(path, Rectangle):
                 if getattr(path, "_rs_axes_patch", False):
-                    self.clipbox = TransformedBbox(
-                        Bbox.unit(), _rs_axes_patch_transform(path))
-                    self.clipbox._rs_clip_spec = "axes"
+                    self.clipbox = _rs_axes_patch_clipbox(path)
                 else:
                     self.clipbox = TransformedBbox(Bbox.unit(),
                                                    path.get_transform())

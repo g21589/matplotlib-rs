@@ -18,6 +18,10 @@ os.environ["MPLRS_NO_DOC_CACHE"] = "1"
 import matplotlib_rs  # noqa: E402
 matplotlib_rs.install()
 import matplotlib.pyplot  # noqa: E402,F401
+# pyplot imports its modules (figure, the projections, ...) when first used
+matplotlib.pyplot.figure  # noqa: B018
+import matplotlib.projections.geo  # noqa: E402,F401 (imported on first use)
+import matplotlib.projections.polar  # noqa: E402,F401
 import matplotlib.artist as martist  # noqa: E402
 import mpl_toolkits.mplot3d  # noqa: E402,F401
 import mpl_toolkits.axes_grid1  # noqa: E402,F401

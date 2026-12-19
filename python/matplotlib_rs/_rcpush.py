@@ -1,6 +1,7 @@
 """Mirror rcParams into the Rust rc store (typed values)."""
 from enum import Enum
 import re
+import sys
 
 from . import _mplrs
 
@@ -52,11 +53,35 @@ def convert(key, v):
     return None
 
 
+# the colours of the property cycle last given to the Rust store
+_cycle = None
+
+
+def _cycle_pushed(colors):
+    """The Rust store has the colours *colors* of the property cycle: when
+    they change, the artists with colours of the cycle ("CN") are synced
+    again (`artist._rs_cycle_changed`)."""
+    global _cycle
+    if colors == _cycle:
+        return
+    changed = _cycle is not None
+    _cycle = colors
+    artist = sys.modules.get(__package__ + ".artist")
+    if changed and artist is not None:
+        artist._rs_cycle_changed()
+
+
 def push(key, val):
+    if key == "path.effects":
+        # (Python objects: kept apart from the typed values)
+        _mplrs.set_rc_path_effects(val)
+        return
     c = convert(key, val)
     if c is not None:
         _mplrs.rc_set({key: c})
     if key == "axes.prop_cycle":
+        if c is not None:
+            _cycle_pushed(c[1])
         # colours given as "CN" depend on the property cycle
         from . import rcParams
         upd = {}
@@ -77,8 +102,11 @@ def push_all(rc):
     if pc is not None:
         out["axes.prop_cycle"] = convert("axes.prop_cycle", pc)
         _mplrs.rc_set({"axes.prop_cycle": out["axes.prop_cycle"]})
+        _cycle_pushed(out["axes.prop_cycle"][1])
     for k in rc.keys():
         c = convert(k, rc._get(k))
         if c is not None:
             out[k] = c
     _mplrs.rc_set(out)
+    if "path.effects" in rc:
+        _mplrs.set_rc_path_effects(rc._get("path.effects"))

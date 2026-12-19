@@ -136,6 +136,50 @@ class _MText:
         return None
 
 
+def draw_with_effects(effects, target, name, args):
+    """
+    The drawing call *name* (with the plain data *args*) of an artist drawn
+    by the Rust core with the path effects *effects*, made as matplotlib's
+    artists make it: ``PathEffectRenderer(effects, renderer).name(...)``.
+
+    *target* is the renderer of the draw: the Rust Agg renderer, or a
+    Python renderer the Rust core forwards to.
+    """
+    if isinstance(target, _mplrs.RendererAgg):
+        from .artist import _rs_renderer_for
+        with _rs_renderer_for(target) as renderer:
+            _draw_with_effects(effects, renderer, name, args)
+    else:
+        _draw_with_effects(effects, target, name, args)
+
+
+def _draw_with_effects(effects, renderer, name, args):
+    from .patheffects import PathEffectRenderer
+    effects_renderer = PathEffectRenderer(effects, renderer)
+    gc = _gc(renderer, args[0], {})
+    if name == "draw_path":
+        _, path, matrix, face = args
+        effects_renderer.draw_path(gc, _path(*path), Affine2D(matrix), face)
+    elif name == "draw_markers":
+        _, marker, marker_matrix, path, matrix, face = args
+        effects_renderer.draw_markers(gc, _path(*marker), Affine2D(marker_matrix),
+                                      _path(*path), Affine2D(matrix), face)
+    elif name == "draw_path_collection":
+        (_, master, paths, transforms, offsets, offset_matrix, facecolors,
+         edgecolors, linewidths, linestyles, antialiaseds) = args
+        effects_renderer.draw_path_collection(
+            gc, Affine2D(master), [_path(*p) for p in paths],
+            [np.asarray(t) for t in transforms], np.asarray(offsets).reshape(-1, 2),
+            Affine2D(offset_matrix), facecolors, edgecolors, linewidths, linestyles,
+            antialiaseds, [None], "screen")
+    elif name == "draw_text":
+        _, x, y, s, prop, angle, ismath = args
+        effects_renderer.draw_text(gc, x, y, s, _fontprops(prop), angle, ismath=ismath)
+    else:
+        raise ValueError(name)
+    gc.restore()
+
+
 class Target:
     """The renderer the Rust core forwards to, with per-draw caches."""
 
@@ -194,9 +238,17 @@ class Target:
 
     def artist_start(self):
         r = self.renderer
-        if r._raster_depth == 0 and r._rasterizing:
-            r.stop_rasterizing()
-            r._rasterizing = False
+        if r._raster_depth == 0:
+            if r._rasterizing:
+                r.stop_rasterizing()
+                r._rasterizing = False
+        elif r._rasterizing:
+            # inside a rasterized group, what each artist drawn before did
+            # once drawn: restart rasterizing to prevent merging
+            fig = getattr(r, "figure", None)  # (a MixedModeRenderer's)
+            if fig is not None and fig.suppressComposite:
+                r.stop_rasterizing()
+                r.start_rasterizing()
 
     def raster_begin(self):
         r = self.renderer

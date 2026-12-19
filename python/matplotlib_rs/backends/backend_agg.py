@@ -224,10 +224,12 @@ class RendererAgg(RendererBase):
         aa = np.ascontiguousarray(antialiaseds, dtype=np.uint8).ravel()
         hc = np.ascontiguousarray(hatchcolors, dtype=float).reshape(-1, 4) \
             if hatchcolors is not None and len(hatchcolors) else np.zeros((0, 4))
+        if not (isinstance(paths, list)
+                or isinstance(paths, np.ndarray) and paths.ndim == 3):
+            paths = list(paths)
+        # (the Rust renderer reads each Path's vertices and codes itself)
         self._renderer.draw_path_collection(
-            _gc_dict(gc), _matrix(master_transform),
-            paths if isinstance(paths, np.ndarray) and paths.ndim == 3 else
-            [(_vertices(p), _codes(p)) for p in paths],
+            _gc_dict(gc), _matrix(master_transform), paths,
             transforms, offsets, _matrix(offset_trans), fc, ec, lw, dashes, aa, hc)
 
     def draw_image(self, gc, x, y, im):

@@ -564,9 +564,10 @@ pub struct ResolvedFont {
 }
 
 impl ResolvedFont {
-    /// FreeType-like font objects at `size` points and `dpi`, with the Last
-    /// Resort font on its first charmap (as `font_manager._get_font` does).
-    pub fn ft_fonts(&self, size: f64, dpi: f64) -> Vec<crate::font::FtFont> {
+    /// FreeType-like font objects at `size` points and `dpi`, loading glyphs
+    /// with `FT_LOAD_*` *flags*, with the Last Resort font on its first
+    /// charmap (as `font_manager._get_font` does).
+    pub fn ft_fonts(&self, size: f64, dpi: f64, flags: u32) -> Vec<crate::font::FtFont> {
         self.fonts
             .iter()
             .enumerate()
@@ -576,6 +577,7 @@ impl ResolvedFont {
                     f.charmap = Some(0);
                 }
                 f.set_size(size, dpi);
+                f.load_flags = flags;
                 f
             })
             .collect()

@@ -1,11 +1,45 @@
 //! `FT2Font` equivalent: a TrueType face with FreeType-compatible sizing,
 //! transforms and rendering, and libraqm/HarfBuzz(hb-ft)-compatible layout.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::grays;
-use super::outline::{div_fix, mul_fix, BBox, FtMatrix, Outline};
+use super::outline::{div_fix, mul_div, mul_fix, BBox, FtMatrix, Outline};
+use super::raster::OUTLINE_HIGH_PRECISION;
 use super::sfnt::{FontError, SfntFace};
+use super::tthint::{FaceHints, HintedSize};
+use super::ttinterp::pix_round;
+
+/// The `FT_LOAD_*` flags (matplotlib's `LoadFlags`) that glyph loading uses.
+pub mod load_flags {
+    pub const DEFAULT: u32 = 0;
+    pub const NO_SCALE: u32 = 1 << 0;
+    pub const NO_HINTING: u32 = 1 << 1;
+    pub const NO_BITMAP: u32 = 1 << 3;
+    pub const FORCE_AUTOHINT: u32 = 1 << 5;
+    pub const IGNORE_TRANSFORM: u32 = 1 << 11;
+    pub const NO_AUTOHINT: u32 = 1 << 15;
+    pub const TARGET_LIGHT: u32 = 1 << 16;
+    pub const TARGET_MONO: u32 = 2 << 16;
+
+    /// `FT_LOAD_TARGET_MODE`
+    pub fn target_mode(flags: u32) -> u8 {
+        ((flags >> 16) & 15) as u8
+    }
+
+    /// matplotlib's `backend_agg.get_hinting_flag()` for a value of the
+    /// `text.hinting` rcParam.
+    pub fn from_rc(hinting: &str) -> u32 {
+        match hinting {
+            "default" | "either" => DEFAULT,
+            "no_autohint" | "native" => NO_AUTOHINT,
+            "force_autohint" | "auto" => FORCE_AUTOHINT,
+            _ => NO_HINTING,
+        }
+    }
+}
+use load_flags::{FORCE_AUTOHINT, IGNORE_TRANSFORM, NO_AUTOHINT, NO_BITMAP, NO_HINTING, NO_SCALE};
 
 /// A rendered glyph bitmap (`FT_Bitmap` + `bitmap_left/top`).
 #[derive(Clone, Debug, Default)]
@@ -56,9 +90,24 @@ pub struct FontData {
     /// the `cmap` subtables (FreeType's charmaps) and the default one
     pub cmaps: Vec<super::cmap::Subtable>,
     pub default_cmap: Option<usize>,
+    /// the TrueType hinting programs, read at the first hinted load
+    hints: OnceLock<Option<FaceHints>>,
+    /// the hinting state of each size and render mode hinted so far
+    hinted_sizes: Mutex<HashMap<HintKey, Arc<HintedSize>>>,
+}
+
+/// What a size's hinting state depends on: the size metrics, the
+/// resolution (`MPS`) and the render mode (`GETINFO`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct HintKey {
+    ppem: (u16, u16),
+    scale: (i64, i64),
+    resolution: u32,
+    mode: u8,
 }
 
 /// An `FT2Font`-like object; cheap to create from shared [`FontData`].
+#[derive(Clone)]
 pub struct FtFont {
     pub data: Arc<FontData>,
     /// the selected charmap (`FT_Set_Charmap`)
@@ -75,6 +124,12 @@ pub struct FtFont {
     pub embedded_bitmaps: bool,
     /// the strike `set_size` selected
     strike: Option<super::sbit::Strike>,
+    /// `FT_Set_Char_Size`'s resolution
+    resolution: u32,
+    /// the `FT_LOAD_*` flags of the loads that take none: laying out,
+    /// measuring and rendering text (matplotlib passes its `text.hinting`
+    /// flag for raster output)
+    pub load_flags: u32,
 }
 
 impl FontData {
@@ -84,7 +139,28 @@ impl FontData {
         let sfnt = SfntFace::parse(bytes, index)?;
         let cmaps = sfnt.table_data(b"cmap").map(super::cmap::subtables).unwrap_or_default();
         let default_cmap = super::cmap::default_charmap(&cmaps);
-        Ok(FontData { sfnt, hb_font, cmaps, default_cmap })
+        Ok(FontData { sfnt, hb_font, cmaps, default_cmap, hints: OnceLock::new(), hinted_sizes: Mutex::default() })
+    }
+
+    /// The face's TrueType hinting programs (None: no TrueType outlines).
+    fn face_hints(&self) -> Option<&FaceHints> {
+        self.hints.get_or_init(|| FaceHints::new(&self.sfnt)).as_ref()
+    }
+
+    /// The hinting state of a size: `fpgm` and `prep` run once for each.
+    fn hinted_size(&self, hints: &FaceHints, size: SizeMetrics, resolution: u32, mode: u8) -> Arc<HintedSize> {
+        let key = HintKey { ppem: (size.x_ppem, size.y_ppem), scale: (size.x_scale, size.y_scale), resolution, mode };
+        if let Some(h) = self.hinted_sizes.lock().unwrap().get(&key) {
+            return h.clone();
+        }
+        let h = Arc::new(HintedSize::new(
+            hints, &self.sfnt, size.x_ppem, size.y_ppem, size.x_scale, size.y_scale, resolution, mode,
+        ));
+        let mut sizes = self.hinted_sizes.lock().unwrap();
+        if sizes.len() >= 64 {
+            sizes.clear();
+        }
+        sizes.entry(key).or_insert(h).clone()
     }
 }
 
@@ -118,6 +194,8 @@ impl FtFont {
             transform_flags: 0,
             embedded_bitmaps: false,
             strike: None,
+            resolution: 72,
+            load_flags: NO_HINTING,
         }
     }
 
@@ -137,6 +215,7 @@ impl FtFont {
         if res == 0 {
             res = 72;
         }
+        self.resolution = res as u32;
         let upem = self.sfnt().units_per_em as i64;
         // FT_REQUEST_WIDTH / FT_REQUEST_HEIGHT
         let scaled = (char_width * res + 36) / 72;
@@ -167,43 +246,94 @@ impl FtFont {
         }
     }
 
-    /// `FT_Load_Glyph(NO_HINTING)`: scaled outline with the face transform applied.
-    pub fn load_glyph(&self, gid: u32) -> Result<Outline, FontError> {
-        let mut o = self.sfnt().load_glyph(gid, self.size.x_scale, self.size.y_scale)?;
-        if self.transform_flags != 0 {
-            // ft_smooth_transform applies both unconditionally
-            o.transform(&self.matrix);
-            o.translate(self.delta.0, self.delta.1);
+    /// `FT_Load_Glyph`'s choice for *flags*: the size's hinting state when
+    /// the glyph is hinted by the TrueType bytecode interpreter, None when
+    /// it loads unhinted — as here where FreeType would use its autohinter
+    /// or its CFF hinter, which are not ported.
+    fn native_hinting(&self, flags: u32) -> Option<Arc<HintedSize>> {
+        if flags & (NO_HINTING | NO_SCALE) != 0 || self.size.x_ppem == 0 || self.size.y_ppem == 0 {
+            return None;
         }
-        Ok(o)
+        let hints = self.data.face_hints()?;
+        // the autohinter is chosen under transforms that keep the axes
+        let m = &self.matrix;
+        let axis_aligned = flags & IGNORE_TRANSFORM != 0 || (m.yx == 0 && m.xx != 0) || (m.xx == 0 && m.yx != 0);
+        let mode = load_flags::target_mode(flags);
+        let autohint = flags & FORCE_AUTOHINT != 0
+            // (the TrueType driver does not hint lightly)
+            || mode == super::ttinterp::MODE_LIGHT
+            || !hints.native_by_default;
+        if flags & NO_AUTOHINT == 0 && axis_aligned && autohint {
+            return None;
+        }
+        Some(self.data.hinted_size(hints, self.size, self.resolution, mode))
     }
 
-    /// `FT_Load_Glyph` + `FT_Render_Glyph(FT_RENDER_MODE_NORMAL)`.
+    /// Whether `FT_Load_Glyph(gid, flags)` hints with the TrueType bytecode
+    /// interpreter.
+    pub fn hints_natively(&self, flags: u32) -> bool {
+        self.native_hinting(flags).is_some()
+    }
+
+    /// The face transform of a load, if any.
+    fn transform_of(&self, flags: u32) -> Option<(&FtMatrix, (i64, i64))> {
+        (self.transform_flags != 0 && flags & IGNORE_TRANSFORM == 0).then_some((&self.matrix, self.delta))
+    }
+
+    /// `FT_Load_Glyph(gid, flags)`'s outline, embedded bitmaps aside: scaled
+    /// (or in font units with `FT_LOAD_NO_SCALE`), hinted as *flags* ask,
+    /// with the face transform applied; and its `FT_OUTLINE_*` flags.
+    pub fn load_outline(&self, gid: u32, flags: u32) -> Result<(Outline, u32), FontError> {
+        let (mut o, mut oflags) = match self.native_hinting(flags) {
+            Some(size) => {
+                let g = size.load_glyph(self.sfnt(), gid)?;
+                (g.outline.clone(), g.flags)
+            }
+            None if flags & NO_SCALE != 0 => (self.sfnt().load_glyph(gid, 0x10000, 0x10000)?, 0),
+            None => (self.sfnt().load_glyph(gid, self.size.x_scale, self.size.y_scale)?, 0),
+        };
+        // the TrueType and CFF loaders ask for high precision below 24 ppem
+        if flags & NO_SCALE == 0 && self.size.y_ppem < 24 {
+            oflags |= OUTLINE_HIGH_PRECISION;
+        }
+        if let Some((m, d)) = self.transform_of(flags) {
+            // ft_smooth_transform applies both unconditionally
+            o.transform(m);
+            o.translate(d.0, d.1);
+        }
+        Ok((o, oflags))
+    }
+
+    /// `FT_Load_Glyph(NO_HINTING)`: scaled outline with the face transform applied.
+    pub fn load_glyph(&self, gid: u32) -> Result<Outline, FontError> {
+        Ok(self.load_outline(gid, NO_HINTING)?.0)
+    }
+
+    /// `FT_Load_Glyph(load_flags)` + `FT_Render_Glyph(FT_RENDER_MODE_NORMAL)`.
     pub fn render_glyph(&self, gid: u32) -> Result<GlyphBitmap, FontError> {
-        let mut outline = self.load_glyph(gid)?;
+        let (mut outline, _) = self.load_outline(gid, self.load_flags)?;
         render_outline(&mut outline, Some(self.size))
     }
 
-    /// `FT_Load_Glyph` + `FT_Render_Glyph(FT_RENDER_MODE_MONO)`, as 0 or 255
-    /// (see [`render_outline_mono`]).
+    /// `FT_Load_Glyph(load_flags)` + `FT_Render_Glyph(FT_RENDER_MODE_MONO)`,
+    /// as 0 or 255 (see [`render_outline_mono`]).
     pub fn render_glyph_mono(&self, gid: u32) -> Result<GlyphBitmap, FontError> {
-        let mut outline = self.load_glyph(gid)?;
-        // the TrueType and CFF loaders ask for high precision below 24 ppem
-        let flags = if self.size.y_ppem < 24 { super::raster::OUTLINE_HIGH_PRECISION } else { 0 };
+        let (mut outline, flags) = self.load_outline(gid, self.load_flags)?;
         render_outline_mono(&mut outline, flags, Some(self.size))
     }
 
     /// Metrics of `FT_Load_Glyph(gid, FT_LOAD_NO_HINTING)` as matplotlib's
     /// `FT2Font.load_glyph` reports them (26.6, `linearHoriAdvance` 16.16).
     pub fn glyph_metrics(&self, gid: u32) -> Result<GlyphMetrics, FontError> {
-        Ok(self.load_glyph_full(gid, false)?.1)
+        Ok(self.load_glyph_full(gid, NO_HINTING)?.1)
     }
 
-    /// `FT_Load_Glyph` with or without `FT_LOAD_NO_SCALE`: the outline (after
-    /// the face transform) and its metrics; unscaled values are in font units.
-    pub fn load_glyph_full(&self, gid: u32, no_scale: bool) -> Result<(Outline, GlyphMetrics), FontError> {
+    /// `FT_Load_Glyph(gid, flags)`: the outline (after the face transform)
+    /// and its metrics; with `FT_LOAD_NO_SCALE`, in font units.
+    pub fn load_glyph_full(&self, gid: u32, flags: u32) -> Result<(Outline, GlyphMetrics), FontError> {
+        let no_scale = flags & NO_SCALE != 0;
         // (FT_LOAD_NO_SCALE implies FT_LOAD_NO_BITMAP)
-        if let (Some(strike), false) = (self.strike, no_scale) {
+        if let (Some(strike), false) = (self.strike, no_scale || flags & NO_BITMAP != 0) {
             if let Some(m) = super::sbit::glyph_metrics(self.sfnt(), &strike, gid) {
                 let bbox = bitmap_cbox(&m);
                 // load_sbit_image; linearHoriAdvance still from `hmtx`, and the
@@ -223,25 +353,46 @@ impl FtFont {
                 return Ok((Outline::default(), metrics));
             }
         }
-        let (xs, ys) = if no_scale { (0x10000, 0x10000) } else { (self.size.x_scale, self.size.y_scale) };
-        let (mut o, advance) = self.sfnt().load_glyph_advance(gid, xs, ys)?;
-        let cb = if o.points.is_empty() { BBox::default() } else { o.cbox() };
-        let (_, aw) = self.sfnt().hmetrics(gid);
-        let linear = super::outline::mul_div(aw as i64, self.size.x_scale, 64);
-        if self.transform_flags != 0 {
-            o.transform(&self.matrix);
-            o.translate(self.delta.0, self.delta.1);
-        }
-        let bbox = if o.points.is_empty() { BBox::default() } else { o.cbox() };
-        let m = GlyphMetrics {
-            width: cb.x_max - cb.x_min,
-            height: cb.y_max - cb.y_min,
-            hori_bearing_x: cb.x_min,
-            hori_bearing_y: cb.y_max,
-            hori_advance: advance,
-            linear_hori_advance: linear,
-            bbox,
+        let (mut o, mut m) = match self.native_hinting(flags) {
+            Some(size) => {
+                let g = size.load_glyph(self.sfnt(), gid)?;
+                // ft_glyphslot_grid_fit_metrics
+                let cb = g.cbox;
+                let (right, bottom) = ((cb.x_max + 63) & !63, cb.y_min & !63);
+                let (left, top) = (cb.x_min & !63, (cb.y_max + 63) & !63);
+                let m = GlyphMetrics {
+                    width: right - left,
+                    height: top - bottom,
+                    hori_bearing_x: left,
+                    hori_bearing_y: top,
+                    hori_advance: pix_round(g.advance),
+                    linear_hori_advance: mul_div(g.linear, self.size.x_scale, 64),
+                    bbox: BBox::default(),
+                };
+                (g.outline.clone(), m)
+            }
+            None => {
+                let (xs, ys) = if no_scale { (0x10000, 0x10000) } else { (self.size.x_scale, self.size.y_scale) };
+                let (o, advance) = self.sfnt().load_glyph_advance(gid, xs, ys)?;
+                let cb = o.cbox();
+                let (_, aw) = self.sfnt().hmetrics(gid);
+                let m = GlyphMetrics {
+                    width: cb.x_max - cb.x_min,
+                    height: cb.y_max - cb.y_min,
+                    hori_bearing_x: cb.x_min,
+                    hori_bearing_y: cb.y_max,
+                    hori_advance: advance,
+                    linear_hori_advance: mul_div(aw as i64, self.size.x_scale, 64),
+                    bbox: BBox::default(),
+                };
+                (o, m)
+            }
         };
+        if let Some((mat, d)) = self.transform_of(flags) {
+            o.transform(mat);
+            o.translate(d.0, d.1);
+        }
+        m.bbox = o.cbox();
         Ok((o, m))
     }
 
@@ -273,11 +424,31 @@ impl FtFont {
         mul_fix(1024 * aw as i64, self.size.x_scale)
     }
 
-    /// `hb_ft_get_glyph_h_advances` (26.6).
+    /// `hb_ft_get_glyph_h_advances` (26.6) with `load_flags`.
     pub fn hb_ft_advance(&self, gid: u32) -> i32 {
-        let v = self.advance_16_16(gid).abs();
+        let v = match self.native_hinting(self.load_flags) {
+            // FT_Get_Advance: a full load (FT_LOAD_ADVANCE_ONLY uses only
+            // `hdmx` widths, which v40 ignores), its grid-fitted advance
+            // transformed (FT_Vector_Transform)
+            Some(size) => match size.load_glyph(self.sfnt(), gid) {
+                Ok(g) => {
+                    let adv = pix_round(g.advance);
+                    1024 * self.transform_of(self.load_flags).map_or(adv, |(m, _)| mul_fix(adv, m.xx))
+                }
+                Err(_) => 0,
+            },
+            None => self.advance_16_16(gid),
+        }
+        .abs();
         let x_mult: f32 = 1.0;
         ((v as f32 * x_mult + (1 << 9) as f32) as i32) >> 10
+    }
+
+    /// The control box of `FT_Load_Glyph(gid, load_flags)`'s outline,
+    /// embedded bitmaps aside (None: an empty outline).
+    pub fn outline_cbox(&self, gid: u32) -> Result<Option<BBox>, FontError> {
+        let (o, _) = self.load_outline(gid, self.load_flags)?;
+        Ok((!o.points.is_empty()).then(|| o.cbox()))
     }
 
     /// hb-ft font scale (26.6 per em).
@@ -321,13 +492,15 @@ impl FtFont {
                     bitmap_cbox(&m)
                 }
                 None => {
-                    let Ok(mut o) = self.sfnt().load_glyph(g.index, self.size.x_scale, self.size.y_scale) else {
+                    let Ok(cb) = self.outline_cbox(g.index) else {
                         continue;
                     };
                     pen.0 += g.x_offset as i64;
                     pen.1 += g.y_offset as i64;
-                    o.translate(pen.0, pen.1);
-                    o.cbox()
+                    cb.map_or_else(BBox::default, |b| BBox {
+                        x_min: b.x_min + pen.0, x_max: b.x_max + pen.0,
+                        y_min: b.y_min + pen.1, y_max: b.y_max + pen.1,
+                    })
                 }
             };
             bbox.x_min = bbox.x_min.min(gb.x_min);
@@ -511,9 +684,8 @@ pub(crate) fn measure_layout(
                 let gb = match bounds.entry((*f, g.index)) {
                     std::collections::hash_map::Entry::Occupied(e) => *e.get(),
                     std::collections::hash_map::Entry::Vacant(e) => {
-                        let size = fonts[*f].size;
-                        let Ok(o) = fonts[*f].sfnt().load_glyph(g.index, size.x_scale, size.y_scale) else { continue };
-                        *e.insert((!o.points.is_empty()).then(|| o.cbox()))
+                        let Ok(cb) = fonts[*f].outline_cbox(g.index) else { continue };
+                        *e.insert(cb)
                     }
                 };
                 pen.0 += g.x_offset as i64;

@@ -327,6 +327,7 @@ impl Line2D {
         self.base.clip_path = other.base.clip_path.clone();
         self.base.label = other.base.label.clone();
         self.base.sketch = other.base.sketch;
+        self.base.path_effects = other.base.path_effects.clone();
         self.linestyle = other.linestyle.clone();
         self.linewidth = other.linewidth;
         self.color = other.color;
@@ -345,6 +346,61 @@ impl Line2D {
         self.marker = other.marker.clone();
         self.drawstyle = other.drawstyle;
         self.cache = None;
+    }
+
+    /// Copy the property *name* (a key of the Python `set_many`) of *src*:
+    /// how the grid parameters without a field of their own (`GridExtra`)
+    /// are set on a gridline.  Returns false for an unknown name.
+    pub fn copy_prop(&mut self, src: &Line2D, name: &str) -> bool {
+        match name {
+            "visible" => self.base.visible = src.base.visible,
+            "alpha" => self.base.alpha = src.base.alpha,
+            "zorder" => self.base.zorder = src.base.zorder,
+            "label" => self.base.label = src.base.label.clone(),
+            "clip_on" => self.base.clip_on = src.base.clip_on,
+            "clip_box" => self.base.clip_box = src.base.clip_box.clone(),
+            "clip_path" => self.base.clip_path = src.base.clip_path.clone(),
+            "snap" => self.base.snap = src.base.snap,
+            "in_layout" => self.base.in_layout = src.base.in_layout,
+            "gid" => self.base.gid = src.base.gid.clone(),
+            "url" => self.base.url = src.base.url.clone(),
+            "animated" => self.base.animated = src.base.animated,
+            "rasterized" => self.base.rasterized = src.base.rasterized,
+            "sketch_params" => self.base.sketch = src.base.sketch,
+            "path_effects" => self.base.path_effects = src.base.path_effects.clone(),
+            "transform" => {
+                self.base.transform = src.base.transform.clone();
+                self.base.transform_set = src.base.transform_set;
+                self.invalidate();
+            }
+            "xdata" => self.set_xdata(src.xorig.clone()),
+            "ydata" => self.set_ydata(src.yorig.clone()),
+            "linewidth" => self.set_linewidth(src.linewidth),
+            "linestyle" => {
+                // (the dashes are scaled by this line's width)
+                self.linestyle = src.linestyle.clone();
+                self.unscaled_dash_pattern = src.unscaled_dash_pattern.clone();
+                self.dash_pattern = scale_dashes(&self.unscaled_dash_pattern, self.linewidth);
+            }
+            "dash_pattern" => self.dash_pattern = src.dash_pattern.clone(),
+            "color" => self.color = src.color,
+            "gapcolor" => self.gapcolor = src.gapcolor,
+            "marker" | "marker_parts" | "fillstyle" => self.set_marker(src.marker.clone()),
+            "markersize" => self.markersize = src.markersize,
+            "markeredgewidth" => self.markeredgewidth = src.markeredgewidth,
+            "markeredgecolor" => self.markeredgecolor = src.markeredgecolor,
+            "markerfacecolor" => self.markerfacecolor = src.markerfacecolor,
+            "markerfacecoloralt" => self.markerfacecoloralt = src.markerfacecoloralt,
+            "antialiased" => self.antialiased = src.antialiased,
+            "markevery" => self.markevery = src.markevery.clone(),
+            "drawstyle" => self.set_drawstyle(src.drawstyle),
+            "dash_capstyle" => self.dash_capstyle = src.dash_capstyle,
+            "solid_capstyle" => self.solid_capstyle = src.solid_capstyle,
+            "dash_joinstyle" => self.dash_joinstyle = src.dash_joinstyle,
+            "solid_joinstyle" => self.solid_joinstyle = src.solid_joinstyle,
+            _ => return false,
+        }
+        true
     }
 
     /// Broadcast x/y like `np.broadcast_arrays`.
@@ -474,6 +530,9 @@ impl Line2D {
         }
         let path: &Path = sub_path_store.as_ref().unwrap_or(&cache.path);
         let affine = transform.get_affine();
+        // (PathEffectRenderer(self.get_path_effects(), renderer))
+        let effects = self.base.path_effects.clone();
+        let prev = std::mem::replace(&mut renderer.effects, effects);
         renderer.open_group("line2d", self.base.gid.as_deref());
 
         if self.linestyle != "None" {
@@ -525,6 +584,7 @@ impl Line2D {
             }
         }
         renderer.close_group("line2d");
+        renderer.effects = prev;
     }
 
     /// The graphics context `draw` strokes the line with, before its colour

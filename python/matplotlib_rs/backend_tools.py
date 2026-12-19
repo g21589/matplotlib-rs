@@ -17,7 +17,6 @@ import functools
 import re
 import time
 from types import SimpleNamespace
-import uuid
 from weakref import WeakKeyDictionary
 
 import numpy as np
@@ -380,6 +379,7 @@ class ToolGrid(ToolBase):
     default_keymap = property(lambda self: mpl.rcParams['keymap.grid'])
 
     def trigger(self, sender, event, data=None):
+        import uuid
         sentinel = str(uuid.uuid4())
         # Trigger grid switching by temporarily setting :rc:`keymap.grid`
         # to a unique key and sending an appropriate event.
@@ -395,6 +395,7 @@ class ToolMinorGrid(ToolBase):
     default_keymap = property(lambda self: mpl.rcParams['keymap.grid_minor'])
 
     def trigger(self, sender, event, data=None):
+        import uuid
         sentinel = str(uuid.uuid4())
         # Trigger grid switching by temporarily setting :rc:`keymap.grid_minor`
         # to a unique key and sending an appropriate event.
@@ -1000,3 +1001,6 @@ def add_tools_to_container(container, tools=None):
     for group, grouptools in tools:
         for position, tool in enumerate(grouptools):
             container.add_tool(tool, group, position)
+
+
+__getattr__, __dir__ = _api.deferred_imports(globals(), {"uuid": "uuid"})

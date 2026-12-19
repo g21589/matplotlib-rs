@@ -5,13 +5,13 @@
 use numpy::{PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyDictMethods, PyList, PyListMethods};
+use pyo3::types::{PyBytes, PyDict, PyDictMethods, PyList, PyListMethods, PyTuple, PyTupleMethods};
 
 use crate::agg::pixfmt::Rgba;
 use crate::agg::stroke::{LineCap, LineJoin};
 use crate::agg::TransAffine;
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use pyo3::exceptions::PyRuntimeError;
 
@@ -50,6 +50,40 @@ fn path_from(
         }
     }
     Ok(MplPath { vertices: verts.into(), codes, should_simplify, simplify_threshold })
+}
+
+/// The vertices and codes of *item*, a Path or a `(vertices, codes)` pair,
+/// as the arrays Agg reads: (n, 2) float64 vertices, uint8 codes or None (as
+/// matplotlib's C++ path iterator reads a Path's `vertices` and `codes`).
+fn path_arrays<'py>(item: &Bound<'py, PyAny>) -> PyResult<(PyReadonlyArray2<'py, f64>, Option<PyReadonlyArray1<'py, u8>>)> {
+    let py = item.py();
+    let (v, c) = match item.cast::<PyTuple>() {
+        Ok(t) if t.len() == 2 => (t.get_item(0)?, t.get_item(1)?),
+        _ => (item.getattr(pyo3::intern!(py, "vertices"))?, item.getattr(pyo3::intern!(py, "codes"))?),
+    };
+    let v = match v.extract::<PyReadonlyArray2<f64>>() {
+        Ok(a) => a,
+        Err(_) => {
+            let np = py.import(pyo3::intern!(py, "numpy"))?;
+            np.call_method1(pyo3::intern!(py, "ascontiguousarray"), (v, np.getattr(pyo3::intern!(py, "float64"))?))?
+                .call_method1(pyo3::intern!(py, "reshape"), (-1, 2))?
+                .extract()?
+        }
+    };
+    let c = if c.is_none() {
+        None
+    } else {
+        Some(match c.extract::<PyReadonlyArray1<u8>>() {
+            Ok(a) => a,
+            Err(_) => {
+                let np = py.import(pyo3::intern!(py, "numpy"))?;
+                np.call_method1(pyo3::intern!(py, "ascontiguousarray"), (c, np.getattr(pyo3::intern!(py, "uint8"))?))?
+                    .call_method1(pyo3::intern!(py, "ravel"), ())?
+                    .extract()?
+            }
+        })
+    };
+    Ok((v, c))
 }
 
 /// The rows of an (n, 2) array (of a contiguous one, without indexing each
@@ -200,13 +234,40 @@ fn face_from(gc: &Gc, face: Option<Bound<'_, PyAny>>) -> PyResult<Option<Rgba>> 
 
 enum Target {
     Owned(Box<Renderer>),
-    /// The renderer of a figure draw in progress (valid while `alive`).
-    Borrowed(*mut Renderer, Rc<Cell<bool>>),
+    /// The renderer of a figure draw in progress.
+    Borrowed(Lent),
+}
+
+/// The renderer of a figure draw in progress, lent to Python code that the
+/// draw calls: usable on the thread of the draw while `alive` is set.
+struct Lent {
+    renderer: *mut Renderer,
+    alive: Arc<AtomicBool>,
+    thread: std::thread::ThreadId,
+}
+
+// SAFETY: `renderer` is only dereferenced on the thread that lent it, while
+// the draw that lent it holds it (see `Lent::get`); the proxy itself may be
+// moved to and dropped on any thread.
+unsafe impl Send for Lent {}
+unsafe impl Sync for Lent {}
+
+impl Lent {
+    fn get(&self) -> PyResult<*mut Renderer> {
+        if !self.alive.load(Ordering::Acquire) {
+            Err(PyRuntimeError::new_err("the renderer is no longer valid (the draw has finished)"))
+        } else if std::thread::current().id() != self.thread {
+            Err(PyRuntimeError::new_err("the renderer of a draw in progress can only be used by the thread drawing"))
+        } else {
+            Ok(self.renderer)
+        }
+    }
 }
 
 /// matplotlib's `_backend_agg.RendererAgg`: either a standalone renderer or
-/// a proxy for the renderer of a figure being drawn by the Rust core.
-#[pyclass(name = "RendererAgg", module = "matplotlib_rs._mplrs", unsendable)]
+/// a proxy for the renderer of a figure being drawn by the Rust core.  Like
+/// matplotlib's, it can be used from any thread (one at a time).
+#[pyclass(name = "RendererAgg", module = "matplotlib_rs._mplrs")]
 pub struct PyRendererAgg {
     t: Target,
     revision: u64,
@@ -215,8 +276,9 @@ pub struct PyRendererAgg {
 impl PyRendererAgg {
     /// A proxy valid while `alive` is set (the caller clears it before the
     /// borrow of `r` ends).
-    pub fn borrowed(r: &mut Renderer, alive: Rc<Cell<bool>>) -> Self {
-        PyRendererAgg { revision: 0, t: Target::Borrowed(r as *mut Renderer, alive) }
+    pub fn borrowed(r: &mut Renderer, alive: Arc<AtomicBool>) -> Self {
+        let lent = Lent { renderer: r as *mut Renderer, alive, thread: std::thread::current().id() };
+        PyRendererAgg { revision: 0, t: Target::Borrowed(lent) }
     }
 
     pub fn r(&mut self) -> PyResult<&mut Renderer> {
@@ -224,29 +286,17 @@ impl PyRendererAgg {
         self.revision = self.revision.wrapping_add(1);
         match &mut self.t {
             Target::Owned(b) => Ok(b),
-            Target::Borrowed(p, alive) => {
-                if alive.get() {
-                    // SAFETY: the pointer comes from a `&mut Renderer` that its
-                    // owner does not use while `alive` is set.
-                    Ok(unsafe { &mut **p })
-                } else {
-                    Err(PyRuntimeError::new_err("the renderer is no longer valid (the draw has finished)"))
-                }
-            }
+            // SAFETY: the pointer comes from a `&mut Renderer` that its owner
+            // does not use while `alive` is set, on the owner's thread.
+            Target::Borrowed(lent) => Ok(unsafe { &mut *lent.get()? }),
         }
     }
 
     fn rr(&self) -> PyResult<&Renderer> {
         match &self.t {
             Target::Owned(b) => Ok(b),
-            Target::Borrowed(p, alive) => {
-                if alive.get() {
-                    // SAFETY: as in `r`.
-                    Ok(unsafe { &**p })
-                } else {
-                    Err(PyRuntimeError::new_err("the renderer is no longer valid (the draw has finished)"))
-                }
-            }
+            // SAFETY: as in `r`.
+            Target::Borrowed(lent) => Ok(unsafe { &*lent.get()? }),
         }
     }
 
@@ -317,7 +367,8 @@ impl PyRendererAgg {
         Ok(())
     }
 
-    /// paths: list of (vertices, codes), or packed (n, 2, 2) line segments
+    /// paths: list of Paths or (vertices, codes) pairs, or packed (n, 2, 2)
+    /// line segments
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (gc, master_transform, paths, transforms, offsets, offset_trans, facecolors,
                         edgecolors, linewidths, dashes, antialiaseds, hatchcolors=None))]
@@ -342,7 +393,7 @@ impl PyRendererAgg {
             // borrow against all live ones sharing the same base array.
             list.iter()
                 .map(|item| {
-                    let (v, c): (PyReadonlyArray2<f64>, Option<PyReadonlyArray1<u8>>) = item.extract()?;
+                    let (v, c) = path_arrays(&item)?;
                     path_from(&v, c.as_ref(), false, 1.0 / 9.0)
                 })
                 .collect::<PyResult<_>>()?
@@ -652,7 +703,7 @@ impl PyRendererAgg {
     fn valid(&self) -> bool {
         match &self.t {
             Target::Owned(_) => true,
-            Target::Borrowed(_, alive) => alive.get(),
+            Target::Borrowed(lent) => lent.alive.load(Ordering::Acquire),
         }
     }
 
@@ -709,12 +760,19 @@ impl PyRendererAgg {
     }
 }
 
-/// `FT2Font.layout` with a fallback list: (font index, glyph index, cluster,
-/// x_advance, y_advance, x_offset, y_offset) for each glyph.
+/// The fonts of a fallback list, loading glyphs with *flags*.
+fn fonts_with_flags(fonts: &[PyRef<'_, PyFont>], flags: u32) -> Vec<crate::font::FtFont> {
+    fonts.iter().map(|f| f.with_flags(flags)).collect()
+}
+
+/// `FT2Font.layout` with a fallback list and load flags: (font index, glyph
+/// index, cluster, x_advance, y_advance, x_offset, y_offset) for each glyph.
 #[pyfunction]
+#[pyo3(signature = (fonts, text, flags=2))]
 #[allow(clippy::type_complexity)]
-fn layout_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str) -> Vec<(usize, u32, u32, i32, i32, i32, i32)> {
-    let refs: Vec<&crate::font::FtFont> = fonts.iter().map(|f| &f.inner).collect();
+fn layout_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str, flags: u32) -> Vec<(usize, u32, u32, i32, i32, i32, i32)> {
+    let fts = fonts_with_flags(&fonts, flags);
+    let refs: Vec<&crate::font::FtFont> = fts.iter().collect();
     let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
     crate::font::face::layout_with_fallbacks(&refs, &cps)
         .into_iter()
@@ -722,12 +780,15 @@ fn layout_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str) -> Vec<(usize, u32, u
         .collect()
 }
 
-/// `FT2Font.set_text` with a fallback list: (width, height, descent) in
-/// pixels and the characters to warn about (`warn[i]`: last-resort font).
+/// `FT2Font.set_text` with a fallback list and load flags: (width, height,
+/// descent) in pixels and the characters to warn about (`warn[i]`:
+/// last-resort font).
 #[pyfunction]
+#[pyo3(signature = (fonts, text, warn, flags=2))]
 #[allow(clippy::type_complexity)]
-fn set_text_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str, warn: Vec<bool>) -> ((f64, f64, f64), Vec<u32>, Vec<usize>) {
-    let refs: Vec<&crate::font::FtFont> = fonts.iter().map(|f| &f.inner).collect();
+fn set_text_fonts(fonts: Vec<PyRef<'_, PyFont>>, text: &str, warn: Vec<bool>, flags: u32) -> ((f64, f64, f64), Vec<u32>, Vec<usize>) {
+    let fts = fonts_with_flags(&fonts, flags);
+    let refs: Vec<&crate::font::FtFont> = fts.iter().collect();
     let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
     let (adv, bbox, missing, seen) = crate::font::face::set_text_with_fallbacks(&refs, &cps, &warn);
     ((adv as f64 / 64.0, (bbox.y_max - bbox.y_min) as f64 / 64.0, (-bbox.y_min) as f64 / 64.0), missing, seen)
@@ -838,11 +899,20 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-#[pyclass(name = "FT2Font", module = "matplotlib_rs._mplrs", unsendable)]
+#[pyclass(name = "FT2Font", module = "matplotlib_rs._mplrs")]
 pub struct PyFont {
     inner: crate::font::FtFont,
     /// the outline of the last `load` (`face->glyph->outline`)
     last: Option<crate::font::outline::Outline>,
+}
+
+impl PyFont {
+    /// The font loading glyphs with *flags* (`FT_LOAD_*`).
+    fn with_flags(&self, flags: u32) -> crate::font::FtFont {
+        let mut f = self.inner.clone();
+        f.load_flags = flags;
+        f
+    }
 }
 
 #[pymethods]
@@ -867,12 +937,12 @@ impl PyFont {
         Ok(PyFont { inner, last: None })
     }
 
-    /// `load_glyph(gid, flags)` (unhinted; `no_scale` for `LoadFlags.NO_SCALE`):
-    /// (width, height, horiBearingX, horiBearingY, horiAdvance,
-    /// linearHoriAdvance, bbox).  The outline is kept for `get_path`.
+    /// `load_glyph(gid, flags)` (`FT_LOAD_*` flags): (width, height,
+    /// horiBearingX, horiBearingY, horiAdvance, linearHoriAdvance, bbox).
+    /// The outline is kept for `get_path`.
     #[allow(clippy::type_complexity)]
-    fn load(&mut self, gid: u32, no_scale: bool) -> PyResult<(i64, i64, i64, i64, i64, i64, (i64, i64, i64, i64))> {
-        let (o, m) = self.inner.load_glyph_full(gid, no_scale).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    fn load(&mut self, gid: u32, flags: u32) -> PyResult<(i64, i64, i64, i64, i64, i64, (i64, i64, i64, i64))> {
+        let (o, m) = self.inner.load_glyph_full(gid, flags).map_err(|e| PyValueError::new_err(e.to_string()))?;
         self.last = Some(o);
         Ok((m.width, m.height, m.hori_bearing_x, m.hori_bearing_y, m.hori_advance, m.linear_hori_advance,
             (m.bbox.x_min, m.bbox.y_min, m.bbox.x_max, m.bbox.y_max)))
@@ -978,25 +1048,29 @@ impl PyFont {
         self.inner.set_transform(m, (delta[0], delta[1]));
     }
 
-    /// Returns (left, top, buffer[rows, width]); with *mono*, FreeType's
-    /// monochrome rendering, as 0 or 255.
-    #[pyo3(signature = (gid, mono=false))]
-    fn _render_glyph<'py>(&self, py: Python<'py>, gid: u32, mono: bool) -> PyResult<(i32, i32, Bound<'py, numpy::PyArray2<u8>>)> {
-        let bm = if mono { self.inner.render_glyph_mono(gid) } else { self.inner.render_glyph(gid) }
+    /// `FT_Load_Glyph(gid, flags)` and `FT_Render_Glyph`: (left, top,
+    /// buffer[rows, width]); with *mono*, FreeType's monochrome rendering, as
+    /// 0 or 255.
+    #[pyo3(signature = (gid, mono=false, flags=2))]
+    fn _render_glyph<'py>(&self, py: Python<'py>, gid: u32, mono: bool, flags: u32) -> PyResult<(i32, i32, Bound<'py, numpy::PyArray2<u8>>)> {
+        let f = self.with_flags(flags);
+        let bm = if mono { f.render_glyph_mono(gid) } else { f.render_glyph(gid) }
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let arr = numpy::PyArray1::from_slice(py, &bm.buffer).reshape([bm.rows as usize, bm.width as usize])?;
         Ok((bm.left, bm.top, arr))
     }
 
     /// Returns list of (glyph_index, x, y).
-    fn _layout(&self, text: &str) -> Vec<(u32, f64, f64)> {
+    #[pyo3(signature = (text, flags=2))]
+    fn _layout(&self, text: &str, flags: u32) -> Vec<(u32, f64, f64)> {
         let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
-        self.inner.layout(&cps)
+        self.with_flags(flags).layout(&cps)
     }
 
-    fn get_width_height_descent(&self, text: &str) -> (f64, f64, f64) {
+    #[pyo3(signature = (text, flags=2))]
+    fn get_width_height_descent(&self, text: &str, flags: u32) -> (f64, f64, f64) {
         let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
-        self.inner.text_width_height_descent(&cps)
+        self.with_flags(flags).text_width_height_descent(&cps)
     }
 
     /// `get_sfnt_table(name)` for 'OS/2', 'head' and 'hhea'.

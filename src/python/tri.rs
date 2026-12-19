@@ -93,7 +93,7 @@ fn tri_correct_triangles(
     Ok(())
 }
 
-#[pyclass(name = "TriContourGenerator", module = "matplotlib_rs._mplrs", unsendable)]
+#[pyclass(name = "TriContourGenerator", module = "matplotlib_rs._mplrs")]
 pub struct PyTriContourGenerator {
     inner: TriContourGenerator,
 }
@@ -142,7 +142,7 @@ impl PyTriContourGenerator {
     }
 }
 
-#[pyclass(name = "TrapezoidMapTriFinder", module = "matplotlib_rs._mplrs", unsendable)]
+#[pyclass(name = "TrapezoidMapTriFinder", module = "matplotlib_rs._mplrs")]
 pub struct PyTrapezoidMapTriFinder {
     triangulation: Py<PyTriangulation>,
     inner: Option<TrapezoidMapTriFinder>,

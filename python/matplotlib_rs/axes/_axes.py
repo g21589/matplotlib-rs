@@ -16,7 +16,7 @@ import matplotlib_rs.collections as mcoll
 import matplotlib_rs.colorizer as mcolorizer
 import matplotlib_rs.colors as mcolors
 import matplotlib_rs.contour as mcontour
-import matplotlib_rs.dates; import matplotlib_rs as matplotlib  # noqa: F401, Register date unit converter as side effect.
+import matplotlib_rs._date_converter; import matplotlib_rs as matplotlib  # noqa: F401, Register date unit converter as side effect.
 import matplotlib_rs.image as mimage
 import matplotlib_rs.inset as minset
 import matplotlib_rs.legend as mlegend

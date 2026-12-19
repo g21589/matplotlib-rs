@@ -7,7 +7,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods, PyList, PyTuple, PyWeakrefReference};
 
 use crate::agg::pixfmt::Rgba;
-use crate::mpl::artist::{shared, ClipBoxSpec, Lock, Shared, TSpec};
+use crate::mpl::artist::{capstyle_name, joinstyle_name, model_changed, shared, ClipBoxSpec, Lock, Shared, TSpec};
 use crate::mpl::colors::ColorSpec;
 use crate::mpl::fonts::{self, FontEntry, NumOrName};
 use crate::mpl::lines::{DrawStyle, Line2D};
@@ -154,9 +154,15 @@ pub fn base_set(base: &mut crate::mpl::artist::ArtistBase, name: &str, v: &Bound
                 } else {
                     return Err(PyValueError::new_err("bad clip box"));
                 }
-            } else {
-                let b: (f64, f64, f64, f64) = v.extract()?;
+            } else if let Ok(b) = v.extract::<(f64, f64, f64, f64)>() {
                 ClipBoxSpec::Display(crate::mpl::transforms::Bbox::new(b.0, b.1, b.2, b.3))
+            } else {
+                // ("tbbox", bbox, transform spec): a TransformedBbox
+                let (kind, b, t): (String, (f64, f64, f64, f64), Bound<'_, PyAny>) = v.extract()?;
+                if kind != "tbbox" {
+                    return Err(PyValueError::new_err("bad clip box"));
+                }
+                ClipBoxSpec::Transformed(crate::mpl::transforms::Bbox::new(b.0, b.1, b.2, b.3), tspec_from(&t)?)
             }
         }
         "snap" => base.snap = if v.is_none() { None } else { Some(v.extract()?) },
@@ -170,6 +176,7 @@ pub fn base_set(base: &mut crate::mpl::artist::ArtistBase, name: &str, v: &Bound
         "animated" => base.animated = v.extract()?,
         "rasterized" => base.rasterized = v.extract()?,
         "sketch_params" => base.sketch = if v.is_none() { None } else { Some(v.extract()?) },
+        "path_effects" => base.path_effects = super::effects::effects_from(v)?,
         "clip_path" => {
             // None or (Path, transform spec, clip path object):
             // `TransformedPath(path, transform)`
@@ -199,7 +206,7 @@ pub fn base_set(base: &mut crate::mpl::artist::ArtistBase, name: &str, v: &Bound
     Ok(true)
 }
 
-fn line_set(l: &mut Line2D, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
+pub fn line_set(l: &mut Line2D, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
     if base_set(&mut l.base, name, v)? {
         if name == "transform" {
             l.invalidate();
@@ -213,6 +220,13 @@ fn line_set(l: &mut Line2D, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
         "linestyle" => {
             if let Ok(s) = v.extract::<String>() {
                 l.set_linestyle(&s);
+            } else if let Ok((s, o, d)) = v.extract::<(String, f64, Option<Vec<f64>>)>() {
+                // a dashed style by its name, with the dashes it was set
+                // with (from the rcParams of then, or an on-off sequence)
+                l.set_dashes(o, d);
+                if matches!(s.as_str(), "--" | "-." | ":") {
+                    l.linestyle = s;
+                }
             } else {
                 let (o, d): (f64, Option<Vec<f64>>) = v.extract()?;
                 l.set_dashes(o, d);
@@ -348,8 +362,27 @@ fn line_get<'py>(py: Python<'py>, l: &mut Line2D, name: &str) -> PyResult<Bound<
         .into_pyobject(py)?
         .into_any(),
         "dash_pattern" => (l.dash_pattern.0, l.dash_pattern.1.clone()).into_pyobject(py)?.into_any(),
+        "unscaled_dash_pattern" => {
+            let p = &l.unscaled_dash_pattern;
+            (p.0, p.1.clone()).into_pyobject(py)?.into_any()
+        }
         "clip_on" => l.base.clip_on.into_pyobject(py)?.to_owned().into_any(),
         "transform" => tspec_to(py, &l.base.transform)?,
+        "sketch_params" => l.base.sketch.into_pyobject(py)?.into_any(),
+        "path_effects" => super::effects::effects_to(py, &l.base.path_effects)?,
+        "gapcolor" => match l.gapcolor {
+            Some(c) => colorspec_py(py, c)?,
+            None => py.None().into_bound(py),
+        },
+        // (dash_capstyle, solid_capstyle, dash_joinstyle, solid_joinstyle)
+        "styles" => (
+            capstyle_name(l.dash_capstyle),
+            capstyle_name(l.solid_capstyle),
+            joinstyle_name(l.dash_joinstyle),
+            joinstyle_name(l.solid_joinstyle),
+        )
+            .into_pyobject(py)?
+            .into_any(),
         _ => return Err(PyKeyError::new_err(format!("Line2D has no property {name:?}"))),
     })
 }
@@ -397,7 +430,9 @@ impl PyLine2D {
     }
 
     fn set(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        line_set(&mut self.inner.lk(), name, value)
+        let r = line_set(&mut self.inner.lk(), name, value);
+        model_changed();
+        r
     }
 
     fn get<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -410,10 +445,9 @@ impl PyLine2D {
 
     fn set_many(&self, props: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut l = self.inner.lk();
-        for (k, v) in props.iter() {
-            line_set(&mut l, &k.extract::<String>()?, &v)?;
-        }
-        Ok(())
+        let r = props.iter().try_for_each(|(k, v)| line_set(&mut l, &k.extract::<String>()?, &v));
+        model_changed();
+        r
     }
 
     /// Copy a validated style while giving the new artist independent data.
@@ -514,12 +548,22 @@ fn rc_set(values: &Bound<'_, PyDict>) -> PyResult<()> {
             rc.map.insert(k, v);
         }
     });
+    model_changed();
     Ok(())
 }
 
 #[pyfunction]
 fn rc_clear() {
     crate::mpl::rc::rc_replace(crate::mpl::rc::Rc::default());
+    model_changed();
+}
+
+/// The count of the times the model may have changed through the Python API
+/// (see `mpl::artist::model_changed`): while it is unchanged, the views of
+/// Rust artists read before are up to date.
+#[pyfunction]
+fn model_gen() -> u64 {
+    crate::mpl::artist::model_gen()
 }
 
 /// Font list entries: (fname, index, name, style, variant, weight, stretch, size).
@@ -631,6 +675,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLine2D>()?;
     m.add_function(wrap_pyfunction!(rc_set, m)?)?;
     m.add_function(wrap_pyfunction!(rc_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(model_gen, m)?)?;
     m.add_function(wrap_pyfunction!(set_font_list, m)?)?;
     m.add_function(wrap_pyfunction!(font_entries, m)?)?;
     m.add_function(wrap_pyfunction!(set_dot_uses_fma, m)?)?;

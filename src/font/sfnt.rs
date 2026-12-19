@@ -445,204 +445,151 @@ impl SfntFace {
         (start, end - start)
     }
 
-    /// Load a glyph outline scaled by (x_scale, y_scale) (16.16), unhinted,
-    /// exactly like `FT_Load_Glyph(..., FT_LOAD_NO_HINTING)` for TrueType.
-    pub fn load_glyph(&self, gid: u32, x_scale: i64, y_scale: i64) -> Result<Outline, FontError> {
-        Ok(self.load_glyph_advance(gid, x_scale, y_scale)?.0)
+    /// Whether the face has `glyf` outlines located by a `loca` table
+    /// (FreeType's `num_locations`).
+    pub fn has_glyph_locations(&self) -> bool {
+        self.cff.is_none() && self.glyf.len > 0 && self.loca.len > 0
     }
 
-    /// `load_glyph` and the glyph's `metrics.horiAdvance` (for TrueType the
-    /// distance of the scaled phantom points).
-    pub fn load_glyph_advance(&self, gid: u32, x_scale: i64, y_scale: i64) -> Result<(Outline, i64), FontError> {
-        if gid >= self.num_glyphs as u32 {
-            return Err(FontError("invalid glyph index".into()));
-        }
-        if let Some(cff) = &self.cff {
-            let (_, aw) = self.hmetrics(gid);
-            return Ok((cff.load_glyph(gid, x_scale, y_scale)?, cff.hori_advance(gid, aw as i64, x_scale)));
-        }
-        let mut out = Outline::default();
-        let mut pp = Phantom::default();
-        self.load_rec(gid, x_scale, y_scale, 0, &mut out, &mut pp)?;
-        // Translate array so that (0,0) is the glyph's origin.
-        if pp.pp1x != 0 {
-            out.translate(-pp.pp1x, 0);
-        }
-        Ok((out, pp.pp2x - pp.pp1x))
-    }
-
-    fn load_rec(
-        &self,
-        gid: u32,
-        x_scale: i64,
-        y_scale: i64,
-        depth: u32,
-        out: &mut Outline,
-        pp: &mut Phantom,
-    ) -> Result<(), FontError> {
-        if depth > 100 {
-            return Err(FontError("recursion depth exceeded".into()));
-        }
+    /// `TT_Load_Glyph_Header`: where the glyph's data is, its number of
+    /// contours (negative for a composite) and its bounding box (zero for an
+    /// empty glyph).
+    pub(crate) fn glyph_header(&self, gid: u32) -> Result<GlyphHeader, FontError> {
         let d = &self.data;
         let (goff, glen) = self.glyph_location(gid);
-        let g = self.glyf.offset + goff;
-        let mut n_contours: i32 = 0;
-        let mut bbox_xmin: i64 = 0;
+        let mut h = GlyphHeader { start: self.glyf.offset + goff, len: glen, ..GlyphHeader::default() };
         if glen > 0 {
             if glen < 10 {
                 return Err(FontError("invalid outline".into()));
             }
-            n_contours = i16_at(d, g) as i32;
-            bbox_xmin = i16_at(d, g + 2) as i64;
-        }
-        if glen == 0 || n_contours == 0 {
-            bbox_xmin = 0;
-        }
-        let (lsb, aw) = self.hmetrics(gid);
-        // tt_loader_set_pp (font units)
-        let pp1x = bbox_xmin - lsb as i64;
-        let pp2x = pp1x + aw as i64;
-
-        if glen == 0 || n_contours == 0 {
-            pp.pp1x = mul_fix(pp1x, x_scale);
-            pp.pp2x = mul_fix(pp2x, x_scale);
-            return Ok(());
-        }
-
-        let limit = g + glen;
-        if n_contours > 0 {
-            // simple glyph
-            let mut p = g + 10;
-            let nc = n_contours as usize;
-            if p + 2 * nc + 2 > limit {
-                return Err(FontError("invalid outline".into()));
+            let g = h.start;
+            h.n_contours = i16_at(d, g) as i32;
+            if h.n_contours != 0 {
+                h.x_min = i16_at(d, g + 2) as i64;
+                h.y_min = i16_at(d, g + 4) as i64;
+                h.x_max = i16_at(d, g + 6) as i64;
+                h.y_max = i16_at(d, g + 8) as i64;
             }
-            let mut contours = Vec::with_capacity(nc);
-            let mut last: i32 = -1;
-            for _ in 0..nc {
-                let c = u16_at(d, p) as i32;
-                p += 2;
-                if c <= last {
-                    return Err(FontError("invalid outline".into()));
-                }
-                last = c;
-                contours.push(c as u16);
-            }
-            let n_points = (last + 1) as usize;
-            let n_ins = u16_at(d, p) as usize;
+        }
+        Ok(h)
+    }
+
+    /// `TT_Load_Simple_Glyph`: contours, points in font units, on-curve tags
+    /// and where the instructions are.
+    pub(crate) fn read_simple_glyph(&self, h: &GlyphHeader) -> Result<SimpleGlyph, FontError> {
+        let d = &self.data;
+        let invalid = || FontError("invalid outline".into());
+        let limit = h.start + h.len;
+        let mut p = h.start + 10;
+        let nc = h.n_contours as usize;
+        if nc >= 0xFFF || p + 2 * nc + 2 > limit {
+            return Err(invalid());
+        }
+        let mut contours = Vec::with_capacity(nc);
+        let mut last: i32 = -1;
+        for _ in 0..nc {
+            let c = u16_at(d, p) as i32;
             p += 2;
-            if p + n_ins > limit {
-                return Err(FontError("too many hints".into()));
+            if c <= last {
+                return Err(invalid());
             }
-            p += n_ins;
+            last = c;
+            contours.push(c as u16);
+        }
+        let n_points = (last + 1) as usize;
+        let n_ins = u16_at(d, p) as usize;
+        p += 2;
+        if p + n_ins > limit {
+            return Err(FontError("too many hints".into()));
+        }
+        let instructions = p..p + n_ins;
+        p += n_ins;
 
-            let mut flags = vec![0u8; n_points];
-            let mut i = 0;
-            while i < n_points {
+        let mut flags = vec![0u8; n_points];
+        let mut i = 0;
+        while i < n_points {
+            if p + 1 > limit {
+                return Err(invalid());
+            }
+            let c = d[p];
+            p += 1;
+            flags[i] = c;
+            i += 1;
+            if c & REPEAT_FLAG != 0 {
                 if p + 1 > limit {
-                    return Err(FontError("invalid outline".into()));
+                    return Err(invalid());
                 }
-                let c = d[p];
+                let count = d[p] as usize;
                 p += 1;
-                flags[i] = c;
-                i += 1;
-                if c & REPEAT_FLAG != 0 {
-                    if p + 1 > limit {
-                        return Err(FontError("invalid outline".into()));
-                    }
-                    let count = d[p] as usize;
-                    p += 1;
-                    if i + count > n_points {
-                        return Err(FontError("invalid outline".into()));
-                    }
-                    for _ in 0..count {
-                        flags[i] = c;
-                        i += 1;
-                    }
+                if i + count > n_points {
+                    return Err(invalid());
+                }
+                for _ in 0..count {
+                    flags[i] = c;
+                    i += 1;
                 }
             }
-            let overlap = n_points > 0 && flags[0] & OVERLAP_SIMPLE != 0;
-
-            let mut xs = vec![0i64; n_points];
-            let mut x: i64 = 0;
-            for k in 0..n_points {
-                let f = flags[k];
-                let mut delta: i64 = 0;
-                if f & X_SHORT_VECTOR != 0 {
-                    if p + 1 > limit {
-                        return Err(FontError("invalid outline".into()));
-                    }
-                    delta = d[p] as i64;
-                    p += 1;
-                    if f & X_POSITIVE == 0 {
-                        delta = -delta;
-                    }
-                } else if f & SAME_X == 0 {
-                    if p + 2 > limit {
-                        return Err(FontError("invalid outline".into()));
-                    }
-                    delta = i16_at(d, p) as i64;
-                    p += 2;
-                }
-                x += delta;
-                xs[k] = x;
-            }
-            let mut ys = vec![0i64; n_points];
-            let mut y: i64 = 0;
-            for k in 0..n_points {
-                let f = flags[k];
-                let mut delta: i64 = 0;
-                if f & Y_SHORT_VECTOR != 0 {
-                    if p + 1 > limit {
-                        return Err(FontError("invalid outline".into()));
-                    }
-                    delta = d[p] as i64;
-                    p += 1;
-                    if f & Y_POSITIVE == 0 {
-                        delta = -delta;
-                    }
-                } else if f & SAME_Y == 0 {
-                    if p + 2 > limit {
-                        return Err(FontError("invalid outline".into()));
-                    }
-                    delta = i16_at(d, p) as i64;
-                    p += 2;
-                }
-                y += delta;
-                ys[k] = y;
-            }
-
-            // TT_Process_Simple_Glyph: scale points (and phantom points)
-            let base = out.points.len() as u16;
-            out.points.reserve(n_points);
-            for k in 0..n_points {
-                out.points.push((mul_fix(xs[k], x_scale), mul_fix(ys[k], y_scale)));
-                out.tags.push(flags[k] & ON_CURVE_POINT);
-            }
-            for c in contours {
-                out.contours.push(c + base);
-            }
-            if overlap {
-                out.overlap = true;
-            }
-            pp.pp1x = mul_fix(pp1x, x_scale);
-            pp.pp2x = mul_fix(pp2x, x_scale);
-            return Ok(());
         }
+        let overlap = n_points > 0 && flags[0] & OVERLAP_SIMPLE != 0;
 
-        // composite glyph: scale phantom points
-        pp.pp1x = mul_fix(pp1x, x_scale);
-        pp.pp2x = mul_fix(pp2x, x_scale);
-
-        struct Sub {
-            flags: u16,
-            index: u32,
-            arg1: i64,
-            arg2: i64,
-            m: FtMatrix,
+        let mut points = vec![(0i64, 0i64); n_points];
+        let mut x: i64 = 0;
+        for k in 0..n_points {
+            let f = flags[k];
+            let mut delta: i64 = 0;
+            if f & X_SHORT_VECTOR != 0 {
+                if p + 1 > limit {
+                    return Err(invalid());
+                }
+                delta = d[p] as i64;
+                p += 1;
+                if f & X_POSITIVE == 0 {
+                    delta = -delta;
+                }
+            } else if f & SAME_X == 0 {
+                if p + 2 > limit {
+                    return Err(invalid());
+                }
+                delta = i16_at(d, p) as i64;
+                p += 2;
+            }
+            x += delta;
+            points[k].0 = x;
         }
-        let mut subs: Vec<Sub> = Vec::new();
-        let mut p = g + 10;
+        let mut y: i64 = 0;
+        for k in 0..n_points {
+            let f = flags[k];
+            let mut delta: i64 = 0;
+            if f & Y_SHORT_VECTOR != 0 {
+                if p + 1 > limit {
+                    return Err(invalid());
+                }
+                delta = d[p] as i64;
+                p += 1;
+                if f & Y_POSITIVE == 0 {
+                    delta = -delta;
+                }
+            } else if f & SAME_Y == 0 {
+                if p + 2 > limit {
+                    return Err(invalid());
+                }
+                delta = i16_at(d, p) as i64;
+                p += 2;
+            }
+            y += delta;
+            points[k].1 = y;
+        }
+        let tags = flags.iter().map(|f| f & ON_CURVE_POINT).collect();
+        Ok(SimpleGlyph { contours, points, tags, instructions, overlap })
+    }
+
+    /// `TT_Load_Composite_Glyph`: the components and where the composite's
+    /// instructions start (`ins_pos`, an offset in [`SfntFace::data`]).
+    pub(crate) fn read_composite_glyph(&self, h: &GlyphHeader) -> Result<(Vec<SubGlyph>, usize), FontError> {
+        let d = &self.data;
+        let limit = h.start + h.len;
+        let mut subs: Vec<SubGlyph> = Vec::new();
+        let mut p = h.start + 10;
         loop {
             if p + 4 > limit {
                 return Err(FontError("invalid composite".into()));
@@ -703,11 +650,118 @@ impl SfntFace {
                 m.yy = i16_at(d, p + 6) as i64 * 4;
                 p += 8;
             }
-            subs.push(Sub { flags, index, arg1, arg2, m });
+            subs.push(SubGlyph { flags, index, arg1, arg2, m });
             if flags & MORE_COMPONENTS == 0 {
                 break;
             }
         }
+        Ok((subs, p))
+    }
+
+    /// `TT_Get_VMetrics`: (top side bearing, advance height) in font units
+    /// of a glyph whose bounding box tops at `y_max`.
+    pub(crate) fn vmetrics(&self, gid: u32, y_max: i64) -> (i64, i64) {
+        let d = &self.data;
+        if let (Some(vhea), Some(vmtx)) = (self.table(b"vhea"), self.table(b"vmtx")) {
+            // tt_face_get_metrics on the vertical header
+            if vhea.len >= 36 {
+                let k = u16_at(d, vhea.offset + 34) as u32;
+                let (base, end) = (vmtx.offset, vmtx.offset + vmtx.len);
+                if k == 0 {
+                    return (0, 0);
+                }
+                let (tsb, ah) = if gid < k {
+                    let p = base + 4 * gid as usize;
+                    if p + 4 > end {
+                        (0, 0)
+                    } else {
+                        (i16_at(d, p + 2) as i64, u16_at(d, p) as i64)
+                    }
+                } else {
+                    let p = base + 4 * (k as usize - 1);
+                    let ah = if p + 2 > end { 0 } else { u16_at(d, p) as i64 };
+                    let q = p + 4 + 2 * (gid - k) as usize;
+                    (if q + 2 > end { 0 } else { i16_at(d, q) as i64 }, ah)
+                };
+                return (tsb, ah);
+            }
+        }
+        let (asc, desc) = match &self.os2 {
+            Some(o) => (o.s_typo_ascender as i64, o.s_typo_descender as i64),
+            None => (self.ascender as i64, self.descender as i64),
+        };
+        ((asc - y_max) as i16 as i64, (asc - desc).unsigned_abs() as u16 as i64)
+    }
+
+    /// Load a glyph outline scaled by (x_scale, y_scale) (16.16), unhinted,
+    /// exactly like `FT_Load_Glyph(..., FT_LOAD_NO_HINTING)` for TrueType.
+    pub fn load_glyph(&self, gid: u32, x_scale: i64, y_scale: i64) -> Result<Outline, FontError> {
+        Ok(self.load_glyph_advance(gid, x_scale, y_scale)?.0)
+    }
+
+    /// `load_glyph` and the glyph's `metrics.horiAdvance` (for TrueType the
+    /// distance of the scaled phantom points).
+    pub fn load_glyph_advance(&self, gid: u32, x_scale: i64, y_scale: i64) -> Result<(Outline, i64), FontError> {
+        if gid >= self.num_glyphs as u32 {
+            return Err(FontError("invalid glyph index".into()));
+        }
+        if let Some(cff) = &self.cff {
+            let (_, aw) = self.hmetrics(gid);
+            return Ok((cff.load_glyph(gid, x_scale, y_scale)?, cff.hori_advance(gid, aw as i64, x_scale)));
+        }
+        let mut out = Outline::default();
+        let mut pp = Phantom::default();
+        self.load_rec(gid, x_scale, y_scale, 0, &mut out, &mut pp)?;
+        // Translate array so that (0,0) is the glyph's origin.
+        if pp.pp1x != 0 {
+            out.translate(-pp.pp1x, 0);
+        }
+        Ok((out, pp.pp2x - pp.pp1x))
+    }
+
+    fn load_rec(
+        &self,
+        gid: u32,
+        x_scale: i64,
+        y_scale: i64,
+        depth: u32,
+        out: &mut Outline,
+        pp: &mut Phantom,
+    ) -> Result<(), FontError> {
+        if depth > 100 {
+            return Err(FontError("recursion depth exceeded".into()));
+        }
+        let h = self.glyph_header(gid)?;
+        let (lsb, aw) = self.hmetrics(gid);
+        // tt_loader_set_pp (font units)
+        let pp1x = h.x_min - lsb as i64;
+        let pp2x = pp1x + aw as i64;
+
+        if h.len == 0 || h.n_contours == 0 {
+            pp.pp1x = mul_fix(pp1x, x_scale);
+            pp.pp2x = mul_fix(pp2x, x_scale);
+            return Ok(());
+        }
+
+        if h.n_contours > 0 {
+            let g = self.read_simple_glyph(&h)?;
+            // TT_Process_Simple_Glyph: scale points (and phantom points)
+            let base = out.points.len() as u16;
+            out.points.extend(g.points.iter().map(|&(x, y)| (mul_fix(x, x_scale), mul_fix(y, y_scale))));
+            out.tags.extend_from_slice(&g.tags);
+            out.contours.extend(g.contours.iter().map(|c| c + base));
+            if g.overlap {
+                out.overlap = true;
+            }
+            pp.pp1x = mul_fix(pp1x, x_scale);
+            pp.pp2x = mul_fix(pp2x, x_scale);
+            return Ok(());
+        }
+
+        // composite glyph: scale phantom points
+        let (subs, _) = self.read_composite_glyph(&h)?;
+        pp.pp1x = mul_fix(pp1x, x_scale);
+        pp.pp2x = mul_fix(pp2x, x_scale);
 
         let start_point = out.points.len();
         for sub in &subs {
@@ -722,36 +776,7 @@ impl SfntFace {
                 continue;
             }
             // TT_Process_Composite_Component
-            let have_scale = sub.flags & (WE_HAVE_A_SCALE | WE_HAVE_AN_XY_SCALE | WE_HAVE_A_2X2) != 0;
-            if have_scale {
-                for pt in &mut out.points[num_base_points..] {
-                    *pt = sub.m.apply(pt.0, pt.1);
-                }
-            }
-            let (mut x, mut y);
-            if sub.flags & ARGS_ARE_XY_VALUES == 0 {
-                let k = sub.arg1 as usize + start_point;
-                let l = sub.arg2 as usize + num_base_points;
-                if k >= num_base_points || l >= num_points {
-                    return Err(FontError("invalid composite".into()));
-                }
-                x = out.points[k].0 - out.points[l].0;
-                y = out.points[k].1 - out.points[l].1;
-            } else {
-                x = sub.arg1;
-                y = sub.arg2;
-                if x == 0 && y == 0 {
-                    continue;
-                }
-                if have_scale && (sub.flags & SCALED_COMPONENT_OFFSET) != 0 {
-                    let mac_xscale = hypot(sub.m.xx, sub.m.xy);
-                    let mac_yscale = hypot(sub.m.yy, sub.m.yx);
-                    x = mul_fix(x, mac_xscale);
-                    y = mul_fix(y, mac_yscale);
-                }
-                x = mul_fix(x, x_scale);
-                y = mul_fix(y, y_scale);
-            }
+            let (x, y) = sub.offset(&mut out.points, start_point, num_base_points, x_scale, y_scale)?;
             if x != 0 || y != 0 {
                 for pt in &mut out.points[num_base_points..] {
                     pt.0 += x;
@@ -765,6 +790,84 @@ impl SfntFace {
             }
         }
         Ok(())
+    }
+}
+
+/// A glyph's `glyf` header.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GlyphHeader {
+    /// where the glyph's data starts in [`SfntFace::data`] and its length
+    /// (`byte_len`, 0 for an empty glyph)
+    pub start: usize,
+    pub len: usize,
+    pub n_contours: i32,
+    pub x_min: i64,
+    pub y_min: i64,
+    pub x_max: i64,
+    pub y_max: i64,
+}
+
+/// A simple glyph as `TT_Load_Simple_Glyph` reads it.
+pub(crate) struct SimpleGlyph {
+    pub contours: Vec<u16>,
+    /// in font units
+    pub points: Vec<(i64, i64)>,
+    pub tags: Vec<u8>,
+    /// the instructions, in [`SfntFace::data`]
+    pub instructions: std::ops::Range<usize>,
+    pub overlap: bool,
+}
+
+/// A composite glyph's component (`FT_SubGlyph`).
+pub(crate) struct SubGlyph {
+    pub flags: u16,
+    pub index: u32,
+    pub arg1: i64,
+    pub arg2: i64,
+    pub m: FtMatrix,
+}
+
+impl SubGlyph {
+    pub fn has_scale(&self) -> bool {
+        self.flags & (WE_HAVE_A_SCALE | WE_HAVE_AN_XY_SCALE | WE_HAVE_A_2X2) != 0
+    }
+
+    /// `TT_Process_Composite_Component` up to the rounding of hinting:
+    /// transform the component's points (those from `num_base_points` on)
+    /// and return the offset to move them by, scaled but not rounded.
+    pub fn offset(
+        &self,
+        points: &mut [(i64, i64)],
+        start_point: usize,
+        num_base_points: usize,
+        x_scale: i64,
+        y_scale: i64,
+    ) -> Result<(i64, i64), FontError> {
+        let have_scale = self.has_scale();
+        if have_scale {
+            for pt in &mut points[num_base_points..] {
+                *pt = self.m.apply(pt.0, pt.1);
+            }
+        }
+        if self.flags & ARGS_ARE_XY_VALUES == 0 {
+            let k = self.arg1 as usize + start_point;
+            let l = self.arg2 as usize + num_base_points;
+            if k >= num_base_points || l >= points.len() {
+                return Err(FontError("invalid composite".into()));
+            }
+            return Ok((points[k].0 - points[l].0, points[k].1 - points[l].1));
+        }
+        let (mut x, mut y) = (self.arg1, self.arg2);
+        if x == 0 && y == 0 {
+            return Ok((0, 0));
+        }
+        if have_scale && (self.flags & SCALED_COMPONENT_OFFSET) != 0 {
+            let mac_xscale = hypot(self.m.xx, self.m.xy);
+            let mac_yscale = hypot(self.m.yy, self.m.yx);
+            x = mul_fix(x, mac_xscale);
+            y = mul_fix(y, mac_yscale);
+        }
+        Ok((mul_fix(x, x_scale), mul_fix(y, y_scale)))
     }
 }
 

@@ -496,7 +496,9 @@ class Text(Artist):
             artist._DIRTY.discard(self)
         d["text"] = text
         d["wrap"] = False
-        d["color"] = mcolors.to_rgba(self.get_color())
+        color = self.get_color()
+        d["color"] = mcolors.to_rgba(color)
+        artist._rs_cycle_colors(self, (color,))
         d["fontproperties"] = _rs_fontprops(self._fontproperties)
         d["ha"] = self._horizontalalignment
         d["va"] = self._verticalalignment
@@ -2439,15 +2441,29 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
             self.set_figure(fig)
         self._text = g("text")
         # (read again, an equal value keeps its type, e.g. the int 1 that
-        # matplotlib gives the x of an offset text)
+        # matplotlib gives the x of an offset text; a tick label takes the
+        # position and colour matplotlib's tick would give it when equal)
         d = self.__dict__
         x, y = g("x"), g("y")
         first = self._rs_snap is None
-        if first or x != d.get("_x"):
+        hints = artist._rs_tick_hints(self, g.__self__) or {}
+        own_color = None if first else d.get("_color")
+        if hints:
+            d["_rs_unpositioned"] = not hints.get("positioned", True)
+            epoch = hints.get("color_epoch", 0)
+            if epoch != d.get("_rs_color_epoch", 0):
+                own_color = None  # (tick parameters set it since it was read)
+            d["_rs_color_epoch"] = epoch
+        hx, hy = hints.get("x"), hints.get("y")
+        if hx is not None and hx == x:
+            self._x = hx
+        elif first or x != d.get("_x"):
             self._x = x
-        if first or y != d.get("_y"):
+        if hy is not None and hy == y:
+            self._y = hy
+        elif first or y != d.get("_y"):
             self._y = y
-        self._color = g("color")
+        self._color = artist._rs_color_read(own_color, g("color"), hints.get("color", ()))
         fam, style, variant, weight, stretch, size, fname, mff = g("fontproperties")
         self._fontproperties = FontProperties(
             family=fam, style=style, variant=variant, weight=weight,
@@ -2469,6 +2485,8 @@ class _RsText(artist._RsOwned, artist._RsOwnedTransformMixin, Text):
         self._wrap = g("wrap")
         self._clipon = g("clip_on")
         self._in_layout = g("in_layout")
+        self._sketch = g("sketch_params")
+        self._path_effects = g("path_effects")
 
     def contains(self, mouseevent):
         # the draws of the Rust text may have moved it (e.g. an axis label)
