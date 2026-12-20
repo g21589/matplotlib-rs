@@ -1,5 +1,26 @@
 # 繪圖效能量測
 
+## 大量箱形圖雙 PNG 報表
+
+`bxp_report.py` 使用合成統計值與隨機箱色，比對可編輯的 `Axes.bxp` 圖和固定版型的
+`matplotlib_rs.bxp_report.render`。兩者都會輸出有、無規格線的兩張 1600 × 400 PNG，
+預設壓縮等級 6。每種方法先用另一份 120 箱資料暖機。每輪改用新的亂數種子，從已備妥的
+統計值計時到兩張 PNG 編碼完成，不包括產生資料、寫檔與雜湊檢查。
+
+在已安裝原版 0.1.3 和整合版的兩個獨立環境，可從專案根目錄執行以下指令。
+兩個環境請使用相同的 NumPy、CPU 執行緒數和字型設定。
+
+```bash
+python-old -I tests/bench/bxp_report.py --boxes 100000 --repeat 5 --method axes > axes.json
+python-new -I tests/bench/bxp_report.py --boxes 100000 --repeat 5 --method report --baseline axes.json
+```
+
+以兩個環境實際的 Python 路徑替換 `python-old` 和 `python-new`。同一版內比較時，使用
+`PYTHONPATH=python python tests/bench/bxp_report.py --boxes 5400 --repeat 5`。
+兩個方法的每輪 PNG 雜湊需完全相同，才會輸出中位數速度比。
+`--png fast` 會讓兩端都改用壓縮等級 1。大量可編輯物件需要較多記憶體。
+這個測試不含 DataFrame 排序和應用程式的分組處理，測量結果會隨圖形密度、色彩和平台改變。
+
 ## 發行版速度與峰值記憶體
 
 [對照表與原始數據](../../docs/benchmarks/comparison.md)涵蓋 Matplotlib 3.11.2 的 37 種圖表、8 個變體與 61 支腳本。

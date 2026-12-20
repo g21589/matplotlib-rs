@@ -105,6 +105,45 @@ plt.close(fig)
 - 每個 `label` 都會顯示在 X 軸並旋轉 90°。標籤密集時可加寬畫布，或在存檔前用 `ax.set_xlim(0.5, 50.5)` 放大局部。用 `ax.tick_params(axis="x", labelsize=8)` 可一次調整字級。使用中文標籤時，請選擇已安裝且支援中文的字型。
 - 回傳值與 `bxp` 一樣，包含按繪圖順序排列的物件清單。大量繪圖時建議直接傳入 `colors`，需要單獨修改時仍可透過 `artists["boxes"]` 取得箱體。
 
+## 大量箱形圖報表
+
+GitHub 整合版新增 `matplotlib_rs.bxp_report.render`，可直接傳入已排好順序的箱形圖統計欄位。
+Rust Agg 核心會批次繪製所有箱體和鬚線，省去逐箱建立 Python 物件的開銷。PyPI 的 0.1.3 尚未包含這個介面。
+
+```python
+from pathlib import Path
+
+import numpy as np
+from matplotlib_rs.bxp_report import render
+
+rng = np.random.default_rng(24)
+center = rng.normal(50, 1.5, 100_000)
+boxes = dict(whislo=center-3, q1=center-1, med=center, q3=center+1,
+             whishi=center+3, color=np.arange(len(center)) // 2500 % 10,
+             upper_band=55, lower_band=45, upper_spec=60, lower_spec=40,
+             upper_monitor=58, lower_monitor=42)
+for name, png in render(boxes, {"value": rng.normal(50, 2, 300)}).items():
+    Path(name + ".png").write_bytes(png)
+```
+
+左圖依輸入順序繪製全部箱體，右圖呈現同一個 Y 軸範圍的觀測值。輸出是兩張 1600 × 400 的 PNG 位元組。
+`chart_without_spec` 包含上下帶線，`chart_with_spec` 另含規格線與監控線。未提供規格線及監控線時，兩張圖相同。
+選填欄位可用單一數值或與所屬資料等長的陣列。
+
+| 欄位 | 用途 |
+| --- | --- |
+| `color` | 以 0 到 9 的整數指定 tab10 箱體顏色 |
+| `section`、`block`、`segment`、`highlight` | 區段名稱、分組框線與醒目底色 |
+| `series` | 各條線的群組鍵，可傳入單一欄位或多欄組成的 tuple |
+| `label` | 刻度文字或接受從 0 開始列索引的函式 |
+
+使用 `png="fast"` 可減少壓縮時間，解碼後像素相同。資料不可為空，統計值必須有限且依序排列。固定版型不支援數學文字或需要科學記號偏移的範圍，遇到這類輸入會拋出 `matplotlib_rs.bxp_report.Unsupported`。
+若需要編輯圖形、輸出向量圖、自訂樣式或對數座標，請使用 `Axes.bxp`。
+
+一般的 Agg `Axes.bxp` 使用垂直箱體、位置 1 到 N、`patch_artist=True`、`showcaps=False` 和
+`showfliers=False` 時，核心會在樣式與裁切範圍相容時自動批次繪製。其他情況沿用原有繪製流程，仍可修改繪圖物件。
+完整報表與一般 `Axes.bxp` 的效能不同，測試方式見[效能量測](../tests/bench/README.md)。
+
 ## 功能與相容性
 
 | 類別 | 專案內的測試案例 |

@@ -439,8 +439,7 @@ pub fn draw_run(
             end += 1;
         }
         if !planned.is_empty() {
-            let run = Run::new(&locked, &planned);
-            renderer.agg.draw_artists(&run);
+            draw_planned(&mut renderer.agg, &locked, &planned);
         }
         let full = planned.len() == MAX_PLANNED;
         drop(planned);
@@ -452,6 +451,108 @@ pub fn draw_run(
         }
         start = end;
     }
+}
+
+/// A box layer can be between unrelated items (including its own
+/// medians). Flush the surrounding runs in order. Only split for a large
+/// layer with the characteristic patch and two whiskers.
+fn draw_planned(agg: &mut RendererAgg, locked: &Locked<'_>, planned: &[Planned]) {
+    let mut start = 0;
+    for (i, item) in planned.iter().enumerate() {
+        let Planned::Layer { guard, slots } = item else { continue };
+        let batch = &locked.batches[*guard].1;
+        if batch.n < MIN_RUN
+            || slots.len() != 3
+            || !matches!(batch.slots[slots[0].slot].kind, SlotKind::Patches { m: 6, .. })
+        {
+            continue;
+        }
+        if i > start {
+            agg.draw_artists(&Run::new(locked, &planned[start..i]));
+        }
+        // Failure leaves the layer untouched, so include it in the
+        // ordinary run with the same path plans we already made.
+        start = i + usize::from(draw_bxp_layer(agg, batch, slots).is_some());
+    }
+    if start < planned.len() {
+        agg.draw_artists(&Run::new(locked, &planned[start..]));
+    }
+}
+
+/// Recognize the actual draw operations, not just the plotting function.
+/// This keeps custom transforms, styles, zorders and edited artists on
+/// their usual path. Vector renderers never enter draw_planned.
+fn draw_bxp_layer(agg: &mut RendererAgg, batch: &ArtistBatch, slots: &[SlotPlan]) -> Option<()> {
+    use super::path::{CLOSEPOLY, MOVETO};
+    use crate::agg::stroke::{LineCap, LineJoin};
+    use crate::backend::bxp::VerticalBoxes;
+    use crate::backend::path_converters::SnapMode;
+
+    let [body, bottom, top] = slots else { return None };
+    let patch = &batch.slots[body.slot];
+    let SlotKind::Patches { codes, facecolors, .. } = &patch.kind else { return None };
+    let shape = body.path.as_ref()?;
+    let lower = bottom.path.as_ref()?;
+    let upper = top.path.as_ref()?;
+    let clip = shape.gc.cliprect?;
+    let lw = shape.gc.linewidth;
+    if codes.as_slice() != [MOVETO, LINETO, LINETO, LINETO, LINETO, CLOSEPOLY]
+        || !facecolors.is_empty()
+        || shape.gc.join != LineJoin::MiterRevert
+        || shape.gc.cap != LineCap::Butt
+        || lower.gc.color != upper.gc.color
+        || lower.gc.cap != LineCap::Square
+        || upper.gc.cap != LineCap::Square
+        || slots.iter().any(|s| s.markers.is_some())
+        || [shape, lower, upper].iter().any(|p| {
+            p.trans != shape.trans
+                || p.gc.cliprect != Some(clip)
+                || p.gc.linewidth != lw
+                || !p.gc.isaa
+                || !p.gc.dashes.dashes.is_empty()
+                || p.gc.snap_mode == SnapMode::False
+        })
+    {
+        return None;
+    }
+    let face = shape.face?;
+    let low = &batch.slots[bottom.slot];
+    let high = &batch.slots[top.slot];
+    if !matches!(low.kind, SlotKind::Lines { m: 2, .. }) || !matches!(high.kind, SlotKind::Lines { m: 2, .. }) {
+        return None;
+    }
+    let half = 1. - patch.xy[0][0];
+    let [mut lo, mut q1, mut q3, mut hi] = std::array::from_fn(|_| Vec::with_capacity(batch.n));
+    for i in 0..batch.n {
+        let x = (i + 1) as f64;
+        let (l, r) = (x - half, x + half);
+        let (b, t) = (low.points(i), high.points(i));
+        let (a, z) = (b[0][1], t[0][1]);
+        if [b[0][0], b[1][0], t[0][0], t[1][0]] != [x; 4]
+            || patch.points(i) != [[l, a], [r, a], [r, z], [l, z], [l, a], [l, a]]
+        {
+            return None;
+        }
+        lo.push(b[1][1]);
+        q1.push(a);
+        q3.push(z);
+        hi.push(t[1][1]);
+    }
+    agg.draw_vertical_bxp(&VerticalBoxes {
+        lo: &lo,
+        q1: &q1,
+        q3: &q3,
+        hi: &hi,
+        colors: &vec![0; batch.n],
+        palette: &[face],
+        edge: Some(shape.gc.color),
+        ink: lower.gc.color,
+        width: 2. * half,
+        linewidth: lw,
+        clip,
+        transform: shape.trans,
+    })
+    .then_some(())
 }
 
 /// The locks held while a run is drawn.

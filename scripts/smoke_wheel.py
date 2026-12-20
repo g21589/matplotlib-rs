@@ -59,6 +59,13 @@ def main():
     fills = [box.get_facecolor() for box in grouped["boxes"]]
     assert fills[0] == fills[1] != fills[2]
     plt.close(fig)
+    from matplotlib_rs.bxp_report import render
+
+    report = render(dict(whislo=[1], q1=[2], med=[3], q3=[4], whishi=[5],
+                         lower_spec=0, upper_spec=6), {"value": [3, 4, 2]})
+    assert set(report) == {"chart_without_spec", "chart_with_spec"}
+    assert all(data.startswith(b"\x89PNG") for data in report.values())
+    assert report["chart_with_spec"] != report["chart_without_spec"]
     third = {m.split(".")[0] for m in sys.modules} - set(sys.stdlib_module_names)
     third -= {"numpy", "matplotlib_rs", "matplotlib", "__main__", "cython_runtime"}
     assert not {m for m in third if not m.startswith("_")}, third

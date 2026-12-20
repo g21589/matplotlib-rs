@@ -97,6 +97,55 @@ plt.close(fig)
 - Each `label` becomes an x tick rotated 90°. To read dense plots, increase the figure width or call `ax.set_xlim(0.5, 50.5)` before saving. Use `ax.tick_params(axis="x", labelsize=8)` to style all labels together.
 - The result has the same artist lists as `bxp`, in plotting order. Set group colors in the call for the fastest draw. Individual boxes remain editable through `artists["boxes"]`.
 
+## Dense boxplot reports
+
+The GitHub build adds `matplotlib_rs.bxp_report.render`. It accepts columns
+of precomputed statistics in display order and returns two 1600 × 400 PNGs.
+It uses the native Agg backend without building a Python artist for each box.
+The PyPI 0.1.3 wheel predates this API.
+
+```python
+from pathlib import Path
+
+import numpy as np
+from matplotlib_rs.bxp_report import render
+
+rng = np.random.default_rng(24)
+center = rng.normal(50, 1.5, 100_000)
+boxes = dict(whislo=center-3, q1=center-1, med=center, q3=center+1,
+             whishi=center+3, color=np.arange(len(center)) // 2500 % 10,
+             upper_band=55, lower_band=45, upper_spec=60, lower_spec=40,
+             upper_monitor=58, lower_monitor=42)
+for name, png in render(boxes, {"value": rng.normal(50, 2, 300)}).items():
+    Path(name + ".png").write_bytes(png)
+```
+
+The left panel draws every box in input order. The right panel shows
+observations on the same y scale. `chart_without_spec` includes the bands.
+`chart_with_spec` also includes the specification and monitoring limits. If
+neither kind of limit was supplied the two images are identical. Each optional
+column can also be a scalar.
+
+| Column | Use |
+| --- | --- |
+| `color` | Box color as a tab10 index from 0 to 9 |
+| `section`, `block`, `segment`, `highlight` | Section name, run boundaries and shaded boxes |
+| `series` | Group key or tuple of key columns for each line |
+| `label` | Tick text or a callable that takes a zero-based row index |
+
+Use `png="fast"` for lighter compression with the same pixels. The report
+expects nonempty finite data, ordered statistics and plain text. Use
+`Axes.bxp` for editable artists, vector output, arbitrary styles, logarithmic
+scales, math text or ranges requiring a scientific offset. The fixed report
+raises `matplotlib_rs.bxp_report.Unsupported` for unsupported ranges or text.
+
+An ordinary Agg `Axes.bxp` call can also batch vertical patches and whiskers
+automatically when `patch_artist=True`, `showcaps=False`, `showfliers=False`,
+positions are 1 to N and the style and clip permit. Other styles use the
+existing draw path. Artists remain editable. This optimization and the
+two-PNG report have different costs. See the
+[reproducible benchmark](../tests/bench/bxp_report.py) for the full report.
+
 ## Performance and memory
 
 [Compare the released wheels](benchmarks/comparison.md) or [run the individual benchmarks](../tests/bench/README.md). The reports below cover earlier releases and development builds.
