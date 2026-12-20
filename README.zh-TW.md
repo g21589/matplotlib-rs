@@ -38,6 +38,8 @@ plt.close(fig)
 
 新程式也可以直接使用 `import matplotlib_rs.pyplot as plt`。
 
+GitHub 整合版可直接用預先計算的統計欄位產生[大量箱形圖報表](docs/guide.zh-TW.md#大量箱形圖報表)，一次輸出有、無規格線的兩張 PNG。
+
 ## 速度與記憶體
 
 以 **matplotlib-rs 0.1.2** 對照 **原版 Matplotlib 3.11.2**，官方索引的 37 種圖表全都逐像素一致。29 種首次繪製較快，27 種峰值記憶體較低。較慢的 8 種都是 3D 圖。

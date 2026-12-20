@@ -236,6 +236,158 @@ fn copy_or_blend_pix(p: &mut [u8], c: &Rgba8, rc: &mut Recip) {
     }
 }
 
+/// Repeated application of a single coverage to an opaque pixel buffer.
+/// For an opaque ink and destination, the fixed blender produces
+/// p + floor((c - p) * 256 * a / (65280 + a)). Look for an exact
+/// fixed-point multiplier for all possible 8-bit differences. One of
+/// the two nearest coefficients works for every coverage (tested below).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpaqueCover {
+    scale: u16,
+}
+
+impl OpaqueCover {
+    pub(crate) fn new(alpha: u8) -> Self {
+        static TABLE: std::sync::OnceLock<[OpaqueCover; 256]> = std::sync::OnceLock::new();
+        TABLE.get_or_init(|| std::array::from_fn(|a| Self::prepare(a as u8)))[alpha as usize]
+    }
+
+    fn prepare(alpha: u8) -> Self {
+        let num = i64::from(alpha) * 256;
+        let den = 65280 + i64::from(alpha);
+        let floor = (num << 16) / den;
+        let scale = [floor, floor + 1]
+            .into_iter()
+            .find(|&k| (-255i64..=255).all(|d| (d * k) >> 16 == (d * num).div_euclid(den)))
+            .expect("exact 16-bit coverage multiplier") as u16;
+        Self { scale }
+    }
+
+    #[inline(always)]
+    pub(crate) fn solid(self) -> bool {
+        self.scale == 255 << 8
+    }
+
+    /// Two identical antialiased edges and an opaque center. The first
+    /// and last columns use the same multiplier. Process all three in
+    /// one pass so small spans do not need three vector loops.
+    #[inline(always)]
+    pub(crate) fn stripe(self, pixels: &mut [[u8; 4]], stride: usize, c: &Rgba8) {
+        assert!(stride <= pixels.len() / 2);
+        let len = pixels.len() - stride * 2;
+        assert!(len <= stride);
+        let ink = [c.r, c.g, c.b, 255];
+        #[cfg(target_arch = "x86_64")]
+        if len >= 8 && !self.solid() && std::is_x86_feature_detected!("avx2") {
+            // SAFETY: all three spans are non-overlapping, at least
+            // eight pixels long, and the CPU supports AVX2.
+            return unsafe { self.stripe_avx2(pixels, stride, ink) };
+        }
+        let (left, others) = pixels.split_at_mut(stride);
+        let (center, right) = others.split_at_mut(stride);
+        center[..len].fill(ink);
+        self.blend(left[..len].as_flattened_mut(), c);
+        self.blend(right.as_flattened_mut(), c);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn stripe_avx2(self, pixels: &mut [[u8; 4]], stride: usize, ink: [u8; 4]) {
+        use std::arch::x86_64::*;
+        let z = _mm256_setzero_si256();
+        let color = _mm256_set1_epi32(i32::from_le_bytes(ink));
+        let src = _mm256_unpacklo_epi8(color, z);
+        let mul = _mm256_set1_epi16(self.scale as i16);
+        let half = |old| {
+            let delta = _mm256_mulhi_epi16(_mm256_sub_epi16(src, old), mul);
+            _mm256_add_epi16(if self.scale > 32767 { src } else { old }, delta)
+        };
+        let eight = |v| _mm256_packus_epi16(half(_mm256_unpacklo_epi8(v, z)), half(_mm256_unpackhi_epi8(v, z)));
+        let end = pixels.len() - 2 * stride - 8;
+        // SAFETY: each load and store accesses exactly eight complete
+        // pixels. Offsets are <= end within each of the three spans.
+        // The final vector can overlap the previous one, so read its
+        // inputs before starting the loop. Unaligned loads are required.
+        let p = pixels.as_mut_ptr();
+        let load = |i| eight(_mm256_loadu_si256(p.add(i).cast()));
+        let store = |i, l, r| {
+            _mm256_storeu_si256(p.add(i).cast(), l);
+            _mm256_storeu_si256(p.add(stride + i).cast(), color);
+            _mm256_storeu_si256(p.add(2 * stride + i).cast(), r);
+        };
+        let last = (load(end), load(end + 2 * stride));
+        for i in (0..end).step_by(8) {
+            store(i, load(i), load(i + 2 * stride));
+        }
+        store(end, last.0, last.1);
+    }
+
+    /// Only for an opaque ink on a known opaque row of whole RGBA pixels.
+    #[inline(always)]
+    pub(crate) fn blend(self, row: &mut [u8], c: &Rgba8) {
+        if self.scale == 0 {
+            return;
+        }
+        let ink = [c.r, c.g, c.b, 255];
+        let pixels = row.as_chunks_mut::<4>().0;
+        if self.solid() {
+            pixels.fill(ink);
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            // SAFETY: x86-64 includes SSE2. blend_sse2 only accesses
+            // whole pixels and is passed a checked slice, including tails.
+            unsafe { self.blend_sse2(pixels, ink) };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let scale = self.scale as i16 as i32;
+            for p in pixels {
+                for k in 0..4 {
+                    let d = i32::from(ink[k]) - i32::from(p[k]);
+                    let base = if self.scale > 32767 { ink[k] } else { p[k] };
+                    p[k] = base.wrapping_add(((d * scale) >> 16) as u8);
+                }
+            }
+        }
+    }
+
+    // pmulhw takes the high 16 bits of a signed product. For multipliers
+    // larger than 32767 compute ink + (ink-old)*(scale-65536)/65536.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn blend_sse2(self, pixels: &mut [[u8; 4]], ink: [u8; 4]) {
+        use std::arch::x86_64::*;
+        let zero = _mm_setzero_si128();
+        let src = _mm_unpacklo_epi8(_mm_set1_epi32(i32::from_le_bytes(ink)), zero);
+        let multiplier = _mm_set1_epi16(self.scale as i16);
+        let blend = |v| {
+            let diff = _mm_mulhi_epi16(_mm_sub_epi16(src, v), multiplier);
+            _mm_add_epi16(if self.scale > 32767 { src } else { v }, diff)
+        };
+        let (blocks, tail) = pixels.as_chunks_mut::<4>();
+        for b in blocks {
+            let ptr = b.as_mut_ptr().cast();
+            // A block consists of exactly 16 bytes. No alignment required.
+            let v = _mm_loadu_si128(ptr);
+            let lo = blend(_mm_unpacklo_epi8(v, zero));
+            let hi = blend(_mm_unpackhi_epi8(v, zero));
+            _mm_storeu_si128(ptr, _mm_packus_epi16(lo, hi));
+        }
+        let (pairs, rest) = tail.as_chunks_mut::<2>();
+        for pair in pairs {
+            let ptr = pair.as_mut_ptr().cast();
+            let v = blend(_mm_unpacklo_epi8(_mm_loadl_epi64(ptr), zero));
+            _mm_storel_epi64(ptr, _mm_packus_epi16(v, zero));
+        }
+        if let Some(p) = rest.first_mut() {
+            let v = blend(_mm_unpacklo_epi8(_mm_cvtsi32_si128(i32::from_le_bytes(*p)), zero));
+            *p = _mm_cvtsi128_si32(_mm_packus_epi16(v, zero)).to_le_bytes();
+        }
+    }
+}
+
 /// Abstract pixel format used by [`super::renderer::RendererBase`].
 pub trait PixFmt {
     fn width(&self) -> u32;
@@ -761,5 +913,56 @@ mod bench {
         }
         let dt = t.elapsed().as_secs_f64();
         eprintln!("cached blend: {:.3} ns/pixel {}", dt / 20e6 * 1e9, row[5]);
+    }
+}
+
+#[cfg(test)]
+mod opaque_cover_tests {
+    use super::*;
+
+    #[test]
+    fn stripe_matches_three_separate_spans() {
+        let ink = Rgba8::new(248, 34, 100, 255);
+        for alpha in 0..=255 {
+            let cover = OpaqueCover::new(alpha);
+            // Non-multiples of eight exercise the overlapping AVX2 tail.
+            for n in 0..=33 {
+                let stride = n + 3;
+                let mut buf = (0..stride * 3)
+                    .map(|i| [i as u8, (255 - i) as u8, (i * 157) as u8, 255])
+                    .collect::<Vec<_>>();
+                let mut expected = buf.clone();
+                for j in [0, 2] {
+                    cover.blend(expected[1 + j * stride..1 + j * stride + n].as_flattened_mut(), &ink);
+                }
+                expected[1 + stride..1 + stride + n].fill([ink.r, ink.g, ink.b, 255]);
+                cover.stripe(&mut buf[1..1 + 2 * stride + n], stride, &ink);
+                assert_eq!(buf, expected, "length={n}, coverage={alpha}");
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_cover_matches_fixed_blender() {
+        for a in 0..=255u8 {
+            let cover = OpaqueCover::new(a);
+            for channel in 0..=255u8 {
+                let ink = Rgba8::new(channel, 255 - channel, channel.wrapping_mul(37), 255);
+                let mut row = [0; 259 * 4];
+                for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                    p.copy_from_slice(&[x as u8, x as u8, (x * 11) as u8, 255]);
+                }
+                let mut reference = row;
+                for p in reference.chunks_exact_mut(4) {
+                    if a == 255 {
+                        set_pix(p, &ink);
+                    } else {
+                        blend_pix_plain_div(p, ink.r, ink.g, ink.b, a);
+                    }
+                }
+                cover.blend(&mut row, &ink);
+                assert_eq!(row, reference, "alpha={a} ink={ink:?}");
+            }
+        }
     }
 }

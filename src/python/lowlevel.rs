@@ -367,6 +367,52 @@ impl PyRendererAgg {
         Ok(())
     }
 
+    /// Draw a vertical batch of box bodies and whiskers in bxp order.
+    /// Returns False before drawing when this style or transform needs
+    /// the full path-collection interface. Medians use a higher zorder.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_vertical_bxp(
+        &mut self,
+        py: Python<'_>,
+        lo: PyReadonlyArray1<f64>,
+        q1: PyReadonlyArray1<f64>,
+        q3: PyReadonlyArray1<f64>,
+        hi: PyReadonlyArray1<f64>,
+        colors: PyReadonlyArray1<u8>,
+        palette: Vec<[f64; 4]>,
+        ink: [f64; 4],
+        width: f64,
+        linewidth: f64,
+        clip: [f64; 4],
+        transform: PyReadonlyArray2<f64>,
+    ) -> PyResult<bool> {
+        use crate::backend::bxp::VerticalBoxes;
+        let color = |[r, g, b, a]: [f64; 4]| Rgba::new(r, g, b, a);
+        let palette: Vec<_> = palette.into_iter().map(color).collect();
+        // Own the coordinates while detached. NumPy arrays (including
+        // views of a DataFrame) can otherwise be written by another thread
+        // between the geometry check and the draw.
+        let copy = |a: PyReadonlyArray1<f64>| a.as_array().to_vec();
+        let (lo, q1, q3, hi) = (copy(lo), copy(q1), copy(q3), copy(hi));
+        let colors = colors.as_array().to_vec();
+        let b = VerticalBoxes {
+            lo: &lo,
+            q1: &q1,
+            q3: &q3,
+            hi: &hi,
+            colors: &colors,
+            palette: &palette,
+            edge: None,
+            ink: color(ink),
+            width,
+            linewidth,
+            clip,
+            transform: trans_from(&transform)?,
+        };
+        let Some(r) = self.agg()? else { return Ok(true) };
+        Ok(py.detach(move || r.draw_vertical_bxp(&b)))
+    }
+
     /// paths: list of Paths or (vertices, codes) pairs, or packed (n, 2, 2)
     /// line segments
     #[allow(clippy::too_many_arguments)]

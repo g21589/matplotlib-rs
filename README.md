@@ -38,6 +38,10 @@ plt.close(fig)
 
 For new code, you can use `import matplotlib_rs.pyplot as plt` directly.
 
+The GitHub build can turn columns of precomputed statistics into
+[two dense boxplot PNGs](https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/guide.md#dense-boxplot-reports)
+with and without specification limits.
+
 ## Speed and memory
 
 We compared **matplotlib-rs 0.1.2** with **Matplotlib 3.11.2** across all 37 plot types in Matplotlib’s index. All 37 canvases matched pixel for pixel. First renders were faster for 29 types, and 27 used less peak memory. All eight slower cases were 3D plots.
