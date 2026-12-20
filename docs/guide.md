@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [繁體中文](guide.zh-TW.md) · [Speed and memory](benchmarks/comparison.md)
 
-[Installation](#installation) · [Grouped boxplots](#grouped-boxplots-from-summary-statistics) · [Configuration](#configuration) · [Compatibility](#compatibility) · [Development](#development) · [License](#license)
+[Installation](#installation) · [Grouped boxplots](#grouped-boxplots-from-summary-statistics) · [Dense boxplot reports](#dense-boxplot-reports) · [Configuration](#configuration) · [Compatibility](#compatibility) · [Development](#development) · [License](#license)
 
 ## Installation
 
@@ -30,7 +30,7 @@ If one of these packages is missing, the feature raises an `ImportError` that ex
 **Building from source** needs a stable Rust toolchain and a C compiler (gcc or clang on Linux, MSVC on Windows). pip uses maturin to compile the Rust extension and the bundled qhull:
 
 ```bash
-git clone --branch v0.1.3 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.1.4 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m pip install .
 ```
@@ -99,10 +99,9 @@ plt.close(fig)
 
 ## Dense boxplot reports
 
-The GitHub build adds `matplotlib_rs.bxp_report.render`. It accepts columns
+Version 0.1.4 adds `matplotlib_rs.bxp_report.render`. It accepts columns
 of precomputed statistics in display order and returns two 1600 × 400 PNGs.
 It uses the native Agg backend without building a Python artist for each box.
-The PyPI 0.1.3 wheel predates this API.
 
 ```python
 from pathlib import Path
@@ -363,6 +362,7 @@ See the [CI/CD documentation][ci-doc] for details.
 
 | Version | Highlights |
 | --- | --- |
+| [0.1.4][rn-014] | Batched Agg rendering of dense boxplots and a NumPy-only two-PNG report API |
 | [0.1.3][rn-013] | Faster first plots, polar and 3D rendering, improved text and tick compatibility, and cross-thread figure saving |
 | [0.1.2][rn-012] | Faster bar charts, histograms, multi-line plots and automatic legend placement |
 | [0.1.1][rn-011] | Faster pie charts, violin plots and data limits |
@@ -377,7 +377,7 @@ See the [CI/CD documentation][ci-doc] for details.
 | [0.0.2][rn-002] | Faster creation of many boxplots; GitHub Actions CI/CD |
 | [0.0.1][release-001] | First release, with a full validation report |
 
-The distribution version is `0.1.3`. The public API and `matplotlib_rs.__version__` follow Matplotlib 3.11.2.
+The distribution version is `0.1.4`. The public API and `matplotlib_rs.__version__` follow Matplotlib 3.11.2.
 
 ## License
 
@@ -418,6 +418,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [rn-005]: releases/0.0.5.md
 [rn-006]: releases/0.0.6.md
 [rn-007]: releases/0.0.7.md
+[rn-014]: releases/0.1.4.md
 [rn-013]: releases/0.1.3.md
 [rn-012]: releases/0.1.2.md
 [rn-011]: releases/0.1.1.md

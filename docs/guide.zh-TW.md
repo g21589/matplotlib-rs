@@ -2,7 +2,7 @@
 
 [快速開始](../README.zh-TW.md) · [English](guide.md) · [速度與記憶體實測](benchmarks/comparison.md)
 
-[安裝](#安裝) · [分組箱形圖](#用已計算的統計值畫分組箱形圖) · [功能與相容性](#功能與相容性) · [設定](#設定) · [影像檔](#影像檔) · [開發](#開發與重跑測試) · [授權](#授權)
+[安裝](#安裝) · [分組箱形圖](#用已計算的統計值畫分組箱形圖) · [大量箱形圖報表](#大量箱形圖報表) · [功能與相容性](#功能與相容性) · [設定](#設定) · [影像檔](#影像檔) · [開發](#開發與重跑測試) · [授權](#授權)
 
 ## 安裝
 
@@ -10,18 +10,18 @@
 Linux x86_64（glibc 2.28 以上）與 Windows x86_64 的 CPython 3.10～3.15 可直接安裝預編譯 wheel：
 
 ```bash
-python -m pip install --upgrade matplotlib-rs==0.1.3
+python -m pip install --upgrade matplotlib-rs==0.1.4
 python -m pip list   # 只會多出 matplotlib-rs 與 numpy
 ```
 
-PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v0.1.3) 使用完全相同的已測試套件；
+PyPI 與 [GitHub Release](https://github.com/g21589/matplotlib-rs/releases/tag/v0.1.4) 使用完全相同的已測試套件；
 Release 另附 source distribution、效能原始紀錄與 `SHA256SUMS`。
 發布流程在只有 NumPy 的乾淨環境測試每個 wheel；CI 實測 Linux x86_64 與 Windows x86_64（3.11、3.14、3.15），macOS 等其他平台尚未驗證。
 
 從 release 原始碼安裝：
 
 ```bash
-git clone --branch v0.1.3 https://github.com/g21589/matplotlib-rs.git
+git clone --branch v0.1.4 https://github.com/g21589/matplotlib-rs.git
 cd matplotlib-rs
 python -m venv .venv
 source .venv/bin/activate   # Windows（Git Bash）：source .venv/Scripts/activate
@@ -35,7 +35,7 @@ pip 會透過 maturin 編譯 Rust extension 與內建的 qhull。
 
 Matplotlib 原本依賴的套件改由本專案提供，不需另外安裝：
 
-| Matplotlib 依賴 | matplotlib-rs 0.1.3 的作法 |
+| Matplotlib 依賴 | matplotlib-rs 0.1.4 的作法 |
 | --- | --- |
 | cycler、pyparsing、python-dateutil（含 six） | 純 Python，原樣內建於 `matplotlib_rs._vendor`（`tools/vendor_deps.py` 可重現）；已安裝的 cycler 會優先使用 |
 | kiwisolver（constrained layout） | Rust 移植 kiwi 1.5 求解器，運算順序與 kiwi 相同 |
@@ -107,8 +107,8 @@ plt.close(fig)
 
 ## 大量箱形圖報表
 
-GitHub 整合版新增 `matplotlib_rs.bxp_report.render`，可直接傳入已排好順序的箱形圖統計欄位。
-Rust Agg 核心會批次繪製所有箱體和鬚線，省去逐箱建立 Python 物件的開銷。PyPI 的 0.1.3 尚未包含這個介面。
+0.1.4 新增 `matplotlib_rs.bxp_report.render`，可直接傳入已排好順序的箱形圖統計欄位。
+Rust Agg 核心會批次繪製所有箱體和鬚線，省去逐箱建立 Python 物件的開銷。
 
 ```python
 from pathlib import Path

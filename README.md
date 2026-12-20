@@ -38,7 +38,7 @@ plt.close(fig)
 
 For new code, you can use `import matplotlib_rs.pyplot as plt` directly.
 
-The GitHub build can turn columns of precomputed statistics into
+Starting with 0.1.4, you can turn columns of precomputed statistics into
 [two dense boxplot PNGs](https://github.com/g21589/matplotlib-rs/blob/HEAD/docs/guide.md#dense-boxplot-reports)
 with and without specification limits.
 
