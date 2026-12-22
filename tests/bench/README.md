@@ -23,11 +23,11 @@ python-new -I tests/bench/bxp_report.py --boxes 100000 --repeat 5 --method repor
 
 ## 發行版速度與峰值記憶體
 
-[對照表與原始數據](../../docs/benchmarks/comparison.md)涵蓋 Matplotlib 3.11.2 的 37 種圖表、8 個變體與 61 支腳本。
+[對照表與原始數據](../../docs/benchmarks/comparison.md)涵蓋 Matplotlib 3.11.2 的 37 種圖表、8 個變體與 75 支腳本。
 `chart_comparison.py` 直接比較兩個已安裝的 wheel。請在 Linux 的乾淨 Python 3.12 虛擬環境中，從專案根目錄執行。
 
 ```bash
-python -m pip install -r requirements-ci.txt matplotlib-rs==0.1.2
+python -m pip install -r requirements-ci.txt matplotlib-rs==0.1.4
 python -I tests/bench/chart_comparison.py --rounds 5
 python tests/bench/plot_comparison.py tests/output/comparison.json tests/output/comparison.png
 ```
