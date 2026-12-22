@@ -143,9 +143,9 @@ pub trait CollectionPath {
     fn iter(&self) -> Self::Iter<'_>;
     fn total_vertices(&self) -> usize;
 
-    /// Can this path bypass curve flattening and NaN removal?
-    fn finite_polygon(&self, _trans: &TransAffine) -> bool {
-        false
+    /// The vertices and codes, if the path has them in memory.
+    fn slices(&self) -> Option<(&[[f64; 2]], Option<&[u8]>)> {
+        None
     }
 }
 
@@ -175,18 +175,31 @@ impl CollectionPath for &MplPath {
         MplPath::total_vertices(self)
     }
 
-    fn finite_polygon(&self, trans: &TransAffine) -> bool {
-        if let Some(codes) = &self.codes {
-            if !codes.iter().all(|&code| matches!(code as u32, PATH_CMD_MOVE_TO | PATH_CMD_LINE_TO | CLOSEPOLY))
-            {
-                return false;
-            }
-        }
-        self.vertices.iter().all(|&[mut x, mut y]| {
-            trans.transform(&mut x, &mut y);
-            x.is_finite() && y.is_finite()
-        })
+    #[inline]
+    fn slices(&self) -> Option<(&[[f64; 2]], Option<&[u8]>)> {
+        Some((&self.vertices[..], self.codes.as_deref()))
     }
+}
+
+/// Add a long path that is only filled to the rasterizer directly; false
+/// (nothing added) if it must go through the path converters.
+///
+/// Long fill_between, stackplot and contourf polygons are neither clipped as
+/// lines nor auto-snapped: straight, finite vertices reach the rasterizer
+/// unchanged, without a per-vertex conversion queue.
+fn add_long_polygon<P: CollectionPath>(
+    ras: &mut RasterizerScanlineAa,
+    path: &P,
+    trans: &TransAffine,
+    face: Face,
+    gc: &Gc,
+    check_snap: bool,
+) -> bool {
+    matches!(face, Face::Some(_))
+        && path.total_vertices() > 1024
+        && gc.linewidth == 0.0
+        && (!check_snap || gc.snap_mode != SnapMode::True)
+        && path.slices().is_some_and(|(verts, codes)| ras.add_polygon(verts, codes, trans))
 }
 
 /// The quadrilaterals of a `draw_quad_mesh` call, as matplotlib's
@@ -1210,7 +1223,10 @@ impl RendererAgg {
         let has_hatch = gc.hatch.as_ref().map(|h| h.path.total_vertices() != 0).unwrap_or(false);
         let do_clip = nfacecolors == 0 && !has_hatch;
 
-        if !has_clippath && !has_hatch && gc.sketch.is_none() && n >= PARALLEL_MIN_PATHS {
+        // (many paths, or a few long ones as those of filled contours)
+        let parallel = n >= PARALLEL_MIN_PATHS
+            || (n > 1 && (0..n).map(|i| paths.path(i % npaths).total_vertices()).sum::<usize>() >= PARALLEL_MIN_VERTICES);
+        if !has_clippath && !has_hatch && gc.sketch.is_none() && parallel {
             let threads = collection_threads();
             if threads > 1 {
                 let c = Collection {
@@ -1274,15 +1290,11 @@ impl RendererAgg {
 
             gc.isaa = antialiaseds[i % naa];
 
-            // Long fill_between and stackplot polygons are neither clipped
-            // as lines nor auto-snapped. Feed straight, finite vertices to
-            // the same rasterizer without a per-vertex conversion queue.
             if let Face::Some(fc) = face {
-                if path.total_vertices() > 1024 && gc.linewidth == 0.0 && !has_hatch
-                    && gc.sketch.is_none() && (!check_snap || gc.snap_mode != SnapMode::True)
-                    && path.finite_polygon(&trans)
+                if !has_hatch
+                    && gc.sketch.is_none()
+                    && add_long_polygon(&mut self.ras, &path, &trans, face, &gc, check_snap)
                 {
-                    self.ras.add_path(&mut ConvTransform::new(path.iter(), trans));
                     self.render_current(gc.isaa, has_clippath, &fc, false);
                     continue;
                 }
@@ -1866,8 +1878,10 @@ impl SpinBarrier {
     }
 }
 
-/// Below this many paths `draw_path_collection` draws on one thread.
+/// Below this many paths `draw_path_collection` draws on one thread, unless
+/// they have `PARALLEL_MIN_VERTICES` vertices together.
 const PARALLEL_MIN_PATHS: usize = 256;
+const PARALLEL_MIN_VERTICES: usize = 16384;
 
 /// The threads of `draw_path_collection_parallel` (and of other parallel
 /// loops): the available parallelism (at most 8), or `MPLRS_THREADS` (1: one
@@ -2134,6 +2148,15 @@ impl RendererAgg {
         let rasterize = |worker: &mut PathWorker, gc: &mut Gc, i: usize, out: &mut RecordedPath| {
             let (face, trans) = gc_for(i, gc);
             let path = c.paths.path(i % npaths);
+            if let Face::Some(fc) = face {
+                if add_long_polygon(&mut worker.ras, &path, &trans, face, gc, c.check_snap) {
+                    out.isaa = gc.isaa;
+                    out.stroke = None;
+                    out.face_rows.record(&mut worker.ras, &mut worker.sl_p8);
+                    out.face = Some(fc);
+                    return;
+                }
+            }
             let tpath = ConvTransform::new(path.iter(), trans);
             let nan_removed = PathNanRemover::new(tpath, true, c.has_codes);
             let clipped = PathClipper::new(nan_removed, c.do_clip, w as f64, h as f64);
@@ -2171,8 +2194,8 @@ impl RendererAgg {
         // after path, so every pixel gets the paths in order.
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::{Mutex, RwLock};
-        /// The paths a thread takes at a time.
-        const CHUNK: usize = 128;
+        /// The most paths a thread takes at a time.
+        const MAX_CHUNK: usize = 128;
         /// Chunks per thread in a round: small rounds keep the recorded
         /// scanlines in cache.
         const PER_THREAD: usize = 4;
@@ -2180,7 +2203,9 @@ impl RendererAgg {
         /// that the threads share the work when few rows have most of it.
         const BANDS_PER_THREAD: usize = 6;
         const MIN_BAND_ROWS: usize = 16;
-        let round = CHUNK * PER_THREAD * threads;
+        // (few paths are shared out too: they may be long)
+        let chunk_paths = n.div_ceil(PER_THREAD * threads).min(MAX_CHUNK);
+        let round = chunk_paths * PER_THREAD * threads;
         let nrounds = n.div_ceil(round);
         /// The paths of a chunk and the rows each covers, and the rows they
         /// cover together.
@@ -2210,9 +2235,9 @@ impl RendererAgg {
             gc.linewidth = 0.0;
             for r in 0..nrounds {
                 let (a, b) = (r * round, ((r + 1) * round).min(n));
-                let nchunks = (b - a).div_ceil(CHUNK);
+                let nchunks = (b - a).div_ceil(chunk_paths);
                 while let Some(c) = take(&next_chunk, r, nchunks) {
-                    let (lo, hi) = (a + c * CHUNK, (a + (c + 1) * CHUNK).min(b));
+                    let (lo, hi) = (a + c * chunk_paths, (a + (c + 1) * chunk_paths).min(b));
                     let mut g = chunks[c].write().unwrap();
                     let chunk = &mut *g;
                     if chunk.paths.len() < hi - lo {

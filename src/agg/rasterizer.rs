@@ -3,6 +3,7 @@
 
 use super::basics::*;
 use super::scanline::Scanline;
+use super::trans_affine::TransAffine;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Cell {
@@ -381,6 +382,21 @@ impl CellsAa {
             }
             self.flush_pending();
         }
+        // A segment within the current cell, as most are when a path has
+        // several vertices per pixel: what `line_cells` does for it.  (The
+        // cell is within the bounds, as the segment that entered it was.)
+        let (ex, ey) = (self.curr.x, self.curr.y);
+        if (x1 >> POLY_SUBPIXEL_SHIFT) == ex
+            && (x2 >> POLY_SUBPIXEL_SHIFT) == ex
+            && (y1 >> POLY_SUBPIXEL_SHIFT) == ey
+            && (y2 >> POLY_SUBPIXEL_SHIFT) == ey
+        {
+            let delta = y2 - y1;
+            let fx = (x1 & POLY_SUBPIXEL_MASK) + (x2 & POLY_SUBPIXEL_MASK);
+            self.curr.cover = self.curr.cover.wrapping_add(delta);
+            self.curr.area = self.curr.area.wrapping_add(fx.wrapping_mul(delta));
+            return;
+        }
         self.line_cells(x1, y1, x2, y2);
     }
 
@@ -698,6 +714,9 @@ struct SlClipDbl {
     y1: f64,
     f1: u32,
     clipping: bool,
+    /// (x1, y1) in subpixels, so that a vertex is converted once and not
+    /// both as the end of a segment and as the start of the next one.
+    sub1: (i32, i32),
 }
 
 #[inline(always)]
@@ -727,6 +746,7 @@ impl SlClipDbl {
         if self.clipping {
             self.f1 = clipping_flags(x1, y1, &self.clip_box);
         }
+        self.sub1 = (xi(x1), xi(y1));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -768,83 +788,90 @@ impl SlClipDbl {
         }
     }
 
+    #[inline]
     fn line_to(&mut self, ras: &mut CellsAa, x2: f64, y2: f64) {
-        if self.clipping {
-            let f2 = clipping_flags(x2, y2, &self.clip_box);
-
-            if (self.f1 & 10) == (f2 & 10) && (self.f1 & 10) != 0 {
-                // Invisible by Y
-                self.x1 = x2;
-                self.y1 = y2;
-                self.f1 = f2;
-                return;
-            }
-
-            let x1 = self.x1;
-            let y1 = self.y1;
-            let f1 = self.f1;
-            let cb = self.clip_box;
-
-            match ((f1 & 5) << 1) | (f2 & 5) {
-                0 => {
-                    self.line_clip_y(ras, x1, y1, x2, y2, f1, f2);
-                }
-                1 => {
-                    let y3 = y1 + mul_div(cb.x2 - x1, y2 - y1, x2 - x1);
-                    let f3 = clipping_flags_y(y3, &cb);
-                    self.line_clip_y(ras, x1, y1, cb.x2, y3, f1, f3);
-                    self.line_clip_y(ras, cb.x2, y3, cb.x2, y2, f3, f2);
-                }
-                2 => {
-                    let y3 = y1 + mul_div(cb.x2 - x1, y2 - y1, x2 - x1);
-                    let f3 = clipping_flags_y(y3, &cb);
-                    self.line_clip_y(ras, cb.x2, y1, cb.x2, y3, f1, f3);
-                    self.line_clip_y(ras, cb.x2, y3, x2, y2, f3, f2);
-                }
-                3 => {
-                    self.line_clip_y(ras, cb.x2, y1, cb.x2, y2, f1, f2);
-                }
-                4 => {
-                    let y3 = y1 + mul_div(cb.x1 - x1, y2 - y1, x2 - x1);
-                    let f3 = clipping_flags_y(y3, &cb);
-                    self.line_clip_y(ras, x1, y1, cb.x1, y3, f1, f3);
-                    self.line_clip_y(ras, cb.x1, y3, cb.x1, y2, f3, f2);
-                }
-                6 => {
-                    let y3 = y1 + mul_div(cb.x2 - x1, y2 - y1, x2 - x1);
-                    let y4 = y1 + mul_div(cb.x1 - x1, y2 - y1, x2 - x1);
-                    let f3 = clipping_flags_y(y3, &cb);
-                    let f4 = clipping_flags_y(y4, &cb);
-                    self.line_clip_y(ras, cb.x2, y1, cb.x2, y3, f1, f3);
-                    self.line_clip_y(ras, cb.x2, y3, cb.x1, y4, f3, f4);
-                    self.line_clip_y(ras, cb.x1, y4, cb.x1, y2, f4, f2);
-                }
-                8 => {
-                    let y3 = y1 + mul_div(cb.x1 - x1, y2 - y1, x2 - x1);
-                    let f3 = clipping_flags_y(y3, &cb);
-                    self.line_clip_y(ras, cb.x1, y1, cb.x1, y3, f1, f3);
-                    self.line_clip_y(ras, cb.x1, y3, x2, y2, f3, f2);
-                }
-                9 => {
-                    let y3 = y1 + mul_div(cb.x1 - x1, y2 - y1, x2 - x1);
-                    let y4 = y1 + mul_div(cb.x2 - x1, y2 - y1, x2 - x1);
-                    let f3 = clipping_flags_y(y3, &cb);
-                    let f4 = clipping_flags_y(y4, &cb);
-                    self.line_clip_y(ras, cb.x1, y1, cb.x1, y3, f1, f3);
-                    self.line_clip_y(ras, cb.x1, y3, cb.x2, y4, f3, f4);
-                    self.line_clip_y(ras, cb.x2, y4, cb.x2, y2, f4, f2);
-                }
-                12 => {
-                    self.line_clip_y(ras, cb.x1, y1, cb.x1, y2, f1, f2);
-                }
-                _ => {}
-            }
-            self.f1 = f2;
+        let sub2 = (xi(x2), xi(y2));
+        let f2 = if self.clipping { clipping_flags(x2, y2, &self.clip_box) } else { 0 };
+        if !self.clipping || (self.f1 | f2) == 0 {
+            // Fully visible: most segments of most paths
+            ras.line(self.sub1.0, self.sub1.1, sub2.0, sub2.1);
         } else {
-            ras.line(xi(self.x1), xi(self.y1), xi(x2), xi(y2));
+            self.line_to_clipped(ras, x2, y2, f2);
+        }
+        if self.clipping {
+            self.f1 = f2;
         }
         self.x1 = x2;
         self.y1 = y2;
+        self.sub1 = sub2;
+    }
+
+    /// The visible part of a segment with an end outside the clip box.
+    fn line_to_clipped(&self, ras: &mut CellsAa, x2: f64, y2: f64, f2: u32) {
+        if (self.f1 & 10) == (f2 & 10) && (self.f1 & 10) != 0 {
+            // Invisible by Y
+            return;
+        }
+
+        let x1 = self.x1;
+        let y1 = self.y1;
+        let f1 = self.f1;
+        let cb = self.clip_box;
+
+        match ((f1 & 5) << 1) | (f2 & 5) {
+            0 => {
+                self.line_clip_y(ras, x1, y1, x2, y2, f1, f2);
+            }
+            1 => {
+                let y3 = y1 + mul_div(cb.x2 - x1, y2 - y1, x2 - x1);
+                let f3 = clipping_flags_y(y3, &cb);
+                self.line_clip_y(ras, x1, y1, cb.x2, y3, f1, f3);
+                self.line_clip_y(ras, cb.x2, y3, cb.x2, y2, f3, f2);
+            }
+            2 => {
+                let y3 = y1 + mul_div(cb.x2 - x1, y2 - y1, x2 - x1);
+                let f3 = clipping_flags_y(y3, &cb);
+                self.line_clip_y(ras, cb.x2, y1, cb.x2, y3, f1, f3);
+                self.line_clip_y(ras, cb.x2, y3, x2, y2, f3, f2);
+            }
+            3 => {
+                self.line_clip_y(ras, cb.x2, y1, cb.x2, y2, f1, f2);
+            }
+            4 => {
+                let y3 = y1 + mul_div(cb.x1 - x1, y2 - y1, x2 - x1);
+                let f3 = clipping_flags_y(y3, &cb);
+                self.line_clip_y(ras, x1, y1, cb.x1, y3, f1, f3);
+                self.line_clip_y(ras, cb.x1, y3, cb.x1, y2, f3, f2);
+            }
+            6 => {
+                let y3 = y1 + mul_div(cb.x2 - x1, y2 - y1, x2 - x1);
+                let y4 = y1 + mul_div(cb.x1 - x1, y2 - y1, x2 - x1);
+                let f3 = clipping_flags_y(y3, &cb);
+                let f4 = clipping_flags_y(y4, &cb);
+                self.line_clip_y(ras, cb.x2, y1, cb.x2, y3, f1, f3);
+                self.line_clip_y(ras, cb.x2, y3, cb.x1, y4, f3, f4);
+                self.line_clip_y(ras, cb.x1, y4, cb.x1, y2, f4, f2);
+            }
+            8 => {
+                let y3 = y1 + mul_div(cb.x1 - x1, y2 - y1, x2 - x1);
+                let f3 = clipping_flags_y(y3, &cb);
+                self.line_clip_y(ras, cb.x1, y1, cb.x1, y3, f1, f3);
+                self.line_clip_y(ras, cb.x1, y3, x2, y2, f3, f2);
+            }
+            9 => {
+                let y3 = y1 + mul_div(cb.x1 - x1, y2 - y1, x2 - x1);
+                let y4 = y1 + mul_div(cb.x2 - x1, y2 - y1, x2 - x1);
+                let f3 = clipping_flags_y(y3, &cb);
+                let f4 = clipping_flags_y(y4, &cb);
+                self.line_clip_y(ras, cb.x1, y1, cb.x1, y3, f1, f3);
+                self.line_clip_y(ras, cb.x1, y3, cb.x2, y4, f3, f4);
+                self.line_clip_y(ras, cb.x2, y4, cb.x2, y2, f4, f2);
+            }
+            12 => {
+                self.line_clip_y(ras, cb.x1, y1, cb.x1, y2, f1, f2);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -993,6 +1020,48 @@ impl RasterizerScanlineAa {
             }
             self.add_vertex(x, y, cmd);
         }
+    }
+
+    /// `add_path` of a path of straight segments (without codes: one
+    /// polyline) transformed by *trans*.  Returns false, with nothing added,
+    /// if the path has other codes than MOVETO, LINETO and CLOSEPOLY or a
+    /// vertex that is not finite when transformed.
+    pub fn add_polygon(&mut self, verts: &[[f64; 2]], codes: Option<&[u8]>, trans: &TransAffine) -> bool {
+        // Blocks that stay in cache, checked without early exits (which the
+        // compiler vectorizes).
+        const BLOCK: usize = 256;
+        self.reset();
+        let mut xy = [[0.0; 2]; BLOCK];
+        for (b, verts) in verts.chunks(BLOCK).enumerate() {
+            let xy = &mut xy[..verts.len()];
+            let mut ok = true;
+            for (p, &[x, y]) in xy.iter_mut().zip(verts) {
+                let (x, y) = trans.apply(x, y);
+                ok &= x.is_finite() & y.is_finite();
+                *p = [x, y];
+            }
+            let codes = codes.map(|codes| &codes[b * BLOCK..][..verts.len()]);
+            for &c in codes.unwrap_or_default() {
+                ok &= (c == PATH_CMD_MOVE_TO as u8) | (c == PATH_CMD_LINE_TO as u8) | (c == CLOSEPOLY as u8);
+            }
+            if !ok {
+                self.reset();
+                return false;
+            }
+            match codes {
+                Some(codes) => {
+                    for (&[x, y], &code) in xy.iter().zip(codes) {
+                        self.add_vertex(x, y, code as u32);
+                    }
+                }
+                None => {
+                    for (i, &[x, y]) in xy.iter().enumerate() {
+                        self.add_vertex(x, y, if b + i == 0 { PATH_CMD_MOVE_TO } else { PATH_CMD_LINE_TO });
+                    }
+                }
+            }
+        }
+        true
     }
 
     pub fn min_x(&self) -> i32 {
@@ -1438,6 +1507,89 @@ mod tests {
 
     thread_local! {
         static MERGED_ROWS: StdCell<usize> = const { StdCell::new(0) };
+    }
+
+    /// Random points at steps of up to *step* pixels, in and around 0..40.
+    fn walk(rng: &mut Lcg, n: usize, step: f64) -> Vec<[f64; 2]> {
+        let (mut x, mut y) = (rng.coord(0.0, 40.0), rng.coord(0.0, 40.0));
+        (0..n)
+            .map(|_| {
+                x = (x + rng.range(-step, step)).clamp(-10.0, 50.0);
+                y = (y + rng.range(-step, step)).clamp(-10.0, 50.0);
+                [x, y]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn segments_within_a_cell_match_line_cells() {
+        let mut rng = Lcg(20261222);
+        let mut within = 0;
+        for round in 0..300 {
+            let step = [0.02, 0.3, 2.0][round % 3];
+            let pts: Vec<(i32, i32)> = walk(&mut rng, 600, step).iter().map(|p| (xi(p[0]), xi(p[1]))).collect();
+            let (mut a, mut b) = (CellsAa::new(), CellsAa::new());
+            a.flush_pending();
+            for w in pts.windows(2) {
+                let ((x1, y1), (x2, y2)) = (w[0], w[1]);
+                within += (x1 >> 8 == x2 >> 8 && y1 >> 8 == y2 >> 8) as usize;
+                a.line(x1, y1, x2, y2);
+                b.line_cells(x1, y1, x2, y2);
+            }
+            a.add_curr_cell();
+            b.add_curr_cell();
+            let cells = |c: &CellsAa| c.cells.iter().map(|c| (c.x, c.y, c.cover, c.area)).collect::<Vec<_>>();
+            assert_eq!(cells(&a), cells(&b), "round {round}");
+            assert_eq!((a.min_x, a.min_y, a.max_x, a.max_y), (b.min_x, b.min_y, b.max_x, b.max_y));
+        }
+        assert!(within > 50000, "{within} segments within a cell");
+    }
+
+    #[test]
+    fn add_polygon_matches_add_path() {
+        let mut rng = Lcg(1222);
+        let trans = TransAffine { sx: 1.25, shy: 0.125, shx: -0.25, sy: -0.75, tx: 3.0, ty: 31.0 };
+        for round in 0..300 {
+            // (block boundaries are at multiples of 256)
+            let n = [255, 256, 257, 700, 1500][round % 5];
+            let pts = walk(&mut rng, n, [0.05, 0.5, 8.0][round % 3]);
+            // several closed polygons, or one polyline without codes
+            let codes: Option<Vec<u8>> = (round % 4 != 0).then(|| {
+                let mut codes = vec![PATH_CMD_LINE_TO as u8; n];
+                let mut i = 0;
+                while i < n {
+                    codes[i] = PATH_CMD_MOVE_TO as u8;
+                    i += 3 + (rng.next() * 300.0) as usize;
+                    if i <= n {
+                        codes[i - 1] = CLOSEPOLY as u8;
+                    }
+                }
+                codes
+            });
+            let clip = (round % 2 == 0).then_some([4.0, 5.0, 30.0, 28.5]);
+            let rule = if round % 7 < 4 { FillingRule::NonZero } else { FillingRule::EvenOdd };
+            let mut source = PathStorage::new();
+            for (i, &[x, y]) in pts.iter().enumerate() {
+                let (x, y) = trans.apply(x, y);
+                match codes.as_ref().map_or(if i == 0 { PATH_CMD_MOVE_TO } else { PATH_CMD_LINE_TO }, |c| c[i] as u32) {
+                    PATH_CMD_MOVE_TO => source.move_to(x, y),
+                    PATH_CMD_LINE_TO => source.line_to(x, y),
+                    _ => source.close_polygon(),
+                }
+            }
+            let want = render(&mut |ras| ras.add_path(&mut source), clip, rule, true, 0);
+            let got = render(&mut |ras| assert!(ras.add_polygon(&pts, codes.as_deref(), &trans)), clip, rule, true, 0);
+            assert_eq!(got, want, "round {round}");
+
+            // declined, with nothing added
+            let mut bad = pts.clone();
+            bad[n - 1][round % 2] = [f64::NAN, f64::INFINITY][round % 2];
+            let curve = vec![PATH_CMD_CURVE3 as u8; n];
+            for (pts, codes) in [(&bad, codes.as_deref()), (&pts, Some(&curve[..]))] {
+                let rows = render(&mut |ras| assert!(!ras.add_polygon(pts, codes, &trans)), clip, rule, true, 0);
+                assert_eq!(rows.len(), 1);
+            }
+        }
     }
 
     #[test]
