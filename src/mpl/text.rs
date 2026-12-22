@@ -116,6 +116,10 @@ impl DrawStamp {
     pub fn get(&self) -> u64 {
         self.0.as_ref().map_or(0, |t| t.0)
     }
+
+    pub(super) fn set(&mut self, token: &std::sync::Arc<StampToken>) {
+        self.0 = Some(token.clone());
+    }
 }
 
 impl Clone for DrawStamp {
@@ -485,7 +489,7 @@ impl Text {
         // (as matplotlib keeps the renderer first, even for a text it then
         // does not draw)
         if let Some(t) = &renderer.draw_stamp {
-            self.drawn = DrawStamp(Some(t.clone()));
+            self.drawn.set(t);
         }
         if !self.base.visible || self.text.is_empty() {
             return None;

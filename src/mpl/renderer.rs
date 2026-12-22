@@ -272,6 +272,91 @@ pub struct Renderer {
     pub effects: Option<Arc<dyn PathEffects>>,
 }
 
+/// A glyph image with its runs of non-zero coverage, (row, x0, x1).
+pub(crate) struct GlyphStamp {
+    pub(crate) bm: GlyphBitmap,
+    pub(crate) runs: Vec<(i32, i32, i32)>,
+}
+
+impl GlyphStamp {
+    fn new(bm: GlyphBitmap) -> GlyphStamp {
+        let mut runs = Vec::new();
+        for (row, line) in bm.buffer.chunks_exact((bm.width as usize).max(1)).take(bm.rows as usize).enumerate() {
+            let mut x = 0;
+            for run in line.chunk_by(|a, b| (*a == 0) == (*b == 0)) {
+                if run[0] != 0 {
+                    runs.push((row as i32, x, x + run.len() as i32));
+                }
+                x += run.len() as i32;
+            }
+        }
+        GlyphStamp { bm, runs }
+    }
+}
+
+/// Glyph images by font, size, glyph and subpixel position (1/64 pixel); None
+/// for a glyph that draws nothing.
+pub(crate) type GlyphMap = HashMap<(usize, u64, u32, u8, u8), Option<Arc<GlyphStamp>>, super::FastBuildHasher>;
+
+/// The images of the glyphs of one font at one size, placed as
+/// `draw_text_glyphs_and_boxes` places the glyphs of unrotated text, for the
+/// labels of axes with very many ticks.  Each worker has its own.
+pub(crate) struct GlyphStamps<'a> {
+    font: &'a ResolvedFont,
+    height: f64,
+    dpi: f64,
+    flags: u32,
+    antialiased: bool,
+    /// those there are already, and those made since
+    known: &'a GlyphMap,
+    new: GlyphMap,
+}
+
+impl<'a> GlyphStamps<'a> {
+    pub(crate) fn new(renderer: &Renderer, font: &'a ResolvedFont, antialiased: bool, known: &'a GlyphMap) -> GlyphStamps<'a> {
+        GlyphStamps {
+            font,
+            height: renderer.height,
+            dpi: renderer.dpi,
+            flags: raster_load_flags(),
+            antialiased,
+            known,
+            new: HashMap::default(),
+        }
+    }
+
+    /// The images made, for the next draw.
+    pub(crate) fn into_new(self) -> GlyphMap {
+        self.new
+    }
+
+    /// The image of the glyph *gl* of a text at (x, y), and the buffer
+    /// column and row of its top left pixel; None if it draws nothing.
+    pub(crate) fn get(&mut self, gl: &GlyphDraw, x: f64, y: f64) -> Option<(Arc<GlyphStamp>, i32, i32)> {
+        let (dx, dy) = (py_round(64.0 * (x + gl.dx)), py_round(64.0 * (self.height - y + gl.dy)));
+        if dx.unsigned_abs().max(dy.unsigned_abs()) >= 1 << 29 {
+            // (millions of pixels off the canvas)
+            return None;
+        }
+        let key = (gl.font, gl.size.to_bits(), gl.gid, (dx & 63) as u8, (dy & 63) as u8);
+        let stamp = match self.known.get(&key).or_else(|| self.new.get(&key)) {
+            Some(s) => s.clone(),
+            None => {
+                let mut font = FtFont::new(self.font.fonts[gl.font].clone());
+                font.load_flags = self.flags;
+                font.set_size(gl.size, self.dpi);
+                font.set_transform(FtMatrix::IDENTITY, (dx & 63, dy & 63));
+                let s = GlyphCache::rasterize(&font, gl.gid, self.antialiased).map(|bm| Arc::new(GlyphStamp::new(bm)));
+                self.new.insert(key, s.clone());
+                s
+            }
+        }?;
+        let left = stamp.bm.left + (dx >> 6) as i32;
+        let top = self.height as i64 - (stamp.bm.top as i64 + (dy >> 6));
+        Some((stamp, left, top as i32))
+    }
+}
+
 /// `np.round(v).astype(int)` / Python `round()`.
 #[inline]
 pub fn py_round(v: f64) -> i64 {
@@ -583,18 +668,24 @@ impl Renderer {
             return;
         }
         let Some(font) = resolve_font(prop) else { return };
+        let glyphs = self.shaped(s, prop, &font);
+        self.draw_text_glyphs_and_boxes(gc, x, y, angle, &font.fonts, &glyphs, &[]);
+    }
+
+    /// The glyphs of plain text in *font*, that of *prop* (those shaped to
+    /// measure the text, if it was).
+    pub(crate) fn shaped(&self, s: &str, prop: &FontProperties, font: &Arc<ResolvedFont>) -> Arc<[GlyphDraw]> {
         let key = MetricsKey::new(s, prop, false, self.dpi);
         let cached = self.text.metrics.get(&key).and_then(|m| m.shaped.as_ref());
-        let glyphs: Arc<[GlyphDraw]> = match cached {
-            Some((f, glyphs)) if f.as_ptr() == Arc::as_ptr(&font) => glyphs.clone(),
+        match cached {
+            Some((f, glyphs)) if f.as_ptr() == Arc::as_ptr(font) => glyphs.clone(),
             _ => {
                 let fts = font.ft_fonts(prop.size, self.dpi, raster_load_flags());
                 let refs: Vec<_> = fts.iter().collect();
                 let cps: Vec<_> = s.chars().map(|c| c as u32).collect();
                 draw_glyphs(&face::layout_with_fallbacks(&refs, &cps), prop.size).into()
             }
-        };
-        self.draw_text_glyphs_and_boxes(gc, x, y, angle, &font.fonts, &glyphs, &[]);
+        }
     }
 
     /// `_draw_text_glyphs_and_boxes`.
@@ -727,6 +818,15 @@ fn note_missing_glyphs(missing: &[u32], seen: &[usize], fts: &[FtFont]) {
 /// The missing-glyph warnings recorded since the last call.
 pub fn take_missing_glyphs() -> Vec<(u32, String)> {
     MISSING_GLYPHS.with(|m| std::mem::take(&mut *m.borrow_mut()))
+}
+
+/// Run *f*, giving the missing-glyph warnings it records on this thread apart
+/// from the earlier ones.
+pub(crate) fn collect_missing_glyphs<R>(f: impl FnOnce() -> R) -> (R, Vec<(u32, String)>) {
+    let earlier = take_missing_glyphs();
+    let out = f();
+    let new = MISSING_GLYPHS.with(|m| std::mem::replace(&mut *m.borrow_mut(), earlier));
+    (out, new)
 }
 
 #[cfg(test)]

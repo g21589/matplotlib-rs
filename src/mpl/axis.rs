@@ -389,8 +389,12 @@ impl Tick {
             changed |= !same(if self.is_x { l.x } else { l.y }) || l.text != label;
         }
         self.update_position(loc);
-        self.label1.lk().text = label.to_owned();
-        self.label2.lk().text = label.to_owned();
+        for l in [&self.label1, &self.label2] {
+            let mut l = l.lk();
+            if l.text != label {
+                l.text = label.to_owned();
+            }
+        }
         changed
     }
 
@@ -618,6 +622,12 @@ pub struct Axis {
     /// those of the axis it shares): its view and data intervals, minpos and
     /// tick space.
     pub helper_axis: Option<HelperAxisInfo>,
+    /// what `update_ticks` returns while the ticks are known to be up to date
+    /// (see `with_held_ticks`)
+    held_ticks: Option<(Vec<usize>, Vec<usize>)>,
+    /// tick label layouts of an axis with very many ticks (a copy of the
+    /// axis shares them)
+    pub(super) label_cache: std::sync::Arc<std::sync::Mutex<super::mass_ticks::LabelCache>>,
 }
 
 /// See `Axis::helper_axis`.
@@ -668,6 +678,8 @@ impl Axis {
             clip_box: ClipBoxSpec::AxesBbox,
             ticks_gen: 0,
             helper_axis: None,
+            held_ticks: None,
+            label_cache: Default::default(),
         };
         a.init();
         a
@@ -1003,6 +1015,9 @@ impl Axis {
 
     /// `_update_ticks()`: returns (major indices, minor indices) to draw.
     pub fn update_ticks(&mut self, ctx: &AxisCtx) -> (Vec<usize>, Vec<usize>) {
+        if let Some(sel) = &self.held_ticks {
+            return sel.clone();
+        }
         let mut info = self.axis_info(ctx);
         let mut nmaj = 0;
         let mut major_locs = Vec::new();
@@ -1011,11 +1026,7 @@ impl Axis {
             let labels = self.major_formatter.format_ticks(&major_locs, &info);
             self.ensure_major_ticks(major_locs.len());
             let ticks = self.major_ticks.as_mut().unwrap();
-            let mut changed = false;
-            for (t, (&loc, label)) in ticks.iter_mut().zip(major_locs.iter().zip(labels.iter())) {
-                changed |= t.update(loc, label);
-            }
-            if changed {
+            if super::mass_ticks::update_all(ticks, &major_locs, &labels) {
                 self.ticks_gen = self.ticks_gen.wrapping_add(1);
             }
             nmaj = major_locs.len();
@@ -1033,11 +1044,7 @@ impl Axis {
             let labels = self.minor_formatter.format_ticks(&minor_locs, &info);
             self.ensure_minor_ticks(minor_locs.len());
             let ticks = self.minor_ticks.as_mut().unwrap();
-            let mut changed = false;
-            for (t, (&loc, label)) in ticks.iter_mut().zip(minor_locs.iter().zip(labels.iter())) {
-                changed |= t.update(loc, label);
-            }
-            if changed {
+            if super::mass_ticks::update_all(ticks, &minor_locs, &labels) {
                 self.ticks_gen = self.ticks_gen.wrapping_add(1);
             }
             nmin = minor_locs.len();
@@ -1072,6 +1079,9 @@ impl Axis {
 
     /// `_get_ticklabel_bboxes`.
     pub fn ticklabel_bboxes(&self, sel: &(Vec<usize>, Vec<usize>), renderer: &mut Renderer, ctx: &TransCtx) -> (Vec<Bbox>, Vec<Bbox>) {
+        if let Some(boxes) = self.mass_label_bboxes(sel, renderer, ctx) {
+            return boxes;
+        }
         let mut b1 = Vec::new();
         let mut b2 = Vec::new();
         for t in self.ticks_iter(sel) {
@@ -1227,6 +1237,26 @@ impl Axis {
             && renderer.foreign.is_none()
     }
 
+    /// Whether no locator, formatter or scale is implemented in Python: these
+    /// give the same ticks each time within a draw.
+    fn native_helpers(&self) -> bool {
+        ![&self.major_locator, &self.minor_locator].into_iter().any(|l| matches!(l, Locator::External(_)))
+            && ![&self.major_formatter, &self.minor_formatter].into_iter().any(|f| matches!(f, Formatter::External(_)))
+            && !matches!(self.scale, Scale::Custom { .. })
+    }
+
+    /// Run *f* right after `update_ticks` returned *sel*.  With very many
+    /// ticks that do not depend on Python code, *f* does not update them
+    /// again: the outcome would be the same.
+    fn with_held_ticks<R>(&mut self, sel: &(Vec<usize>, Vec<usize>), f: impl FnOnce(&mut Axis) -> R) -> R {
+        if sel.0.len() + sel.1.len() >= super::mass_ticks::MIN_TICKS && self.native_helpers() {
+            self.held_ticks = Some(sel.clone());
+        }
+        let r = f(self);
+        self.held_ticks = None;
+        r
+    }
+
     /// `Axis.draw` given the spine extent on the label side.
     pub fn draw(&mut self, renderer: &mut Renderer, ctx: &AxisCtx, clip: &ClipCtx, siblings: Siblings, spine_bb: impl FnOnce(&mut Axis) -> Bbox) {
         renderer.artist_start();
@@ -1236,7 +1266,21 @@ impl Axis {
         renderer.open_group("matplotlib.axis", None);
         let sel = self.update_ticks(ctx);
         let name = if self.is_x { "xtick" } else { "ytick" };
-        let (tlb1, tlb2) = if self.fixed_labels(renderer) {
+        let plan = self.plan_mass_ticks(renderer, ctx.trans, clip, &sel);
+        let (tlb1, tlb2) = if let Some(plan) = plan {
+            let boxes = plan.label_bboxes().unwrap_or_else(|| self.ticklabel_bboxes(&sel, renderer, ctx.trans));
+            self.draw_mass_ticks(&plan, renderer, ctx.trans, clip);
+            let (b1, b2) = if self.native_helpers() {
+                // (the ticks stay as they are)
+                boxes.clone()
+            } else {
+                let sel2 = self.update_ticks(ctx);
+                self.ticklabel_bboxes(&sel2, renderer, ctx.trans)
+            };
+            let sbb = self.with_held_ticks(&sel, spine_bb);
+            self.place_label(&b1, &b2, siblings, sbb, ctx.dpi);
+            boxes
+        } else if self.fixed_labels(renderer) {
             // Collect the extents for both the axis label and the offset
             // during the draw, laying each tick label out just once.
             let mut boxes = [Vec::new(), Vec::new()];
@@ -1273,9 +1317,10 @@ impl Axis {
         }
         let sel = self.update_ticks(ctx);
         let fixed = self.fixed_labels(renderer);
+        let fixed = fixed || (sel.0.len() + sel.1.len() >= super::mass_ticks::MIN_TICKS && self.native_helpers());
         let sel2 = (!fixed).then(|| self.update_ticks(ctx));
         let (b1, b2) = self.ticklabel_bboxes(sel2.as_ref().unwrap_or(&sel), renderer, ctx.trans);
-        let sbb = spine_bb(self);
+        let sbb = self.with_held_ticks(&sel, spine_bb);
         self.place_label(&b1, &b2, siblings, sbb, ctx.dpi);
         let (tlb1, tlb2) = if fixed { (b1, b2) } else { self.ticklabel_bboxes(&sel, renderer, ctx.trans) };
         self.update_offset_text_position(&tlb1, &tlb2, ctx.axes_bbox, ctx.dpi);

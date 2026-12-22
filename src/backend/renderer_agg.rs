@@ -9,8 +9,14 @@ use crate::agg::scanline::*;
 use crate::agg::stroke::*;
 use crate::agg::trans_affine::{ConvTransform, TransAffine};
 
+use super::canvas::Canvas;
 use super::path_converters::*;
 pub use super::verts::Verts;
+
+mod column_spans;
+mod stamps;
+pub use column_spans::ColumnSpan;
+pub use stamps::CoverStamp;
 
 /// A matplotlib `Path`: vertices, optional codes and simplification info.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -395,7 +401,8 @@ pub struct RendererAgg {
     pub width: u32,
     pub height: u32,
     pub dpi: f64,
-    pub pixf: PixfmtRgba32,
+    /// the pixels (see [`Canvas`]: a clear may be pending)
+    canvas: Canvas,
     ras: RasterizerScanlineAa,
     alpha_mask: Option<AlphaMask>,
     last_clip: Option<ClipKey>,
@@ -418,7 +425,7 @@ impl RendererAgg {
             width,
             height,
             dpi,
-            pixf: PixfmtRgba32::new(width, height),
+            canvas: Canvas::new(width, height),
             ras: RasterizerScanlineAa::new(),
             alpha_mask: None,
             last_clip: None,
@@ -432,9 +439,18 @@ impl RendererAgg {
     }
 
     pub fn clear(&mut self) {
-        let c = self.fill_color.to_rgba8();
-        let mut rb = RendererBase::new(&mut self.pixf);
-        rb.clear(&c);
+        self.canvas.clear(self.fill_color.to_rgba8());
+    }
+
+    /// The RGBA buffer, or None while a clear is pending: `buffer` applies it.
+    pub fn settled_buffer(&self) -> Option<&[u8]> {
+        self.canvas.settled()
+    }
+
+    /// The pixels, to read or draw on.
+    #[inline]
+    pub fn px(&mut self) -> &mut PixfmtRgba32 {
+        self.canvas.px()
     }
 
     #[inline]
@@ -443,8 +459,8 @@ impl RendererAgg {
     }
 
     /// RGBA buffer (top row first).
-    pub fn buffer(&self) -> &[u8] {
-        &self.pixf.buf
+    pub fn buffer(&mut self) -> &[u8] {
+        self.canvas.read()
     }
 
     fn set_clipbox_ras(ras: &mut RasterizerScanlineAa, cliprect: [f64; 4], width: u32, height: u32) {
@@ -560,22 +576,22 @@ impl RendererAgg {
         if isaa {
             if has_clippath {
                 let mask = self.alpha_mask.as_ref().unwrap();
-                let pfa = PixfmtAmaskAdaptor::new(&mut self.pixf, mask);
+                let pfa = PixfmtAmaskAdaptor::new(self.canvas.px(), mask);
                 let mut rb = RendererBase::new(pfa);
                 let mut sl = ScanlineU8::new(None);
                 render_scanlines_aa_solid(&mut self.ras, &mut sl, &mut rb, c);
             } else {
-                let mut rb = RendererBase::new(&mut self.pixf);
+                let mut rb = RendererBase::new(self.canvas.px());
                 render_scanlines_aa_solid(&mut self.ras, &mut self.sl_p8, &mut rb, c);
             }
         } else if has_clippath {
             let mask = self.alpha_mask.as_ref().unwrap();
-            let pfa = PixfmtAmaskAdaptor::new(&mut self.pixf, mask);
+            let pfa = PixfmtAmaskAdaptor::new(self.canvas.px(), mask);
             let mut rb = RendererBase::new(pfa);
             let mut sl = ScanlineU8::new(None);
             render_scanlines_bin_solid(&mut self.ras, &mut sl, &mut rb, c);
         } else {
-            let mut rb = RendererBase::new(&mut self.pixf);
+            let mut rb = RendererBase::new(self.canvas.px());
             if is_stroke {
                 render_scanlines_bin_solid(&mut self.ras, &mut self.sl_bin, &mut rb, c);
             } else {
@@ -638,12 +654,12 @@ impl RendererAgg {
         self.ras.add_path(path);
         if has_clippath {
             let mask = self.alpha_mask.as_ref().unwrap();
-            let pfa = PixfmtAmaskAdaptor::new(&mut self.pixf, mask);
+            let pfa = PixfmtAmaskAdaptor::new(self.canvas.px(), mask);
             let mut rb = RendererBase::new(pfa);
             let mut sl = ScanlineP8::new();
             render_scanlines_aa(&mut self.ras, &mut sl, &mut rb, &mut gen);
         } else {
-            let mut rb = RendererBase::new(&mut self.pixf);
+            let mut rb = RendererBase::new(self.canvas.px());
             let mut sl = ScanlineP8::new();
             render_scanlines_aa(&mut self.ras, &mut sl, &mut rb, &mut gen);
         }
@@ -656,6 +672,9 @@ impl RendererAgg {
             Some(f) if f.a != 0.0 => Face::Some(f.to_rgba8()),
             _ => Face::None,
         };
+        if self.draw_opaque_rect(gc, path, trans, face) {
+            return;
+        }
 
         self.ras.reset_clipping();
         Self::set_clipbox_ras(&mut self.ras, gc.cliprect_d(), self.width, self.height);
@@ -704,6 +723,115 @@ impl RendererAgg {
                 self.draw_path_inner(&mut curve, has_clippath, face, gc);
             }
         }
+    }
+
+
+    /// `draw_path` of an opaque integer-aligned rectangle with no stroke,
+    /// hatch, clip path or sketch (the figure and axes patches): pattern
+    /// fill it directly, or skip it when it lies inside the uniform
+    /// rectangle of the same colour.  False when the path is not such a
+    /// rectangle (nothing drawn then).
+    fn draw_opaque_rect(&mut self, gc: &Gc, path: &MplPath, trans: &TransAffine, face: Face) -> bool {
+        let Face::Some(fc) = face else { return false };
+        if fc.a != 255
+            || gc.linewidth != 0.0
+            || gc.sketch.is_some()
+            || gc.hatch.as_ref().is_some_and(|h| h.path.total_vertices() != 0)
+            || gc.clippath.as_ref().is_some_and(|cp| cp.path.total_vertices() != 0)
+            || path.vertices.len() > 8
+        {
+            return false;
+        }
+        // One subpath only: a MOVETO, LINETOs, and an optional final
+        // CLOSEPOLY.  The CLOSEPOLY vertex is not a corner (the fill
+        // closes back to the MOVETO point and ignores it), so a
+        // triangle whose CLOSEPOLY vertex happens to be the fourth
+        // bounding-box corner must not be claimed; likewise a second
+        // MOVETO starts another subpath whose fill is not this box.
+        let mut nverts = path.vertices.len();
+        if let Some(codes) = &path.codes {
+            if codes.len() != nverts || codes.first() != Some(&1) {
+                return false;
+            }
+            let body = if codes.last() == Some(&79) {
+                nverts -= 1;
+                &codes[..nverts]
+            } else {
+                &codes[..]
+            };
+            if body[1..].iter().any(|&c| c != 2) {
+                return false;
+            }
+        }
+        let t = Self::path_trans(trans, self.height);
+        let mut pts: Vec<(f64, f64)> = Vec::with_capacity(nverts);
+        for v in path.vertices.iter().take(nverts) {
+            let (mut x, mut y) = (v[0], v[1]);
+            t.transform(&mut x, &mut y);
+            if !(x.is_finite() && y.is_finite()) {
+                return false;
+            }
+            pts.push((x, y));
+        }
+        // The snapper (path_pipeline): with linewidth 0 the snap value is
+        // 0, so snapped coordinates are whole pixels.  Under SnapMode::Auto
+        // it only snaps rectilinear paths.
+        if gc.snap_mode != SnapMode::False {
+            if gc.snap_mode == SnapMode::Auto
+                && pts.windows(2).any(|w| (w[0].0 - w[1].0).abs() >= 1e-4 && (w[0].1 - w[1].1).abs() >= 1e-4)
+            {
+                return false;
+            }
+            for p in &mut pts {
+                p.0 = (p.0 + 0.5).floor();
+                p.1 = (p.1 + 0.5).floor();
+            }
+        }
+        // Four corners in order (repeated points and the closing repeat
+        // removed), each step axis-aligned.
+        pts.dedup();
+        if pts.len() > 1 && pts.first() == pts.last() {
+            pts.pop();
+        }
+        if pts.len() != 4 {
+            return false;
+        }
+        for k in 0..4 {
+            let (a, b) = (pts[k], pts[(k + 1) % 4]);
+            if a.0 != b.0 && a.1 != b.1 {
+                return false;
+            }
+            if a.0.fract() != 0.0 || a.1.fract() != 0.0 {
+                return false;
+            }
+        }
+        let x0 = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min) as i32;
+        let x1 = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max) as i32;
+        let y0 = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min) as i32;
+        let y1 = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) as i32;
+        if x1 <= x0 || y1 <= y0 {
+            return false; // degenerate: let the rasterizer decide
+        }
+        // All four corners, each once: axis-aligned steps alone also
+        // admit a degenerate spike through three corners (out along
+        // one edge and back, then up another), which fills nothing.
+        let corners = [
+            (x0 as f64, y0 as f64),
+            (x0 as f64, y1 as f64),
+            (x1 as f64, y0 as f64),
+            (x1 as f64, y1 as f64),
+        ];
+        if !corners.iter().all(|c| pts.contains(c)) {
+            return false;
+        }
+        let clip = self.clip_buffer_rect(gc.cliprect);
+        let (fx0, fy0) = (x0.max(clip.0), y0.max(clip.1));
+        let (fx1, fy1) = (x1.min(clip.2), y1.min(clip.3));
+        if fx1 <= fx0 || fy1 <= fy0 {
+            return true; // clipped away entirely
+        }
+        self.canvas.fill_opaque([fx0, fy0, fx1, fy1], fc);
+        true
     }
 
     /// The transform `draw_path` applies to the vertices of its path.
@@ -853,13 +981,13 @@ impl RendererAgg {
         let (w, h) = (self.width, self.height);
         if has_clippath {
             let mask = self.alpha_mask.as_ref().unwrap();
-            let pfa = PixfmtAmaskAdaptor::new(&mut self.pixf, mask);
+            let pfa = PixfmtAmaskAdaptor::new(self.canvas.px(), mask);
             // A fresh renderer_base over the adaptor: the clip box set on the
             // shared renderer_base does not apply here (as in matplotlib).
             let mut rb = RendererBase::new(pfa);
             Self::stamp_points(&stamp, points, path.total_vertices(), &mut rb);
         } else {
-            let mut rb = RendererBase::new(&mut self.pixf);
+            let mut rb = RendererBase::new(self.canvas.px());
             Self::set_clipbox_rb(&mut rb, gc.cliprect_d(), w, h);
             Self::stamp_points(&stamp, points, path.total_vertices(), &mut rb);
         }
@@ -894,7 +1022,7 @@ impl RendererAgg {
             let c = gc.color.to_rgba8();
             for yi in text.y1..text.y2 {
                 let row = (yi - deltay) as usize * img_w + deltax2 as usize;
-                self.pixf.blend_solid_hspan(text.x1, yi, deltax as u32, &c, &image[row..row + deltax as usize]);
+                self.canvas.px().blend_solid_hspan(text.x1, yi, deltax as u32, &c, &image[row..row + deltax as usize]);
             }
         }
     }
@@ -931,13 +1059,13 @@ impl RendererAgg {
             self.ras.add_path(&mut rect);
             let mut gen = ImageNnSpan { img: image, w: img_w as i32, h: img_h as i32, tx: x0, ty: y0 };
             let mask = self.alpha_mask.as_ref().unwrap();
-            let pfa = PixfmtAmaskAdaptor::new(&mut self.pixf, mask);
+            let pfa = PixfmtAmaskAdaptor::new(self.canvas.px(), mask);
             let mut rb = RendererBase::new(pfa);
             let mut sl = ScanlineU8::new(None);
             render_scanlines_aa(&mut self.ras, &mut sl, &mut rb, &mut gen);
         } else {
             let cover = (alpha * 255.0) as u8;
-            let mut rb = RendererBase::new(&mut self.pixf);
+            let mut rb = RendererBase::new(self.canvas.px());
             Self::set_clipbox_rb(&mut rb, cliprect, w, h);
             blend_from_rgba(&mut rb, image, img_w, img_h, x0, y0, cover);
         }
@@ -1018,6 +1146,7 @@ impl RendererAgg {
             ys.push(snap(y).clamp(top, bottom) as i32);
         }
         // Preserve painter order, including overlapping and reversed cells.
+        let pixf = self.canvas.px();
         for (j, yy) in ys.windows(2).enumerate() {
             if yy[0] == yy[1] {
                 continue;
@@ -1028,7 +1157,7 @@ impl RendererAgg {
                 }
                 let c = color(j * mesh.width + i).to_rgba8();
                 for y in yy[0].min(yy[1])..yy[0].max(yy[1]) {
-                    self.pixf.blend_hline(xx[0].min(xx[1]), y, xx[0].abs_diff(xx[1]), &c, 255);
+                    pixf.blend_hline(xx[0].min(xx[1]), y, xx[0].abs_diff(xx[1]), &c, 255);
                 }
             }
         }
@@ -1220,12 +1349,12 @@ impl RendererAgg {
         self.ras.add_path(&mut gen);
         if has_clippath {
             let mask = self.alpha_mask.as_ref().unwrap();
-            let pfa = PixfmtAmaskAdaptor::new(&mut self.pixf, mask);
+            let pfa = PixfmtAmaskAdaptor::new(self.canvas.px(), mask);
             let mut rb = RendererBase::new(pfa);
             let mut sl = ScanlineU8::new(None);
             render_scanlines_aa(&mut self.ras, &mut sl, &mut rb, &mut gen);
         } else {
-            let mut rb = RendererBase::new(&mut self.pixf);
+            let mut rb = RendererBase::new(self.canvas.px());
             let mut sl = ScanlineP8::new();
             render_scanlines_aa(&mut self.ras, &mut sl, &mut rb, &mut gen);
         }
@@ -1500,7 +1629,7 @@ impl RendererAgg {
         let (w, h, dpi) = (self.width, self.height, self.dpi);
         let mut worker = PathWorker::new();
         let mut out = RecordedArtist::default();
-        let mut rb = RendererBase::new(&mut self.pixf);
+        let mut rb = RendererBase::new(self.canvas.px());
         for i in 0..n {
             let op = ops.get(i);
             out.record(&mut worker, &op, w, h, dpi);
@@ -1540,7 +1669,7 @@ impl RendererAgg {
         }
         let chunks: Vec<RwLock<Chunk>> = (0..PER_THREAD * threads).map(|_| RwLock::default()).collect();
         let band_rows = (h as usize).div_ceil(BANDS_PER_THREAD * threads).max(MIN_BAND_ROWS);
-        let bands: Vec<Mutex<PixfmtBand<'_>>> = self.pixf.bands(band_rows).into_iter().map(Mutex::new).collect();
+        let bands: Vec<Mutex<PixfmtBand<'_>>> = self.canvas.px().bands(band_rows).into_iter().map(Mutex::new).collect();
         let barrier = SpinBarrier::new(threads);
         // what the threads take next: (round << 32) | index of a chunk / band
         let next_chunk = AtomicU64::new(0);
@@ -2063,7 +2192,7 @@ impl RendererAgg {
         }
         let chunks: Vec<RwLock<Chunk>> = (0..PER_THREAD * threads).map(|_| RwLock::default()).collect();
         let band_rows = (h as usize).div_ceil(BANDS_PER_THREAD * threads).max(MIN_BAND_ROWS);
-        let bands: Vec<Mutex<PixfmtBand<'_>>> = self.pixf.bands(band_rows).into_iter().map(Mutex::new).collect();
+        let bands: Vec<Mutex<PixfmtBand<'_>>> = self.canvas.px().bands(band_rows).into_iter().map(Mutex::new).collect();
         let barrier = SpinBarrier::new(threads);
         // what the threads take next: (round << 32) | index of a chunk / band
         let next_chunk = AtomicU64::new(0);

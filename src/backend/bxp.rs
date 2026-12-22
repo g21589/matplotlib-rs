@@ -79,7 +79,7 @@ impl Stamp {
         scratch.draw_path(&gc, &path, &TransAffine::translation(0.5, -0.5), face);
         let mut spans = Vec::with_capacity(width + 3);
         for x in 2..width as i32 + 5 {
-            let v = |y| OpaqueCover::new(scratch.pixf.pixel(x, y).a);
+            let mut v = |y| OpaqueCover::new(scratch.px().pixel(x, y).a);
             spans.push(Cover { cap: v(2), end: v(3), inner: v(4), middle: v(5) });
         }
         Self(spans)
@@ -241,12 +241,13 @@ impl RendererAgg {
         }
         // Check the opacity invariant before the first write, including
         // pixels covered by anti-aliased edges. Source-over leaves it true.
+        let buf = self.buffer();
         if right <= left
             || bottom <= top
             || h > i32::MAX / 4
             || (top..bottom).any(|y| {
                 let start = (y as usize * w as usize + left as usize) * 4;
-                self.pixf.buf[start..start + (right - left) as usize * 4].chunks_exact(4).any(|p| p[3] != 255)
+                buf[start..start + (right - left) as usize * 4].chunks_exact(4).any(|p| p[3] != 255)
             })
         {
             return false;
@@ -266,7 +267,7 @@ impl RendererAgg {
         let edge = boxes.edge.map(|c| c.to_rgba8());
         let ink = boxes.ink.to_rgba8();
         let mut rows = PixfmtRgba32::new((bottom - top) as u32, (right - left) as u32 + 3);
-        transfer::<true>(&mut self.pixf, &mut rows, left as usize, top as usize);
+        transfer::<true>(self.px(), &mut rows, left as usize, top as usize);
         let x = |v| ((xp(v) + 0.5) as i32 - left) as usize;
         let y = |v| ((yp(v) + 0.5) as i32 - top) as usize;
         for i in 0..n {
@@ -300,7 +301,7 @@ impl RendererAgg {
                 stem.replay(&mut rows, xc, high, a, &ink);
             }
         }
-        transfer::<false>(&mut self.pixf, &mut rows, left as usize, top as usize);
+        transfer::<false>(self.px(), &mut rows, left as usize, top as usize);
         true
     }
 }
@@ -339,7 +340,7 @@ mod tests {
                 let new = || {
                     let mut r = RendererAgg::new(120, 64, dpi);
                     for y in 0..64 {
-                        r.pixf.copy_hline(0, y, 120, &Rgba8::new(255, y as u8 * 3, 27, 255));
+                        r.px().copy_hline(0, y, 120, &Rgba8::new(255, y as u8 * 3, 27, 255));
                     }
                     r
                 };
