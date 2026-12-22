@@ -547,6 +547,26 @@ python tests/bench/tick_ops.py --rounds 3 --base-source /path/to/matplotlib-rs/p
 
 作法與其他數據見[報告](../../docs/benchmarks/tick-reads-cache.md)。
 
+## 填色等高線（contourf）
+
+`contourf.py` 分開計算建立填色等高線與單獨繪製它的時間（最短與中位數），並印出畫布雜湊。
+同一案例的雜湊相同，代表像素相同。`rs` 可換成 `mpl` 測原版 Matplotlib，最後的數字是重複次數。
+
+```bash
+PYTHONPATH=python python tests/bench/contourf.py rs 9
+MPLRS_THREADS=1 PYTHONPATH=python python tests/bench/contourf.py rs 9
+```
+
+繪製時間的中位數（毫秒，800 × 600，4 核心，三輪各 9 次，新舊版交替執行）：
+
+| 案例（格點、20 層） | Matplotlib 3.11.2 | 修改前 | 修改後 | 修改後，單執行緒 |
+| --- | ---: | ---: | ---: | ---: |
+| 平滑 200² | 7.0 | 6.2 | 2.7 | 5.5 |
+| 平滑 1000² | 13.4 | 12.1 | 3.9 | 9.1 |
+| 含雜訊 200² | 13.7 | 9.5 | 3.3 | 8.5 |
+| 含雜訊 500² | 42.2 | 34.3 | 9.5 | 32.7 |
+| 含雜訊 1000² | 105.9 | 93.1 | 20.9 | 57.7 |
+
 ## 一般四格圖
 
 `phases.py` 與 `best_of.sh` 使用較小的 2 × 2 subplot 工作負載，詳見專案根目錄 README。
