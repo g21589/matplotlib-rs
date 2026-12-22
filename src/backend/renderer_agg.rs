@@ -738,7 +738,6 @@ impl RendererAgg {
         }
     }
 
-
     /// `draw_path` of an opaque integer-aligned rectangle with no stroke,
     /// hatch, clip path or sketch (the figure and axes patches): pattern
     /// fill it directly, or skip it when it lies inside the uniform
