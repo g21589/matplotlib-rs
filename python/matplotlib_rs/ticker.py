@@ -2261,8 +2261,8 @@ class MaxNLocator(Locator):
         """
         if self._nbins == 'auto':
             if self.axis is not None:
-                nbins = np.clip(self.axis.get_tick_space(),
-                                max(1, self._min_n_ticks - 1), 9)
+                nbins = min(max(self.axis.get_tick_space(),
+                                1, self._min_n_ticks - 1), 9)
             else:
                 nbins = 9
         else:
@@ -2347,7 +2347,7 @@ class MaxNLocator(Locator):
             low = edge.le(_vmin - best_vmin)
             high = edge.ge(_vmax - best_vmin)
             ticks = np.arange(low, high + 1) * step + best_vmin
-            nticks = ((ticks <= _vmax) & (ticks >= _vmin)).sum()
+            nticks = sum([_vmin <= tick <= _vmax for tick in ticks.tolist()])
             if nticks >= self._min_n_ticks:
                 break
         return ticks + offset

@@ -534,6 +534,90 @@ impl PyRendererAgg {
         Ok(())
     }
 
+    /// What `Collection.draw` draws for each of several collections of closed
+    /// polygons, one after the other, with edges of the same solid style (or
+    /// without any, if there are no `edgecolors`): `counts` tells how many of the (n, m, 2) polygons, which end with their
+    /// first point again, each one has. A collection of a single polygon that is
+    /// smaller than the figure (its size in pixels) is drawn as a marker.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_polygon_collections(
+        &mut self,
+        gc: &Bound<'_, PyDict>,
+        transform: PyReadonlyArray2<f64>,
+        polygons: PyReadonlyArray3<f64>,
+        counts: Vec<usize>,
+        facecolors: PyReadonlyArray2<f64>,
+        edgecolors: PyReadonlyArray2<f64>,
+        linewidth: f64,
+        antialiased: bool,
+        figure_size: (f64, f64),
+    ) -> PyResult<()> {
+        let gc = gc_from(gc)?;
+        let trans = trans_from(&transform)?;
+        let shape = polygons.as_array().shape().to_vec();
+        let (n, m) = (shape[0], shape[1]);
+        let colors = |a: &PyReadonlyArray2<f64>| -> Vec<Rgba> {
+            a.as_array().rows().into_iter().map(|c| Rgba::new(c[0], c[1], c[2], c[3])).collect()
+        };
+        if m < 3 || shape[2] != 2 || facecolors.as_array().ncols() != 4 || edgecolors.as_array().ncols() != 4 {
+            return Err(PyValueError::new_err("expected (n, m, 2) polygons and RGBA colors"));
+        }
+        let (fc, ec) = (colors(&facecolors), colors(&edgecolors));
+        if fc.len() != n || !(ec.len() == n || ec.is_empty()) || counts.iter().sum::<usize>() != n {
+            return Err(PyValueError::new_err("expected the colors of all polygons"));
+        }
+        let vertices = crate::backend::renderer_agg::Verts::from(
+            polygons.as_slice()?.chunks_exact(2).map(|p| [p[0], p[1]]).collect::<Vec<_>>(),
+        );
+        let mut codes = vec![2u8; m]; // LINETO
+        codes[0] = 1; // MOVETO
+        codes[m - 1] = 79; // CLOSEPOLY
+        let paths: Vec<MplPath> =
+            (0..n).map(|i| MplPath::new(vertices.slice(m * i..m * (i + 1)), Some(codes.clone()))).collect();
+        let Some(r) = self.agg()? else { return Ok(()) };
+        let identity = TransAffine::identity();
+        let origin = MplPath::new(vec![[0.0, 0.0]], None);
+        let mut end = 0;
+        for count in counts {
+            let start = end;
+            end += count;
+            let edges = if ec.is_empty() { &ec[..] } else { &ec[start..end] };
+            let marker = count == 1 && !edges.is_empty() && {
+                let points = &polygons.as_slice()?[2 * m * start..2 * (m * end - 1)];
+                let (mut x, mut y) = ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
+                for p in points.chunks_exact(2) {
+                    let (mut px, mut py) = (p[0], p[1]);
+                    trans.transform(&mut px, &mut py);
+                    x = (x.0.min(px), x.1.max(px));
+                    y = (y.0.min(py), y.1.max(py));
+                }
+                x.1 - x.0 < figure_size.0 && y.1 - y.0 < figure_size.1
+            };
+            if marker {
+                let gc = Gc { color: edges[0], linewidth, isaa: antialiased, ..gc.clone() };
+                r.draw_markers(&gc, &paths[start], &trans, &origin, &identity, Some(fc[start]));
+            } else {
+                r.draw_path_collection(
+                    &gc,
+                    &trans,
+                    &paths[start..end],
+                    &[],
+                    &[[0.0, 0.0]],
+                    &identity,
+                    &fc[start..end],
+                    edges,
+                    &[linewidth],
+                    &[Dashes::default()],
+                    &[antialiased],
+                    true,
+                    true,
+                    &[],
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// `copy_from_bbox((x1, y1, x2, y2))`.
     fn copy_from_bbox(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> PyResult<PyBufferRegion> {
         let r = &self.rr()?.agg;

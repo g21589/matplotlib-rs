@@ -423,7 +423,7 @@ class Collection(mcolorizer.ColorizingArtist):
         # the Agg boundary. Other renderers and non-affine transforms need
         # Paths.
         packs = getattr(renderer, "_rs_packed_segments", False)
-        if (isinstance(self._paths, np.ndarray)
+        if (isinstance(self._paths, np.ndarray) and len(self._paths) != 1
                 and type(self).get_paths in (LineCollection.get_paths,
                                              PolyCollection.get_paths)
                 and packs

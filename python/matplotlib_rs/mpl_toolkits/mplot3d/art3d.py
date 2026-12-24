@@ -9,14 +9,15 @@ artists into 3D versions which can be added to an Axes3D.
 """
 
 import math
+import operator
 
 import numpy as np
 
 from contextlib import contextmanager
 
 from matplotlib_rs import (
-    _api, artist, cbook, colors as mcolors, lines, text as mtext,
-    path as mpath, rcParams)
+    _api, artist, cbook, colorizer as mcolorizer, colors as mcolors, lines,
+    text as mtext, path as mpath, rcParams, transforms as mtransforms)
 from matplotlib_rs.collections import (
     Collection, LineCollection, PolyCollection, PatchCollection, PathCollection)
 from matplotlib_rs.patches import Patch
@@ -1240,6 +1241,23 @@ def patch_collection_2d_to_3d(
     col.set_3d_properties(zs, zdir, axlim_clip)
 
 
+class _LateClipBox:
+    """
+    The ``clipbox`` of a collection that `_PolygonCopier` made: each has its
+    own copy of the box of the first one, made when something asks for it.
+    """
+    def __get__(self, collection, owner=None):
+        if collection is None:
+            return self
+        first = collection.__dict__.get("_rs_first_clipbox")
+        if first is None:
+            raise AttributeError(
+                f"{type(collection).__name__!r} object has no attribute 'clipbox'",
+                name="clipbox", obj=collection)
+        box = collection.clipbox = artist._rs_copied_clipbox(first)
+        return box
+
+
 class Poly3DCollection(PolyCollection):
     """
     A collection of 3D polygons.
@@ -1263,6 +1281,7 @@ class Poly3DCollection(PolyCollection):
 
     # (set anew for each draw)
     _rs_packs_polygons = True
+    clipbox = _LateClipBox()
 
     def __init__(self, verts, *args, zsort='average', shade=False,
                  lightsource=None, axlim_clip=False, **kwargs):
@@ -1428,6 +1447,25 @@ class Poly3DCollection(PolyCollection):
         self._sort_zpos = val
         self.stale = True
 
+    def draw(self, renderer):
+        # docstring inherited
+        # (in a draw of the Axes, this may be drawn together with others)
+        run = None if self.axes is None else self.axes.__dict__.get("_rs_run")
+        if run is None or not run.draw(self, renderer):
+            super().draw(renderer)
+
+    # (as the draw method it calls)
+    draw._supports_rasterization = True
+
+    def update_scalarmappable(self):
+        # docstring inherited
+        # (within a draw of the Axes, do_3d_projection has mapped the array)
+        mapped_in = self.__dict__.pop("_rs_mapped_in", None)
+        if (mapped_in is not None and self.axes is not None
+                and mapped_in is self.axes.__dict__.get("_rs_drawing")):
+            return
+        super().update_scalarmappable()
+
     def do_3d_projection(self):
         """
         Perform the 3D projection for this object.
@@ -1445,6 +1483,7 @@ class Poly3DCollection(PolyCollection):
                 self._facecolor3d = self._facecolors
             if self._edge_is_mapped:
                 self._edgecolor3d = self._edgecolors
+            self._rs_mapped_in = self.axes.__dict__.get("_rs_drawing")
 
         num_faces = len(self._faces)
         if (self._invalid_vertices is False and proj3d._is_linear(self.axes)
@@ -1701,6 +1740,275 @@ def _all_points_on_plane(xs, ys, zs, atol=1e-8):
     return np.allclose(dots, 0, atol=atol)
 
 
+# What `_PolygonRun` takes: collections whose attributes have these values,
+_run_attributes = {
+    "_visible": True, "_animated": False, "_A": None, "_codes3d": None,
+    "_sort_zpos": None, "_zsortfunc": np.average, "_invalid_vertices": False,
+    "_axlim_clip": False, "_closed": True, "_offsets": None, "_clippath": None,
+    "_hatch": None, "_gapcolor": None, "_sketch": None, "_path_effects": None,
+    "_agg_filter": None, "_rasterized": False}
+_get_run_attributes = operator.itemgetter(*_run_attributes)
+_run_attributes = tuple(_run_attributes.values())
+# and the same ones as one another for these,
+_get_run_style = operator.itemgetter(
+    "_transform", "_transformSet", "_clipon", "_snap", "_joinstyle", "_capstyle")
+# and one value each for the lines of all polygons.
+_get_run_lines = operator.itemgetter("_linewidths", "_antialiaseds", "_urls")
+
+
+class _PolygonRun:
+    """
+    Several `Poly3DCollection`\\s of the same style, that `.Axes3D.draw` projects
+    and Agg draws at once: the same as one after the other.
+    """
+
+    # The most polygons of a collection: these are sorted faster one by one.
+    _most = 16
+
+    @classmethod
+    def find(cls, artists, axes, renderer):
+        """The run of those of the *artists* of *axes* that make one, or None."""
+        if (getattr(renderer, "_rs_draw_polygon_collections", None) is None
+                or "draw_path" in renderer.__dict__  # (replaced, as while disabled)
+                or renderer._rasterizing or not proj3d._is_linear(axes)
+                or axes.get_rasterization_zorder() is not None):
+            return None
+        members = [a for a in artists if type(a) is Poly3DCollection]
+        if len(members) < 4:
+            return None
+        first = members[0].__dict__
+        style, box = _get_run_style(first), first.get("clipbox", first.get("_rs_first_clipbox"))
+        width, antialiased = first["_linewidths"], first["_antialiaseds"]
+        corners = first["_faces"].shape[1:]
+        edged = len(first["_edgecolor3d"]) > 0
+        run = []
+        for a in members:
+            d = a.__dict__
+            faces = d["_faces"]
+            clipbox = d.get("clipbox", d.get("_rs_first_clipbox"))
+            n = len(faces)
+            try:
+                takes = (
+                    _get_run_attributes(d) == _run_attributes
+                    and _get_run_style(d) == style
+                    and [*map(len, _get_run_lines(d))] == [1, 1, 1]
+                    and d["_linewidths"][0] == width[0]
+                    and d["_antialiaseds"][0] == antialiased[0]
+                    and d["_linestyles"] == [(0, None)]
+                    and (clipbox is box
+                         or type(clipbox) is type(box) is mtransforms.TransformedBbox
+                         and clipbox._bbox is box._bbox
+                         and clipbox._transform is box._transform)
+                    and type(faces) is np.ndarray and faces.dtype == float
+                    and faces.shape[1:] == corners and 0 < n <= cls._most
+                    and len(d["_transforms"]) == 0
+                    and len(d["_facecolor3d"]) in (1, n)
+                    and len(d["_edgecolor3d"]) in ((1, n) if edged else (0,))
+                    and "do_3d_projection" not in d and "draw" not in d)
+            except (KeyError, ValueError):  # (ValueError: arrays)
+                takes = False
+            if takes:
+                run.append(a)
+        if (len(run) < 4 or corners[0] < 2 or run[0].have_units()
+                or not run[0].get_transform().is_affine):
+            return None
+        faces = np.concatenate([a._faces for a in run])
+        return cls(run, faces, axes) if np.isfinite(faces).all() else None
+
+    def __init__(self, artists, faces, axes):
+        self._parts = {}  # (by the artist that each one begins with)
+        self._drawn = set()
+        # The number of the collection of each polygon, and where each begins.
+        counts = np.array([len(a._faces) for a in artists])
+        ends = counts.cumsum()
+        starts = ends - counts
+        index = np.arange(len(artists)).repeat(counts)
+        places = np.arange(len(faces))
+
+        # As `proj3d._scale_proj_transform_vectors` does for each collection
+        # (one product of all points could be rounded in another way).
+        n = faces.shape[1]
+        points = np.ones((4, len(faces) * n))
+        points[:3] = faces.reshape(-1, 3).T
+        product = np.concatenate(
+            [np.dot(axes.M, points[:, start * n:end * n])
+             for start, end in zip(starts.tolist(), ends.tolist())], axis=1)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            projected = (product[:3] / product[3]).T.reshape(faces.shape)
+
+        depths = projected[..., 2]
+        face_z = depths.mean(axis=-1)
+        order = np.lexsort((face_z, index))
+        sorted_z = face_z[order]
+        if (np.isfinite(face_z).all()
+                and not ((sorted_z[1:] == sorted_z[:-1]) & (index[1:] == index[:-1])).any()):
+            order = order[(starts + ends - 1)[index] - places]  # (the farthest first)
+        else:
+            # (the order of equal ones is up to argsort)
+            order = np.concatenate(
+                [np.argsort(face_z[start:end], axis=-1)[::-1] + start
+                 for start, end in zip(starts, ends)])
+
+        faces = projected[order, :, :2]
+        self.polygons = np.ascontiguousarray(
+            np.concatenate((faces, faces[:, :1]), axis=1))
+        template = mpath.Path(self.polygons[0], closed=True)
+
+        def rows(arrays):
+            # (one row, or one for each polygon)
+            lengths = np.array([*map(len, arrays)])
+            first = (lengths.cumsum() - lengths)[index]
+            within = np.where(lengths[index] == 1, 0, places - starts[index])
+            return np.ascontiguousarray(np.concatenate(arrays)[(first + within)[order]])
+
+        self.facecolors = rows([a._facecolor3d for a in artists])
+        #: (none without edges)
+        self.edgecolors = (rows([a._edgecolor3d for a in artists])
+                           if len(artists[0]._edgecolor3d) else np.empty((0, 4)))
+        self._spans = dict(zip(artists, zip(starts.tolist(), ends.tolist())))
+        #: What do_3d_projection returns, by collection.
+        self.depths = dict(zip(artists, np.minimum.reduceat(depths.ravel(), starts * n)))
+        for a, (start, end) in self._spans.items():
+            edgecolors = a._edgecolor3d
+            if len(edgecolors) == end - start:
+                edgecolors = self.edgecolors[start:end]
+            a.__dict__.update(
+                _paths=self.polygons[start:end], _polygon_template=template,
+                _facecolors2d=self.facecolors[start:end], _edgecolors2d=edgecolors,
+                _stale=True)
+
+    def arrange(self, zorders):
+        """
+        Plan to draw the collections in as few parts as the *zorders* of the
+        other artists that are drawn allow.
+        """
+        artists = sorted(self.depths, key=lambda a: a.get_zorder())
+        own = [a.get_zorder() for a in artists]
+        zorders = sorted(zorders)
+        # (an artist with the same zorder may be drawn before or after)
+        below = np.searchsorted(zorders, own, "left")
+        up_to = np.searchsorted(zorders, own, "right")
+        ends = [*(np.flatnonzero(up_to[1:] != below[:-1]) + 1).tolist(), len(artists)]
+        self._parts = {artists[start]: artists[start:end]
+                       for start, end in zip([0, *ends], ends)}
+
+    def draw(self, artist, renderer):
+        """
+        Draw the part that begins with *artist*.  Returns whether *artist* is
+        drawn, with that part or an earlier one.
+        """
+        if artist in self._drawn:
+            return True
+        artists = self._parts.get(artist)
+        if artists is None:
+            if artist in self.depths:  # (not in the order of the zorders)
+                self._parts = {}
+            return False
+        self._drawn.update(artists)
+        spans = [self._spans[a] for a in artists]
+        order = np.concatenate([np.arange(*span) for span in spans])
+        gc = renderer.new_gc()
+        artist._set_gc_clip(gc)
+        gc.set_snap(artist.get_snap())
+        if artist._joinstyle:
+            gc.set_joinstyle(artist._joinstyle)
+        if artist._capstyle:
+            gc.set_capstyle(artist._capstyle)
+        size = artist.get_figure(root=True).bbox
+        renderer._rs_draw_polygon_collections(
+            gc, artist.get_transform().frozen(), self.polygons[order],
+            [end - start for start, end in spans], self.facecolors[order],
+            self.edgecolors[order] if len(self.edgecolors) else self.edgecolors,
+            artist._linewidths[0], artist._antialiaseds[0], (size.width, size.height))
+        gc.restore()
+        for a in artists:
+            d = a.__dict__
+            if not (d["_face_is_mapped"] is d["_edge_is_mapped"] is False) and not (
+                    d["_facecolors"] is d["_facecolor3d"]
+                    and d["_edgecolors"] is d["_edgecolor3d"] and d["_alpha"] is None
+                    and d["_original_facecolor"] is not None
+                    and d["_original_edgecolor"] is not None):
+                # (sets the original colors)
+                a.update_scalarmappable()
+            d.update(_face_is_mapped=False, _edge_is_mapped=False, _stale=False)
+        return True
+
+
+class _PolygonCopier:
+    """
+    Makes collections like a `Poly3DCollection` that was just added to an Axes
+    without a label, data to map or an own `clip path <.Artist.set_clip_path>`,
+    for other polygons with other colors.
+    """
+
+    # The attributes that each copy gets, or makes when they are needed.
+    _own = frozenset({"clipbox", "_label", "_remove_method", "_rs_late_colorizer",
+                      "callbacks", "_offset_transform", "_faces", "_facecolors",
+                      "_facecolor3d", "_original_facecolor"})
+    _edges = frozenset({"_edgecolors", "_edgecolor3d", "_original_edgecolor"})
+
+    @classmethod
+    def of(cls, artist, facecolors, edgecolors):
+        """
+        One for the collection *artist* that was made with these arrays of
+        colors (*edgecolors* may be None), or None if it is not that simple.
+        """
+        d = artist.__dict__
+        if (type(artist) is not Poly3DCollection or "_rs_late_colorizer" not in d
+                or d["_A"] is not None or d["_alpha"] is not None or "_callbacks" in d
+                or d["_original_facecolor"] is not facecolors
+                or d["_facecolors"] is not d["_facecolor3d"]
+                or edgecolors is not None and (
+                    d["_original_edgecolor"] is not edgecolors
+                    or d["_edgecolors"] is not d["_edgecolor3d"])
+                or d["_clippath"] is not None or d["_offsets"] is not None
+                or type(d["clipbox"]) is not mtransforms.TransformedBbox
+                or not cls._own <= d.keys()):
+            return None
+        return cls(artist, edgecolors is None)
+
+    def __init__(self, artist, same_edges):
+        self._same_edges = same_edges
+        own = self._own if same_edges else self._own | self._edges
+        self._state = {k: v for k, v in artist.__dict__.items() if k not in own}
+        # The names of each list and array, of which a copy has its own.
+        shared = {}
+        for name, value in self._state.items():
+            if type(value) in (list, np.ndarray):
+                shared.setdefault(id(value), (value, []))[1].append(name)
+        self._copied = [(value, names) for value, names in shared.values()]
+        self._cmap = artist._rs_late_colorizer._cmap
+        self._children = artist.axes._children
+        self._clipbox = artist.clipbox
+
+    def add(self, faces, facecolors, edgecolors):
+        """
+        A collection of the array *faces*, added to the Axes, with these
+        arrays of colors (which it keeps, as well as copies).
+        """
+        new = Poly3DCollection.__new__(Poly3DCollection)
+        d = new.__dict__
+        d.update(self._state)
+        for value, names in self._copied:
+            value = value.copy()
+            for name in names:
+                d[name] = value
+        children = self._children
+        d["_faces"] = faces
+        d["_original_facecolor"] = facecolors
+        d["_facecolors"] = d["_facecolor3d"] = facecolors.copy()
+        if not self._same_edges:
+            d["_original_edgecolor"] = edgecolors
+            d["_edgecolors"] = d["_edgecolor3d"] = edgecolors.copy()
+        d["_offset_transform"] = None
+        d["_rs_late_colorizer"] = mcolorizer._DefaultColorizer(self._cmap)
+        d["_rs_first_clipbox"] = self._clipbox
+        d["_label"] = f"_child{len(children)}"
+        d["_remove_method"] = children.remove
+        children.append(new)
+        return new
+
+
 def _generate_normals(polygons):
     """
     Compute the normals of a list of polygons, one normal per polygon.
@@ -1803,3 +2111,43 @@ def _shaded(color, shade):
         colors = np.asanyarray(color).copy()
 
     return colors
+
+
+def _shaded_faces(colors, places, counts, shade):
+    """
+    What `_shaded` gives for each of several objects, all in one array.
+
+    Parameters
+    ----------
+    colors : array
+        The colors by place: strings, or RGB(A) values along the last axis.
+    places : (n, 3) array
+        The place of each object.
+    counts : (n,) array
+        How many faces each object has.
+    shade : (m,) array of finite floats
+        The shades of all faces.
+
+    Returns
+    -------
+    (m, 4) array, or None for colors that are to be shaded one by one (some
+    of which may be errors)
+    """
+    if type(colors) is not np.ndarray:
+        return None
+    if colors.ndim == 4 and colors.dtype.kind in "fi":
+        rgba = mcolors.to_rgba_array(colors[tuple(places.T)])
+    elif colors.ndim == 3:
+        chosen = colors[tuple(places.T)].tolist()
+        if not all(type(c) is str for c in chosen):
+            return None
+        made = {c: mcolors.to_rgba_array(c) for c in dict.fromkeys(chosen)}
+        if any(c.shape != (1, 4) for c in made.values()):  # ("none")
+            return None
+        rgba = np.concatenate([made[c] for c in chosen])
+    else:
+        return None
+    rgba = rgba.repeat(counts, axis=0)
+    shaded = (0.3 + (shade - -1.0) / 2.0 * (1.0 - 0.3))[:, np.newaxis] * rgba
+    shaded[:, 3] = rgba[:, 3]
+    return None if (shaded < 0).any() or (shaded > 1).any() else shaded

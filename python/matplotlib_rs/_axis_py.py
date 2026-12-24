@@ -26,6 +26,7 @@ import matplotlib_rs.text as mtext
 import matplotlib_rs.ticker as mticker
 import matplotlib_rs.transforms as mtransforms
 import matplotlib_rs.units as munits
+from matplotlib_rs.font_manager import font_scalings
 from matplotlib_rs.ticker import NullLocator
 
 _log = logging.getLogger(__name__)
@@ -302,7 +303,8 @@ class Tick(martist.Artist):
         renderer.open_group(self.__name__, gid=self.get_gid())
         for name in ("gridline", "tick1line", "tick2line", "label1", "label2"):
             if (_late(self, name) is None
-                    or not _late_draws_nothing(self, name, renderer)):
+                    or not (_late_draws_nothing(self, name, renderer)
+                            or _late_draw_line(self, name, renderer))):
                 artist = getattr(self, name)
                 if not _draws_nothing(artist, renderer):
                     artist.draw(renderer)
@@ -522,12 +524,13 @@ def _late_draws_nothing(tick, name, renderer):
     d = original.__dict__
     if d["_rasterized"] or d["_agg_filter"] is not None or renderer._rasterizing:
         return False
-    if not changes.get("_visible", d["_visible"]):
-        return True
+    visible = changes.get("_visible", d["_visible"])
     if _TICK_PARTS[name] is mtext.Text:
-        if changes.get("_text", d["_text"]) != '':
+        if visible and changes.get("_text", d["_text"]) != '':
             return False
-        changes["_renderer"] = renderer
+        changes["_rs_renderer"] = renderer
+        return True
+    if not visible:
         return True
     # A line through a single point, to Agg.
     if (getattr(renderer, "_rs_draw_segment", None) is not None
@@ -538,6 +541,27 @@ def _late_draws_nothing(tick, name, renderer):
         changes["_stale"] = False
         return True
     return False
+
+
+def _late_draw_line(tick, name, renderer):
+    """
+    ``getattr(tick, name).draw(renderer)`` for a line yet to be made, if it is
+    a segment that Agg can draw at once.  Returns False, drawing nothing, if not.
+    """
+    draw_segment = getattr(renderer, "_rs_draw_segment", None)
+    if draw_segment is None or _TICK_PARTS[name] is not mlines.Line2D:
+        return False
+    original, changes = tick._rs_late[name]
+    points = mlines._few_points(changes.get("_xorig"), changes.get("_yorig"))
+    if points is None:
+        return False
+    line = mlines.Line2D.__new__(mlines.Line2D)
+    line.__dict__ = {**original.__dict__, **changes}
+    if (line._rasterized or line._agg_filter is not None or renderer._rasterizing
+            or not draw_segment(line, points)):
+        return False
+    changes.update(ind_offset=0, _subslice=False, _stale=False)
+    return True
 
 
 def _copy_part(a, changes):
@@ -617,9 +641,36 @@ def _find_template(cls, major, tick_kw, params):
         for kw, made_params, template in _made_ticks.get((cls, major), ()):
             if kw == tick_kw and made_params == params:
                 return template
+        return _switched_template(cls, major, tick_kw, params)
     except ValueError:  # (arrays)
-        pass
+        return None
+
+
+def _switched_template(cls, major, tick_kw, params):
+    """
+    The tick to keep for these parameters, from one that is kept and only shows
+    other parts, or None. (Their parts are copies of the same artists, which
+    makes copying the properties of one to the other cheap.)
+    """
+    if tick_kw.get("gridOn") is None:
+        return None
+    others = {k: v for k, v in tick_kw.items() if k not in _TICK_SWITCHES}
+    for kw, made_params, template in _made_ticks.get((cls, major), ()):
+        if (made_params == params
+                and {k: v for k, v in kw.items() if k not in _TICK_SWITCHES} == others):
+            template = _copy_tick(template)
+            for switch, (name, visible) in _TICK_SWITCHES.items():
+                _set_part_visible(template, name, tick_kw.get(switch, visible))
+            _keep_template(cls, major, tick_kw, params, template)
+            return template
     return None
+
+
+def _keep_template(cls, major, tick_kw, params, template):
+    # (the values may be modified in place)
+    params = [list(v) if type(v) is list else v for v in params]
+    kept = _made_ticks.get((cls, major), ())
+    _made_ticks[cls, major] = [(dict(tick_kw), params, template), *kept[:7]]
 
 
 def _made_tick(cls, axes, major, tick_kw, transform=None):
@@ -636,10 +687,7 @@ def _made_tick(cls, axes, major, tick_kw, transform=None):
     template = _freeze_tick(tick)
     if template is not None:
         _connect_tick(template, None, None, [None] * 5)
-        # (the values may be modified in place)
-        params = [list(v) if type(v) is list else v for v in params]
-        kept = _made_ticks.get((cls, major), ())
-        _made_ticks[cls, major] = [(dict(tick_kw), params, template), *kept[:7]]
+        _keep_template(cls, major, tick_kw, params, template)
     return tick
 
 
@@ -706,8 +754,12 @@ def _set_tick_switches(tick, kwtrans):
     tick._apply_params(**kwtrans)
 
 
-# The parameters of ticks that only show or hide something.
-_TICK_SWITCHES = frozenset({"gridOn", "tick1On", "tick2On", "label1On", "label2On"})
+# The parameters of ticks that only show or hide a part: the part, and whether
+# it is shown without the parameter (as in the signature of `Tick`; for the grid
+# lines, the rcParams say).
+_TICK_SWITCHES = {"gridOn": ("gridline", None), "tick1On": ("tick1line", True),
+                  "tick2On": ("tick2line", True), "label1On": ("label1", True),
+                  "label2On": ("label2", False)}
 
 
 class _LaterTick:
@@ -733,9 +785,18 @@ class _LaterTick:
         return tick
 
 
+# What `_tick_rc_values` returned last, and the `_rc_token` of then.
+_kept_rc_values = None, None
+
+
 def _tick_rc_values():
-    rc = mpl.rcParams
-    return [dict.__getitem__(rc, k) for k in _tick_rc()]
+    """The values of the rcParams of `_tick_rc` (not to be modified)."""
+    global _kept_rc_values
+    token = mpl._rc_token()
+    if _kept_rc_values[0] is not token:
+        rc = mpl.rcParams
+        _kept_rc_values = token, [dict.__getitem__(rc, k) for k in _tick_rc()]
+    return _kept_rc_values[1]
 
 
 @functools.cache
@@ -1419,7 +1480,7 @@ class Axis(martist.Artist):
                     tick._apply_params(**kwtrans)
             if which in ['minor', 'both']:
                 self._minor_tick_kw.update(kwtrans)
-                if not (kwtrans.keys() <= _TICK_SWITCHES
+                if not (kwtrans.keys() <= _TICK_SWITCHES.keys()
                         and self._rs_do_later(_set_tick_switches, kwtrans)):
                     for tick in self.minorTicks:
                         tick._apply_params(**kwtrans)
@@ -2175,6 +2236,8 @@ class Axis(martist.Artist):
         tick_kw = self._major_tick_kw
         size = tick_kw.get('labelsize',
                            mpl.rcParams[f'{axis_name}tick.labelsize'])
+        if type(size) is str and size in font_scalings:
+            size = font_scalings[size] * mpl.rcParams['font.size']
         if type(size) in (int, float) and size >= 1:
             return float(size)
         return mtext.FontProperties(size=size).get_size_in_points()
@@ -2189,8 +2252,15 @@ class Axis(martist.Artist):
         key = trans.get_matrix().tobytes(), scale.get_matrix().tobytes()
         kept = axes.__dict__.get("_rs_size_inches")
         if kept is None or kept[0] != key:
+            if (type(trans) is mtransforms.BboxTransformTo
+                    and type(scale) is mtransforms.Affine2D and key[0] != key[1]):
+                # (trans - scale)
+                to_inches = mtransforms.Affine2D(
+                    np.dot(mtransforms.inv(scale.get_matrix()), trans.get_matrix()))
+            else:
+                to_inches = trans - scale
             kept = axes._rs_size_inches = (
-                key, mtransforms.Bbox.unit().transformed(trans - scale))
+                key, mtransforms.Bbox.unit().transformed(to_inches))
         return kept[1]
 
     def _copy_tick_props(self, src, dest):

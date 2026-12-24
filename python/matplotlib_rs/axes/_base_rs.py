@@ -995,6 +995,8 @@ def _patch_axes_base(cls):
             self._rs = root._rs.axes(uid)
             if _rs_py_drawn(self):
                 self._rs.set_ext_draw(self)
+                # (it is as `cla` leaves it, and all that is drawn is here)
+                self.__dict__["_rs_is_clear"] = True
         self._position = _FlushBbox(self._position.get_points(), self)
         if fig.transSubfigure is not fig.get_figure(root=True).transFigure:
             from .._live import PyTransformRef
@@ -1044,7 +1046,8 @@ def _patch_axes_base(cls):
             forget = getattr(axis, "_rs_forget_ticks", None)
             if forget is not None:
                 forget()
-        rs.cla()
+        if not self.__dict__.pop("_rs_is_clear", False):
+            rs.cla()
         self.__dict__["_rs_clearing"] = True
         try:
             orig_clear(self)
@@ -1054,6 +1057,12 @@ def _patch_axes_base(cls):
             # (axes drawn by Python draw their children themselves, and may
             # change them while drawing, e.g. parasite axes)
             self._children = _RsChildren(self, self._children)
+        else:
+            # (the core draws neither the titles nor the patch)
+            for t in (self.title, self._left_title, self._right_title):
+                t._rs_native_in = False
+            martist._DIRTY.add(self)
+            return
         for loc, t in (("center", self.title), ("left", self._left_title),
                        ("right", self._right_title)):
             rs.set_title_handle(loc, t._h)
@@ -1063,9 +1072,8 @@ def _patch_axes_base(cls):
             martist._DIRTY.add(t)
         # matplotlib sets the spine positions when it creates the first
         # ticks; the Rust core creates the ticks itself.
-        if not _rs_py_drawn(self):
-            for spine in self.spines.values():
-                spine._ensure_position_is_set()
+        for spine in self.spines.values():
+            spine._ensure_position_is_set()
         self.patch.__dict__["_h"] = mpatches._RsPatchHandle(rs)
         martist._DIRTY.add(self.patch)
         martist._DIRTY.add(self)

@@ -555,6 +555,17 @@ class _LateColorizer:
         return colorizer
 
 
+class _LateCallbacks:
+    """
+    The ``callbacks`` of an artist that was made without them.
+    """
+    def __get__(self, artist, owner=None):
+        if artist is None:
+            return self
+        callbacks = artist.callbacks = cbook.CallbackRegistry(signals=["changed"])
+        return callbacks
+
+
 class _ScalarMappable(_ColorizerInterface):
     """
     A mixin class to map one or multiple sets of scalar data to RGBA.
@@ -578,6 +589,7 @@ class _ScalarMappable(_ColorizerInterface):
     # ScalarMappable/ColorizingArtist,
     # otherwise changed() can be moved to ColorizingArtist.
     _colorizer = _LateColorizer()
+    callbacks = _LateCallbacks()
 
     def __init__(self, norm=None, cmap=None, *, colorizer=None, **kwargs):
         """
