@@ -17,7 +17,7 @@ import matplotlib_rs as mpl
 from . import _mplrs
 from .artist import _rs_base_props
 from . import _api, artist, cbook, _docstring, colors as mcolors
-from .artist import Artist
+from .artist import Artist, _MadeStates
 from .font_manager import (
     FontProperties, fontManager, get_font, _RS_FONT_RC_KEYS)
 from .patches import FancyArrowPatch, FancyBboxPatch, Rectangle
@@ -35,6 +35,9 @@ from .transforms import (
 
 
 _log = logging.getLogger(__name__)
+
+# What `Text.__init__` gives, but for the position and the text.
+_made_texts = _MadeStates()
 
 
 @functools.lru_cache(maxsize=128)
@@ -236,6 +239,10 @@ def _rs_draw_end(fig):
             del drawn_by[stamp]
 
 
+_VERTICAL_ALIGNMENTS = ['top', 'bottom', 'center', 'baseline', 'center_baseline']
+_HORIZONTAL_ALIGNMENTS = ['center', 'right', 'left']
+
+
 @_docstring.interpd
 @_api.define_aliases({
     "color": ["c"],
@@ -295,6 +302,23 @@ class Text(Artist):
         """
         self._h = _mplrs.Text(0.0, 0.0, "")
         self._h.set_owner(weakref.ref(self))
+        key = None
+        if type(self) is Text:
+            key = _made_texts.key(
+                color, verticalalignment, horizontalalignment, multialignment,
+                fontproperties, rotation, linespacing, rotation_mode, usetex, wrap,
+                transform_rotates_text, parse_math, antialiased,
+                *kwargs, *kwargs.values())
+            made = _made_texts.get(key)
+            if made is not None:
+                d = self.__dict__
+                d.update(made)
+                d["_x"] = x
+                d["_y"] = y
+                d["_text"] = '' if text is None else str(text)
+                d["_fontproperties"] = d["_fontproperties"].copy()
+                self.stale = True
+                return
         super().__init__()
         self._x, self._y = x, y
         self._text = ''
@@ -317,7 +341,12 @@ class Text(Artist):
             antialiased=antialiased
         )
         self.stale = True
-        self.update(kwargs)
+        if kwargs or type(self).update is not Text.update:
+            self.update(kwargs)
+        if key is not None:
+            _made_texts.keep(key, self)
+            # (this text keeps its own font properties)
+            self._fontproperties = self._fontproperties.copy()
 
     def _reset_visual_defaults(
         self,
@@ -336,6 +365,46 @@ class Text(Artist):
         rotation_mode=None,
         antialiased=None
     ):
+        if type(self) is Text:
+            # The same, without noting that the text is stale for each.
+            text = '' if text is None else str(text)
+            if color is None:
+                color = mpl.rcParams["text.color"]
+            elif not cbook._str_equal(color, "auto"):
+                mpl.colors._check_color_like(color=color)
+            if fontproperties is None:
+                fontproperties = FontProperties._rs_default()
+            else:
+                fontproperties = FontProperties._from_any(fontproperties).copy()
+            for align, known in ((verticalalignment, _VERTICAL_ALIGNMENTS),
+                                 (horizontalalignment, _HORIZONTAL_ALIGNMENTS)):
+                if type(align) is not str or align not in known:
+                    _api.check_in_list(known, align=align)
+            self.__dict__.update(
+                _text=text,
+                _color=color,
+                _fontproperties=fontproperties,
+                _usetex=bool(mpl._val_or_rc(usetex, 'text.usetex')),
+                _parse_math=bool(mpl._val_or_rc(parse_math, 'text.parse_math')),
+                _verticalalignment=verticalalignment,
+                _horizontalalignment=horizontalalignment,
+                _multialignment=multialignment,
+                _transform_rotates_text=transform_rotates_text,
+                _bbox_patch=None,
+                _antialiased=mpl._val_or_rc(antialiased, 'text.antialiased'),
+            )
+            self.set_wrap(wrap)
+            if rotation is None:
+                self._rotation = 0.
+            else:
+                self.set_rotation(rotation)
+            self._renderer = None
+            if linespacing is None:
+                self._linespacing = 'normal'
+            else:
+                self.set_linespacing(linespacing)
+            self.set_rotation_mode(rotation_mode)  # (which makes it stale)
+            return
         self.set_text(text)
         self.set_color(mpl._val_or_rc(color, "text.color"))
         self.set_fontproperties(fontproperties)
@@ -1310,7 +1379,8 @@ class Text(Artist):
         ----------
         align : {'left', 'center', 'right'}
         """
-        _api.check_in_list(['center', 'right', 'left'], align=align)
+        if type(align) is not str or align not in _HORIZONTAL_ALIGNMENTS:
+            _api.check_in_list(_HORIZONTAL_ALIGNMENTS, align=align)
         self._horizontalalignment = align
         self.stale = True
 
@@ -1533,6 +1603,12 @@ class Text(Artist):
         ----------
         xy : (float, float)
         """
+        if type(self) is Text:
+            # (as set_x and set_y, noting once that the text is stale)
+            self._x = xy[0]
+            self._y = xy[1]
+            self.stale = True
+            return
         self.set_x(xy[0])
         self.set_y(xy[1])
 
@@ -1600,9 +1676,8 @@ class Text(Artist):
         ----------
         align : {'baseline', 'bottom', 'center', 'center_baseline', 'top'}
         """
-        _api.check_in_list(
-            ['top', 'bottom', 'center', 'baseline', 'center_baseline'],
-            align=align)
+        if type(align) is not str or align not in _VERTICAL_ALIGNMENTS:
+            _api.check_in_list(_VERTICAL_ALIGNMENTS, align=align)
         self._verticalalignment = align
         self.stale = True
 
@@ -1658,7 +1733,10 @@ class Text(Artist):
             `.FontProperties`.  If a `pathlib.Path`, it is interpreted as the
             absolute path to a font file.
         """
-        self._fontproperties = FontProperties._from_any(fp).copy()
+        if fp is None:
+            self._fontproperties = FontProperties._rs_default()
+        else:
+            self._fontproperties = FontProperties._from_any(fp).copy()
         self.stale = True
 
     @_docstring.kwarg_doc("bool, default: :rc:`text.usetex`")
@@ -1753,10 +1831,13 @@ class Text(Artist):
 
             If None, then defaults to :rc:`text.language`.
         """
-        _api.check_isinstance((Sequence, str, None), language=language)
-        language = mpl._val_or_rc(language, 'text.language')
+        if language is not None:
+            _api.check_isinstance((Sequence, str, None), language=language)
+        else:
+            language = mpl.rcParams['text.language']
 
-        if not cbook.is_scalar_or_string(language):
+        if (language is not None and type(language) is not str
+                and not cbook.is_scalar_or_string(language)):
             language = tuple(language)
             for val in language:
                 if not isinstance(val, tuple) or len(val) != 3:

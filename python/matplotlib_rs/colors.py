@@ -49,6 +49,7 @@ import inspect
 import io
 import itertools
 from numbers import Real
+import operator
 import re
 
 
@@ -224,6 +225,8 @@ def _is_nth_color(c):
 
 def is_color_like(c):
     """Return whether *c* as a valid Matplotlib :mpltype:`color` specifier."""
+    if type(c) is str and (c, None) in _colors_full_map.cache:
+        return True  # (converted before)
     # Special-case nth color syntax because it cannot be parsed during setup.
     if _is_nth_color(c):
         return True
@@ -1026,6 +1029,25 @@ class Colormap:
         if not self._isinit:
             self._init()
 
+    def _shared_table(self, make, colors, *params):
+        """
+        The table ``make()`` of the colors that *colors* and *params* give,
+        made once for the copies of a registered colormap.
+        """
+        shared = self.__dict__.get("_rs_table")
+        if shared is None:
+            return make()
+        if type(colors) not in (list, tuple, dict):
+            return make()
+        values = [*(colors.values() if type(colors) is dict else colors)]
+        for made_values, made_params, table in shared:
+            if (made_params == params and len(made_values) == len(values)
+                    and all(map(operator.is_, made_values, values))):
+                return table.copy()
+        table = make()
+        shared[:] = [(values, params, table.copy())]
+        return table
+
     def is_gray(self):
         """Return whether the colormap is grayscale."""
         self._ensure_inited()
@@ -1203,6 +1225,13 @@ class LinearSegmentedColormap(Colormap):
 
     def _init(self):
         # Assemble the LUT first in a local variable in case of parallel threads
+        lut = self._shared_table(
+            self._make_table, self._segmentdata, self.N, self._gamma)
+        self._lut = lut
+        self._isinit = True
+        self._update_lut_extremes()
+
+    def _make_table(self):
         lut = np.ones((self.N + 3, 4), float)
         lut[:-3, 0] = _create_lookup_table(
             self.N, self._segmentdata['red'], self._gamma)
@@ -1213,9 +1242,7 @@ class LinearSegmentedColormap(Colormap):
         if 'alpha' in self._segmentdata:
             lut[:-3, 3] = _create_lookup_table(
                 self.N, self._segmentdata['alpha'], 1)
-        self._lut = lut
-        self._isinit = True
-        self._update_lut_extremes()
+        return lut
 
     def set_gamma(self, gamma):
         """Set a new gamma value and regenerate colormap."""
@@ -1405,11 +1432,15 @@ class ListedColormap(Colormap):
 
     def _init(self):
         # Assemble the LUT first in a local variable in case of parallel threads
-        lut = np.zeros((self.N + 3, 4), float)
-        lut[:-3] = to_rgba_array(self.colors)
+        lut = self._shared_table(self._make_table, self.colors, self.N)
         self._lut = lut
         self._isinit = True
         self._update_lut_extremes()
+
+    def _make_table(self):
+        lut = np.zeros((self.N + 3, 4), float)
+        lut[:-3] = to_rgba_array(self.colors)
+        return lut
 
     @property
     def monochrome(self):

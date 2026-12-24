@@ -1872,6 +1872,13 @@ class TransformWrapper(Transform):
     has_inverse = property(lambda self: self._child.has_inverse)
 
 
+def _transform_by_matrix(values, mtx):
+    if _is_masked_array(values):
+        tpoints = affine_transform(values.data, mtx)
+        return np.ma.MaskedArray(tpoints, mask=np.ma.getmask(values))
+    return affine_transform(values, mtx)
+
+
 class AffineBase(Transform):
     """
     The base class of all affine transformations of any number of dimensions.
@@ -1958,11 +1965,7 @@ class Affine2DBase(AffineBase):
         return tuple(mtx[:2].swapaxes(0, 1).flat)
 
     def transform_affine(self, values):
-        mtx = self.get_matrix()
-        if _is_masked_array(values):
-            tpoints = affine_transform(values.data, mtx)
-            return np.ma.MaskedArray(tpoints, mask=np.ma.getmask(values))
-        return affine_transform(values, mtx)
+        return _transform_by_matrix(values, self.get_matrix())
 
     if DEBUG:
         _transform_affine = transform_affine
@@ -2472,6 +2475,8 @@ class CompositeGenericTransform(Transform):
     def frozen(self):
         # docstring inherited
         self._invalid = 0
+        if self._a.is_affine and self._b.is_affine:
+            return Affine2D(_affine_matrix(self))
         frozen = composite_transform_factory(
             self._a.frozen(), self._b.frozen())
         if not isinstance(frozen, CompositeGenericTransform):
@@ -2518,7 +2523,9 @@ class CompositeGenericTransform(Transform):
 
     def transform_affine(self, values):
         # docstring inherited
-        return self.get_affine().transform(values)
+        if not self._b.is_affine:
+            return self.get_affine().transform(values)
+        return _transform_by_matrix(values, _affine_matrix(self))
 
     def transform_non_affine(self, values):
         # docstring inherited
@@ -2544,13 +2551,27 @@ class CompositeGenericTransform(Transform):
         if not self._b.is_affine:
             return self._b.get_affine()
         else:
-            return Affine2D(np.dot(self._b.get_affine().get_matrix(),
-                                   self._a.get_affine().get_matrix()))
+            return Affine2D(_affine_matrix(self))
 
     def inverted(self):
         # docstring inherited
         return CompositeGenericTransform(
             self._b.inverted(), self._a.inverted())
+
+
+def _affine_matrix(trans):
+    """
+    ``trans.get_affine().get_matrix()``, without making the transforms in
+    between of a composite one.  Not to be modified.
+    """
+    cls = type(trans)
+    if cls is CompositeGenericTransform:
+        if not trans._b.is_affine:
+            return _affine_matrix(trans._b)
+        return np.dot(_affine_matrix(trans._b), _affine_matrix(trans._a))
+    elif cls is TransformWrapper:
+        return _affine_matrix(trans._child)
+    return trans.get_affine().get_matrix()
 
 
 class CompositeAffine2D(Affine2DBase):
@@ -2924,6 +2945,10 @@ class TransformedPatchPath(TransformedPath):
         super()._revalidate()
 
 
+_FLOATS = frozenset({float, np.float64})
+_SMALLEST_NORMAL = float(np.finfo(float).tiny)
+
+
 def _nonsingular(vmin, vmax, expander=0.001, tiny=1e-15, increasing=True):
     """
     Modify the endpoints of a range as needed to avoid singularities.
@@ -2952,7 +2977,9 @@ def _nonsingular(vmin, vmax, expander=0.001, tiny=1e-15, increasing=True):
         close to zero, it returns -*expander*, *expander*.
     """
 
-    if (not np.isfinite(vmin)) or (not np.isfinite(vmax)):
+    isfinite = (math.isfinite if type(vmin) in _FLOATS and type(vmax) in _FLOATS
+                else np.isfinite)
+    if (not isfinite(vmin)) or (not isfinite(vmax)):
         return -expander, expander
 
     swapped = False
@@ -2962,10 +2989,11 @@ def _nonsingular(vmin, vmax, expander=0.001, tiny=1e-15, increasing=True):
 
     # Expand vmin, vmax to float: if they were integer types, they can wrap
     # around in abs (abs(np.int8(-128)) == -128) and vmax - vmin can overflow.
-    vmin, vmax = map(float, [vmin, vmax])
+    vmin = float(vmin)
+    vmax = float(vmax)
 
     maxabsvalue = max(abs(vmin), abs(vmax))
-    if maxabsvalue < (1e6 / tiny) * np.finfo(float).tiny:
+    if maxabsvalue < (1e6 / tiny) * _SMALLEST_NORMAL:
         vmin = -expander
         vmax = expander
 

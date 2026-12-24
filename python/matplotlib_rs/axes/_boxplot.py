@@ -131,7 +131,7 @@ class _BoxplotArtists:
         a._h = handle
         # An independent callback registry is created on first use
         # (artist._LazyCallbacks).
-        del a._callbacks
+        a.__dict__.pop("_callbacks", None)
         a._remove_method = self.axes._children.remove
         a._rs_native_in = True
         a._rs_switch = self.switch
@@ -171,7 +171,7 @@ class _BoxplotArtists:
     def _template(self, prototype, line, switch, dead):
         """The attribute dict shared (by copy) by the copies of *prototype*."""
         d = prototype.__dict__.copy()
-        del d["_callbacks"]  # (each copy creates its own on first use)
+        d.pop("_callbacks", None)  # (each copy creates its own on first use)
         d["_remove_method"] = self.children.remove
         d["_rs_native_in"] = True
         d["_rs_switch"] = switch

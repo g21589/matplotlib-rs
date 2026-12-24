@@ -190,7 +190,7 @@ def rectangles(ax, left, bottom, width, height, facecolor, edgecolor,
         handles = r._h.copy_many_rects(x0[idx], y0[idx], x1[idx], y1[idx],
                                        1 if vertical else 0, sticky[idx])
         template = r.__dict__.copy()
-        del template["_callbacks"]  # (each copy creates its own on first use)
+        template.pop("_callbacks", None)  # (each copy creates its own on first use)
         template["_remove_method"] = remove
         template["_rs_native_in"] = True
         template["_rs_switch"] = switch
@@ -271,7 +271,7 @@ def _pending_bars(ax, prototypes, keys, styles, x0, y0, x1, y1, left, bottom, wi
         cols = {"_x0": _scalars(left), "_y0": _scalars(bottom), "_width": _scalars(width),
                 "_height": _scalars(height)}
         template = proto.__dict__.copy()
-        del template["_callbacks"]  # (each copy creates its own on first use)
+        template.pop("_callbacks", None)  # (each copy creates its own on first use)
         template["_remove_method"] = remove
         template["_rs_native_in"] = True
         template["_rs_switch"] = switch

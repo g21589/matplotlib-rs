@@ -11,19 +11,21 @@ Parts of this file are from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB).
 
 from contextlib import contextmanager, nullcontext
 import io
+from itertools import chain
 import math
 import os
 
 import numpy as np
 
 import matplotlib_rs as mpl
-from matplotlib_rs import _api, cbook, _mplrs, _png
+from matplotlib_rs import _api, artist, cbook, _mplrs, _png
 from matplotlib_rs.backend_bases import (
     _Backend, FigureCanvasBase, FigureManagerBase, RendererBase)
 from matplotlib_rs.font_manager import fontManager as _fontManager, get_font
 from matplotlib_rs.ft2font import LoadFlags, RenderMode
+from matplotlib_rs.colors import to_rgba
 from matplotlib_rs.path import Path
-from matplotlib_rs.transforms import Bbox, BboxBase
+from matplotlib_rs.transforms import Bbox, BboxBase, _affine_matrix
 
 
 def get_hinting_flag():
@@ -85,7 +87,7 @@ def _gc_dict(gc):
         d["cliprect"] = (float(x0), float(y0), float(x1), float(y1))
     tpath, tr = gc.get_clip_path()
     if tpath is not None:
-        d["clippath"] = (_vertices(tpath), _codes(tpath), _matrix(tr))
+        d["clippath"] = (_vertices(tpath), _codes(tpath), _matrix(tr), tpath.vertices)
     hp = gc.get_hatch_path()
     if hp is not None:
         hc = gc.get_hatch_color()
@@ -184,6 +186,111 @@ class RendererAgg(RendererBase):
         self._renderer.draw_path(
             _gc_dict(gc), _vertices(path), _codes(path), bool(path.should_simplify),
             float(path.simplify_threshold), _matrix(transform), _face(rgbFace))
+
+    def __init_subclass__(cls):
+        # (which may draw paths differently)
+        super().__init_subclass__()
+        cls._rs_draw_plain_line = None
+        cls._rs_draw_segment = None
+        cls._rs_draw_plain_patch = None
+
+    def _rs_draw_plain_line(self, line):
+        """
+        Draw what `.Line2D.draw` draws, for a solid line without markers (or
+        nothing for one without either): the same as with a graphics context.
+        Returns False, drawing nothing, for any other line.
+        """
+        path = line._path
+        if line._subslice or path is None or len(path.vertices) > 100:
+            return False
+        return self._rs_draw_solid(line, path.vertices, path)
+
+    def _rs_draw_segment(self, line, points):
+        """
+        `_rs_draw_plain_line` for a line whose data has not been made a path
+        yet, but is known to be the one or two *points*.
+        """
+        return line._drawstyle == 'default' and self._rs_draw_solid(line, points)
+
+    def _rs_draw_solid(self, line, vertices, path=None):
+        if ("draw_path" in self.__dict__  # (replaced, as while disabled)
+                or line._marker and line._markersize > 0
+                or line._path_effects or line._sketch is not None
+                or line._clipon and line._clippath is not None):
+            return False
+        linestyle = line._linestyle
+        if line._lineStyles[linestyle] == '_draw_nothing':
+            return True
+        offset, dashes = line._dash_pattern
+        if dashes is not None or linestyle != '-':
+            return False
+        transform = line.get_transform()
+        if not transform.is_affine:
+            return False
+        if len(vertices) > 1:  # (else there is nothing to stroke)
+            d = {
+                "linewidth": float(line._linewidth),
+                "alpha": 1.0,
+                "forced_alpha": False,
+                "rgb": tuple(map(float, to_rgba(line._color, line._alpha))),
+                "antialiased": bool(line._antialiased),
+                "capstyle": line._solidcapstyle.name,
+                "joinstyle": line._solidjoinstyle.name,
+                "dashes": (0.0 if offset is None else float(offset), None),
+                "snap": line.get_snap(),
+            }
+            if line._clipon and line.clipbox is not None:
+                (x0, y0), (x1, y1) = line.clipbox.get_points().tolist()
+                d["cliprect"] = (x0, y0, x1, y1)
+            matrix = np.ascontiguousarray(_affine_matrix(transform), dtype=float)
+            if path is None:
+                self._renderer.draw_path(
+                    d, np.array(vertices, dtype=float), None, False, 1 / 9, matrix, None)
+            else:
+                self._renderer.draw_path(
+                    d, _vertices(path), _codes(path), bool(path.should_simplify),
+                    float(path.simplify_threshold), matrix, None)
+        return True
+
+    def _rs_draw_plain_patch(self, patch, linewidth, draw_path_args_list):
+        """
+        Draw the paths `.Patch._draw_paths_with_artist_properties` is given,
+        for a patch with a solid edge and no hatch: the same as with a
+        graphics context.  Returns False, drawing nothing, for others.
+        """
+        if ("draw_path" in self.__dict__
+                or patch._hatch or patch._gapcolor is not None
+                or patch.get_path_effects()
+                or patch.get_sketch_params() is not None
+                or patch._clipon and patch._clippath is not None
+                or any(len(path.vertices) > 100 for path, *_ in draw_path_args_list)):
+            return False
+        offset, dashes = patch._dash_pattern if linewidth > 0 else (0, None)
+        if dashes is not None:
+            return False
+        alpha = patch._alpha
+        rgb = patch._edgecolor
+        if alpha is not None:
+            rgb = (*rgb[:3], alpha)
+        d = {
+            "linewidth": float(linewidth),
+            "alpha": 1.0 if alpha is None else float(alpha),
+            "forced_alpha": alpha is not None,
+            "rgb": tuple(map(float, rgb)),
+            "antialiased": bool(patch._antialiased),
+            "capstyle": patch._capstyle.name,
+            "joinstyle": patch._joinstyle.name,
+            "dashes": (0.0 if offset is None else float(offset), None),
+            "snap": patch.get_snap(),
+        }
+        if patch._clipon and patch.clipbox is not None:
+            (x0, y0), (x1, y1) = patch.clipbox.get_points().tolist()
+            d["cliprect"] = (x0, y0, x1, y1)
+        for path, transform, face in draw_path_args_list:
+            self._renderer.draw_path(
+                d, _vertices(path), _codes(path), bool(path.should_simplify),
+                float(path.simplify_threshold), _matrix(transform), _face(face))
+        return True
 
     def draw_markers(self, gc, marker_path, marker_trans, path, trans, rgbFace=None):
         # docstring inherited
@@ -428,6 +535,32 @@ class RendererAgg(RendererBase):
                 img[::-1])
 
 
+# Where the artists come from that draw the same each time.
+_REPEATED_ARTISTS = frozenset(f"matplotlib_rs.{name}" for name in (
+    "collections", "contour", "image", "legend", "lines", "patches", "quiver",
+    "table", "text", "axes._base_rs", "mpl_toolkits.mplot3d.art3d"))
+_REPEATED_AXES = frozenset(f"matplotlib_rs.{name}" for name in (
+    "axes._axes", "projections.geo", "projections.polar",
+    "mpl_toolkits.mplot3d.axes3d"))
+
+
+def _draws_repeat(fig):
+    """Whether *fig* only has artists that draw the same each time."""
+    if fig.subfigs:
+        return False
+    lists = [fig.artists, fig.lines, fig.patches, fig.texts, fig.images, fig.legends]
+    axes = [*fig._localaxes]
+    while axes:
+        ax = axes.pop()
+        if type(ax).__module__ not in _REPEATED_AXES:
+            return False
+        lists.append(list.__iter__(ax._children))  # (not making pending ones)
+        if ax.legend_ is not None:
+            lists.append([ax.legend_])
+        axes += ax.child_axes
+    return all(type(a).__module__ in _REPEATED_ARTISTS for a in chain(*lists))
+
+
 class FigureCanvasAgg(FigureCanvasBase):
     # docstring inherited
 
@@ -461,8 +594,36 @@ class FigureCanvasAgg(FigureCanvasBase):
         self._redraw_cache = bool(enabled)
         self._frame_revision = None
 
+    # What `draw` drew last on this canvas (see `_shows_figure`).
+    _drawn = None
+
+    def _what_is_drawn(self):
+        fig = self.figure
+        return (*self._current_frame(), self.get_width_height(physical=True),
+                fig.dpi, fig.get_facecolor(), fig.get_edgecolor())
+
+    def _shows_figure(self):
+        """
+        Whether another draw would only repeat the last one, given that
+        nothing but the figure's size, dpi and colors can have changed since:
+        so after `.Figure.savefig` drew the figure on this canvas as it is.
+        This is only said of figures of common artists: others may be drawn
+        differently the second time, or do something else on every draw.
+        """
+        fig = self.figure
+        return (self._drawn is not None
+                and type(self) is FigureCanvasAgg and fig.canvas is self
+                and type(fig).draw is mpl.figure.Figure.draw
+                and fig.get_layout_engine() is None
+                and not self.callbacks.callbacks.get("draw_event")
+                # (animated artists are only drawn when saving)
+                and not artist.Artist._any_animated
+                and self._drawn == self._what_is_drawn()
+                and _draws_repeat(fig))
+
     def draw(self):
         # docstring inherited
+        self._drawn = None
         cacheable = (self._redraw_cache and not self.is_saving()
                      and self.figure.canvas is self
                      and self.figure.get_layout_engine() is None
@@ -483,6 +644,7 @@ class FigureCanvasAgg(FigureCanvasBase):
             self.figure.draw(self.renderer)
             if cacheable and not self.figure.stale and not self.renderer._rs_disabled:
                 self._frame_revision = self._current_frame()
+            self._drawn = self._what_is_drawn()
             # A GUI class may be need to update a window using this draw, so
             # don't forget to call the superclass.
             super().draw()

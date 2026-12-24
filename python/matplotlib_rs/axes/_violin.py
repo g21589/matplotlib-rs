@@ -139,7 +139,9 @@ def bodies(ax, orientation, side, vpstats, positions, widths, facecolors,
                     or type(prototype._colorizer) is not mcolorizer.Colorizer):
                 return None
             d = prototype.__dict__.copy()
-            for key in ("_callbacks", "_colorizer", "_id_colorizer", "callbacks",
+            # (without "_callbacks" until something asks for them)
+            d.pop("_callbacks", None)
+            for key in ("_colorizer", "_id_colorizer", "callbacks",
                         "_paths", "_bbox"):
                 del d[key]
             d["_remove_method"] = ax._children.remove
@@ -158,7 +160,7 @@ def bodies(ax, orientation, side, vpstats, positions, widths, facecolors,
     children = ax._children
     rs = ax._rs
     Collection = mcoll.FillBetweenPolyCollection
-    Colorizer = mcolorizer.Colorizer
+    new_colorizer = mcolorizer._DefaultColorizer.new
     CallbackRegistry = cbook.CallbackRegistry
     out = []
     points = []
@@ -169,11 +171,15 @@ def bodies(ax, orientation, side, vpstats, positions, widths, facecolors,
         for k in mutable:
             d[k] = _copied(d[k])
         # (as ColorizingArtist.__init__ and _ScalarMappable.__init__)
-        d["_colorizer"] = Colorizer(None, None)
         d["callbacks"] = CallbackRegistry(signals=["changed"])
         d["_label"] = f"_child{len(children)}"
         c.__dict__ = d
-        d["_id_colorizer"] = d["_colorizer"].callbacks.connect('changed', c.changed)
+        late = new_colorizer()
+        if type(late) is mcolorizer.Colorizer:
+            d["_colorizer"] = late
+            d["_id_colorizer"] = late.callbacks.connect('changed', c.changed)
+        else:
+            d["_rs_late_colorizer"] = late
         c.set_verts(c._make_verts(coords, x1, x2, None))
         list.append(children, c)
         rs.add_child_raw(c)

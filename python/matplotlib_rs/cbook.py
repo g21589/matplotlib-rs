@@ -414,9 +414,12 @@ class CallbackRegistry:
         All of the functions registered to receive callbacks on *s* will be
         called with ``*args`` and ``**kwargs``.
         """
-        if self._signals is not None:
+        if self._signals is not None and s not in self._signals:
             _api.check_in_list(self._signals, signal=s)
-        for ref in list(self.callbacks.get(s, {}).values()):
+        callbacks = self.callbacks.get(s)
+        if not callbacks:
+            return
+        for ref in list(callbacks.values()):
             func = ref()
             if func is not None:
                 try:

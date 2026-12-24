@@ -1,6 +1,7 @@
 # Vendored from matplotlib 3.11 (see licenses/LICENSE_MATPLOTLIB), adapted for matplotlib_rs.
 from collections import namedtuple
 import contextlib
+from enum import Enum
 from functools import cache, reduce, wraps
 import inspect
 from inspect import Signature, Parameter
@@ -109,7 +110,85 @@ def _stale_axes_callback(self, val):
         self.axes.stale = val
 
 
+def _stale_figure_callback(self, val):
+    if (fig := self.get_figure(root=False)) is not None:
+        fig.stale = val
+
+
+def _is_known_stale(axes):
+    """
+    Whether *axes* and its figure are stale already, and would do nothing if
+    they were made stale once more.
+    """
+    a = axes.__dict__
+    if (not a["_stale"] or a["stale_callback"] is not _stale_figure_callback
+            or "_h" in a or a["_animated"] or type(axes).stale is not Artist.stale):
+        return False
+    figure = a["_parent_figure"]
+    if figure is None:
+        return False
+    f = figure.__dict__
+    return (f["_stale"] and "_h" not in f and type(figure).stale is Artist.stale
+            and (f["stale_callback"] is None
+                 # (pyplot's callback)
+                 or getattr(f["stale_callback"], "_rs_if_interactive", False)
+                 and not dict.__getitem__(mpl.rcParams, "interactive")))
+
+
 _XYPair = namedtuple("_XYPair", "x y")
+
+
+class _MadeStates:
+    """
+    The states a constructor has given artists by its arguments, to be given
+    again for the same ones as long as no rcParam changes.
+
+    Only for arguments that are strings, numbers or None, and for states made
+    of values that are never modified in place.
+    """
+    _plain = frozenset({str, float, int, bool, type(None)})
+
+    def __init__(self):
+        self._kept = {}
+
+    def key(self, *args):
+        """What stands for *args*; None if they can't be told apart by it."""
+        types = [*map(type, args)]
+        return (*args, *types) if self._plain.issuperset(types) else None
+
+    def get(self, key):
+        """The state kept for *key*, not to be modified, or None."""
+        kept = self._kept.get(key)
+        if kept is not None and kept[0] is mpl._rc_token():
+            return kept[1]
+        return None
+
+    def keep(self, key, artist):
+        """Keep the state *artist* has now (all but its Rust handle)."""
+        state = artist.__dict__.copy()
+        state.pop("_h", None)
+        if "_callbacks" in state:
+            return
+        self._keep(key, state)
+
+    def keep_new(self, key, artist, before):
+        """
+        Keep what *artist* has now besides the attributes named *before*, as
+        `get` gives it: the values and the names of the arrays and lists
+        among them, to be copied for each artist.
+        """
+        state = {k: v for k, v in artist.__dict__.items() if k not in before}
+        copied = [k for k, v in state.items() if type(v) in (list, np.ndarray)]
+        if all(k in copied or type(v) in self._plain or type(v) is tuple
+               or isinstance(v, Enum) for k, v in state.items()):
+            copies = {id(state[k]): state[k].copy() for k in copied}
+            state.update((k, copies[id(state[k])]) for k in copied)
+            self._keep(key, (state, copied))
+
+    def _keep(self, key, state):
+        if len(self._kept) >= 64:
+            self._kept.clear()
+        self._kept[key] = (mpl._rc_token(), state)
 
 
 class _DirtyArtists:
@@ -449,11 +528,15 @@ class _RsOwned:
         self._rs_refresh()
         return self
 
-    def _rs_refresh(self):
-        """Re-read the Rust state (after pushing pending Python changes)."""
+    def _rs_push(self):
+        """Push pending Python changes."""
         if self in _DIRTY:
             _DIRTY.discard(self)
             self._rs_sync()
+
+    def _rs_refresh(self):
+        """Re-read the Rust state (after pushing pending Python changes)."""
+        self._rs_push()
         h = self.__dict__.pop("_h")
         try:
             # skip re-reading a Rust object that has not changed (nor what
@@ -599,12 +682,25 @@ def _rs_axes_patch_clipbox(rect):
     from then on are clipped to the new rectangle, as in matplotlib.
     """
     trf = _rs_axes_patch_transform(rect)
-    box = TransformedBbox(Bbox.unit(), trf)
     kept = rect.__dict__.get("_rs_clip_transform")
+    if kept is not None and kept[2] is trf:
+        # A copy of the last one: vector backends take artists with the same
+        # box as clipped alike, those with other boxes as clipped anew.
+        made = rect.__dict__.get("_rs_clip_box")
+        if made is not None and made._transform is trf:
+            box = TransformedBbox.__new__(TransformedBbox)
+            box.__dict__.update(made.__dict__)
+            box._parents = {}
+            if not made._live:
+                box.set_children(made._bbox, trf)
+            return box
+    box = TransformedBbox(Bbox.unit(), trf)
     # (key: the bounds, angle, rotation point and aspect ratio correction)
     if (kept is not None and kept[2] is trf and kept[0][:5] == (0, 0, 1, 1, 0)
             and kept[0][6] == 1 and getattr(kept[1], "_rs_spec", None) == "axes"):
         box._rs_clip_spec = "axes"
+    if kept is not None and kept[2] is trf:
+        rect._rs_clip_box = box
     return box
 
 
@@ -626,6 +722,8 @@ class Artist:
     """
 
     zorder = 0
+    # whether any artist has ever been animated
+    _any_animated = False
 
     def __init_subclass__(cls):
 
@@ -724,13 +822,15 @@ Supported properties are
         self._agg_filter = None
         # Normally, artist classes need to be queried for mouseover info if and
         # only if they override get_cursor_data.
-        self._mouseover = type(self).get_cursor_data != Artist.get_cursor_data
-        self._callbacks = cbook.CallbackRegistry(signals=["pchanged"])
-        try:
-            self.axes = None
-        except AttributeError:
-            # Handle self.axes as a read-only property, as in Figure.
-            pass
+        cls = type(self)
+        self._mouseover = cls.get_cursor_data != Artist.get_cursor_data
+        # (_callbacks is made on first use, see `_LazyCallbacks`)
+        if cls.axes is not Artist.axes:
+            try:
+                self.axes = None
+            except AttributeError:
+                # Handle self.axes as a read-only property, as in Figure.
+                pass
         self._remove_method = None
         self._url = None
         self._gid = None
@@ -743,8 +843,7 @@ Supported properties are
 
     # -- matplotlib_rs: mirror properties into the Rust artist -------------
     _h = None  # the Rust handle (set by subclasses)
-    # Artists cloned without a callback registry (boxplot's, see
-    # axes/_boxplot.py) create theirs on first use.
+    # The callback registry of an artist is created on first use.
     _callbacks = _LazyCallbacks()
 
     def _rs_props(self):
@@ -892,24 +991,26 @@ Supported properties are
     @stale.setter
     def stale(self, val):
         self._stale = val
-        if val:
-            d = self.__dict__
-            h = d.get("_h")
-            # (not an artist never handed to the Rust model, e.g. of an
-            # Axes drawn by Python: `_sync_dirty` skips those)
-            if h is not None and ("_rs_switch" in d or "_rs_native_in" in d
-                                  or type(h) not in _PLAIN_HANDLE_TYPES
-                                  or isinstance(self, _RsOwned)):
-                _DIRTY.add(self)
+        if not val:
+            return
+        d = self.__dict__
+        h = d.get("_h")
+        # (not an artist never handed to the Rust model, e.g. of an
+        # Axes drawn by Python: `_sync_dirty` skips those)
+        if h is not None and ("_rs_switch" in d or "_rs_native_in" in d
+                              or type(h) not in _PLAIN_HANDLE_TYPES
+                              or isinstance(self, _RsOwned)):
+            _DIRTY.add(self)
 
         # if the artist is animated it does not take normal part in the
         # draw stack and is not expected to be drawn as part of the normal
         # draw loop (when not saving) so do not propagate this change
-        if self._animated:
-            return
-
-        if val and self.stale_callback is not None:
-            self.stale_callback(self, val)
+        callback = self.stale_callback
+        if callback is not None and not self._animated:
+            if (callback is _stale_axes_callback and self._axes
+                    and _is_known_stale(self._axes)):
+                return
+            callback(self, val)
 
     def get_window_extent(self, renderer=None):
         """
@@ -1028,7 +1129,10 @@ Supported properties are
         add_callback
         remove_callback
         """
-        self._callbacks.process("pchanged")
+        # (no registry made yet: nothing is connected)
+        callbacks = self.__dict__.get("_callbacks")
+        if callbacks is not None:
+            callbacks.process("pchanged")
 
     def is_transform_set(self):
         """
@@ -1716,6 +1820,8 @@ Supported properties are
         b : bool
         """
         if self._animated != b:
+            if b:
+                Artist._any_animated = True
             self._animated = b
             self.pchanged()
             if self.__dict__.get("_h") is not None:

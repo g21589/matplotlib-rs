@@ -132,9 +132,17 @@ def check_isinstance(types, /, **kwargs):
     >>> _api.check_isinstance((SomeClass, None), arg=arg)
     """
     none_type = type(None)
-    types = ((types,) if isinstance(types, type) else
-             (none_type,) if types is None else
-             tuple(none_type if tp is None else tp for tp in types))
+    if isinstance(types, type):
+        types = (types,)
+    elif types is None:
+        types = (none_type,)
+    else:
+        types = tuple([none_type if tp is None else tp for tp in types])
+    for v in kwargs.values():
+        if not isinstance(v, types):
+            break
+    else:
+        return
 
     def type_name(tp):
         return ("None" if tp is none_type

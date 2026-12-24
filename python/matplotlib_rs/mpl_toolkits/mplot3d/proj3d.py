@@ -5,7 +5,7 @@ Various transforms used for by the 3D code
 
 import numpy as np
 
-from matplotlib_rs import _api
+from matplotlib_rs import _api, scale as mscale
 
 
 def world_transformation(xmin, xmax,
@@ -132,6 +132,15 @@ def _ortho_transformation(zfront, zback):
     return proj_matrix
 
 
+def _is_linear(axes):
+    """
+    Whether the scales of *axes* are linear, so that all finite coordinates
+    are valid and none is transformed.
+    """
+    return (type(axes.xaxis._scale) is type(axes.yaxis._scale)
+            is type(axes.zaxis._scale) is mscale.LinearScale)
+
+
 def _apply_scale_transforms(xs, ys, zs, axes):
     """
     Apply axis scale transforms to 3D coordinates.
@@ -179,9 +188,13 @@ def _scale_proj_transform_vectors(vecs, axes):
         The 3D axes (used for scale transforms and projection matrix).
     """
     result_shape = vecs.shape
-    xs, ys, zs = _apply_scale_transforms(
-        vecs[..., 0], vecs[..., 1], vecs[..., 2], axes)
-    vec = _vec_pad_ones(xs.ravel(), ys.ravel(), zs.ravel())
+    if type(vecs) is np.ndarray and vecs.dtype == float and _is_linear(axes):
+        vec = np.ones((4, vecs.size // 3))
+        vec[:3] = vecs.reshape(-1, 3).T
+    else:
+        xs, ys, zs = _apply_scale_transforms(
+            vecs[..., 0], vecs[..., 1], vecs[..., 2], axes)
+        vec = _vec_pad_ones(xs.ravel(), ys.ravel(), zs.ravel())
     product = np.dot(axes.M, vec)
     tvecs = product[:3] / product[3]
     return tvecs.T.reshape(result_shape)

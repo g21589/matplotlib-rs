@@ -1,6 +1,7 @@
 //! Python bindings (PyO3).
 
 pub mod api;
+pub mod arrow;
 pub mod codecs;
 pub mod collections;
 pub mod contour;
@@ -16,6 +17,7 @@ pub mod lowlevel;
 pub mod mathtext;
 pub mod model;
 pub mod pathmod;
+pub mod stream;
 pub mod tri;
 
 use pyo3::prelude::*;
@@ -29,6 +31,8 @@ fn _mplrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pathmod::register(m)?;
     image::register(m)?;
     tri::register(m)?;
+    stream::register(m)?;
+    arrow::register(m)?;
     kiwi::register(m)?;
     contour::register(m)?;
     foreign::register(m)?;

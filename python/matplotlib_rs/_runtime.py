@@ -621,7 +621,7 @@ class RcParams(MutableMapping, dict):
             if val is rcsetup._auto_backend_sentinel:
                 from . import pyplot as plt
                 plt.switch_backend(rcsetup._auto_backend_sentinel)
-        return self._get(key)
+        return dict.__getitem__(self, key)
 
     def _get_backend_or_none(self):
         """Get the requested backend, if any, without triggering resolution."""
@@ -1114,6 +1114,36 @@ def is_interactive():
     return rcParams['interactive']
 
 
+# What `_rc_token` saw last: the values, copies of those that are lists (which
+# may be modified in place) by their index, and the token.
+_rc_seen = None
+
+
+def _rc_token():
+    """
+    An object that is the same one for as long as no rcParam changes.
+    """
+    global _rc_seen
+    values = [*dict.values(rcParams)]
+    if _rc_seen is not None:
+        seen, lists, token = _rc_seen
+        try:
+            same = values == seen
+        except ValueError:  # (property cycles of arrays)
+            same = False
+        if same:
+            for i, copied in lists:
+                if values[i] != copied:
+                    break
+            else:
+                return token
+    token = object()
+    _rc_seen = (values,
+                [(i, v.copy()) for i, v in enumerate(values) if type(v) is list],
+                token)
+    return token
+
+
 def _val_or_rc(val, *rc_names):
     """
     If *val* is None, the first not-None value in ``mpl.rcParams[rc_names[i]]``.
@@ -1122,10 +1152,11 @@ def _val_or_rc(val, *rc_names):
     if val is not None:
         return val
 
-    for rc_name in rc_names[:-1]:
-        if rcParams[rc_name] is not None:
-            return rcParams[rc_name]
-    return rcParams[rc_names[-1]]
+    for rc_name in rc_names:
+        val = rcParams[rc_name]
+        if val is not None:
+            break
+    return val
 
 
 def _init_tests():

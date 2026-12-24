@@ -3,11 +3,12 @@
 //! Each row is filtered with the filter type whose output has the smallest
 //! sum of absolute (signed byte) values, the heuristic of libpng and Pillow.
 //! The filtered rows are deflated by zlib-rs in strips of about
-//! [`STRIP_BYTES`]: every strip is primed with the 32 KiB of filtered data
-//! before it and ends on a byte boundary (a sync flush), so the compressed
-//! strips concatenate into one zlib stream, as in pigz.  Strips are filtered
-//! and compressed on several threads; their boundaries depend only on the
-//! image size, so the file is the same whatever the number of threads.
+//! [`STRIP_BYTES`], less for small images: every strip is primed with the
+//! 32 KiB of filtered data before it and ends on a byte boundary (a sync
+//! flush), so the compressed strips concatenate into one zlib stream, as in
+//! pigz.  Strips are filtered and compressed on several threads; their
+//! boundaries depend only on the image size, so the file is the same whatever
+//! the number of threads.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -19,6 +20,12 @@ pub const DEFAULT_LEVEL: u8 = 6;
 
 /// Target amount of filtered data per independently compressed strip.
 pub const STRIP_BYTES: usize = 256 * 1024;
+
+/// Images smaller than `SMALL_STRIPS` full strips are cut into that many
+/// smaller ones, of at least `MIN_STRIP_BYTES`, so that they are compressed
+/// in parallel too.
+const SMALL_STRIPS: usize = 8;
+const MIN_STRIP_BYTES: usize = 24 * 1024;
 
 /// The deflate window: how much data before a strip primes its compressor.
 const WINDOW: usize = 32 * 1024;
@@ -336,7 +343,12 @@ fn compress_strips(
     threads: usize,
 ) -> Result<Vec<Strip>, String> {
     let height = image.height;
-    let rows_per_strip = (STRIP_BYTES / (image.stride + 1)).max(1);
+    let row = image.stride + 1;
+    let rows_per_strip = if row * height < SMALL_STRIPS * STRIP_BYTES {
+        height.div_ceil(SMALL_STRIPS).max(MIN_STRIP_BYTES.div_ceil(row))
+    } else {
+        (STRIP_BYTES / row).max(1)
+    };
     let n = height.div_ceil(rows_per_strip);
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Result<Strip, String>>>> = Mutex::new((0..n).map(|_| None).collect());

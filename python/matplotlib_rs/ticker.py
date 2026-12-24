@@ -131,6 +131,7 @@ and minor ticks. See the :mod:`matplotlib.dates` module for more information
 and examples of using date locators and formatters.
 """
 
+import functools
 import itertools
 import logging
 import math
@@ -454,6 +455,18 @@ class StrMethodFormatter(Formatter):
         return _UnicodeMinusFormat().format(self.fmt, x=x, pos=pos)
 
 
+def _font_may_be_cmr10():
+    """Whether cmr10 is among the families of :rc:`font.family`."""
+    from matplotlib_rs import font_manager
+    for family in mpl.rcParams["font.family"]:
+        family = family.lower()
+        names = (font_manager.FontManager._expand_aliases(family)
+                 if family in font_manager.font_family_aliases else [family])
+        if any(name.lower() == "cmr10" for name in names):
+            return True
+    return False
+
+
 class ScalarFormatter(Formatter):
     """
     Format tick values as a number.
@@ -644,7 +657,7 @@ class ScalarFormatter(Formatter):
         """
         if val is None:
             self._useMathText = mpl.rcParams['axes.formatter.use_mathtext']
-            if self._useMathText is False:
+            if self._useMathText is False and _font_may_be_cmr10():
                 try:
                     from matplotlib_rs import font_manager
                     ufont = font_manager.findfont(
@@ -2109,6 +2122,13 @@ class _Edge_integer:
         return d + 1
 
 
+@functools.lru_cache
+def _max_n_steps(steps):
+    """The steps of a `MaxNLocator`, validated, and its extended ones."""
+    steps = MaxNLocator._validate_steps(steps)
+    return steps, MaxNLocator._staircase(steps)
+
+
 class MaxNLocator(Locator):
     """
     Place evenly spaced ticks, with a cap on the total number of ticks.
@@ -2216,11 +2236,17 @@ class MaxNLocator(Locator):
             self._min_n_ticks = max(1, kwargs.pop('min_n_ticks'))
         if 'steps' in kwargs:
             steps = kwargs.pop('steps')
-            if steps is None:
-                self._steps = np.array([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10])
+            if (type(steps) is list and len(steps) <= 10
+                    and type(self)._validate_steps is MaxNLocator._validate_steps
+                    and type(self)._staircase is MaxNLocator._staircase
+                    and all(type(step) in (int, float) for step in steps)):
+                self._steps, self._extended_steps = _max_n_steps(tuple(steps))
             else:
-                self._steps = self._validate_steps(steps)
-            self._extended_steps = self._staircase(self._steps)
+                if steps is None:
+                    self._steps = np.array([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10])
+                else:
+                    self._steps = self._validate_steps(steps)
+                self._extended_steps = self._staircase(self._steps)
         if 'integer' in kwargs:
             self._integer = kwargs.pop('integer')
         if kwargs:
@@ -2242,6 +2268,9 @@ class MaxNLocator(Locator):
         else:
             nbins = self._nbins
 
+        if (type(vmin) is type(vmax) is float and not self._integer
+                and mpl.rcParams['axes.autolimit_mode'] != 'round_numbers'):
+            return self._raw_float_ticks(vmin, vmax, int(nbins))
         scale, offset = scale_range(vmin, vmax, nbins)
         _vmin = vmin - offset
         _vmax = vmax - offset
@@ -2290,6 +2319,34 @@ class MaxNLocator(Locator):
             high = edge.ge(_vmax - best_vmin)
             ticks = np.arange(low, high + 1) * step + best_vmin
             # Count only the ticks that will be displayed.
+            nticks = ((ticks <= _vmax) & (ticks >= _vmin)).sum()
+            if nticks >= self._min_n_ticks:
+                break
+        return ticks + offset
+
+    def _raw_float_ticks(self, vmin, vmax, nbins):
+        """
+        The rest of `_raw_ticks` where there is no need for integers or round
+        limits, with floats instead of small arrays.
+        """
+        scale, offset = scale_range(vmin, vmax, nbins)
+        _vmin = vmin - offset
+        _vmax = vmax - offset
+        steps = [step * scale for step in self._extended_steps.tolist()]
+        raw_step = (_vmax - _vmin) / nbins
+        if hasattr(self.axis, "axes") and self.axis.axes.name == '3d':
+            raw_step = raw_step * 23/24  # (see _raw_ticks)
+        istep = len(steps) - 1
+        for i, step in enumerate(steps):
+            if step >= raw_step:
+                istep = i
+                break
+        for step in steps[istep::-1]:
+            best_vmin = (_vmin // step) * step
+            edge = _Edge_integer(step, offset)
+            low = edge.le(_vmin - best_vmin)
+            high = edge.ge(_vmax - best_vmin)
+            ticks = np.arange(low, high + 1) * step + best_vmin
             nticks = ((ticks <= _vmax) & (ticks >= _vmin)).sum()
             if nticks >= self._min_n_ticks:
                 break

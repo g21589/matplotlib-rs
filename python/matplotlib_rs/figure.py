@@ -40,7 +40,7 @@ import numpy as np
 import matplotlib_rs as mpl
 from matplotlib_rs import _blocking_input, backend_bases, _docstring, projections
 from matplotlib_rs.artist import (
-    Artist, allow_rasterization, _finalize_rasterization)
+    Artist, allow_rasterization, _finalize_rasterization, _stale_figure_callback)
 from matplotlib_rs.backend_bases import (
     DrawEvent, FigureCanvasBase, NonGuiException, MouseButton, _get_renderer)
 import matplotlib_rs._api as _api
@@ -61,11 +61,6 @@ from matplotlib_rs.transforms import (Affine2D, Bbox, BboxTransformTo,
                                    TransformedBbox)
 
 _log = logging.getLogger(__name__)
-
-
-def _stale_figure_callback(self, val):
-    if (fig := self.get_figure(root=False)) is not None:
-        fig.stale = val
 
 
 class _AxesStack:

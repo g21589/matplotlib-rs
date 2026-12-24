@@ -16,7 +16,7 @@ use std::sync::Arc;
 use pyo3::exceptions::PyRuntimeError;
 
 use crate::backend::path_converters::SnapMode;
-use crate::backend::renderer_agg::{ClipPath, Dashes, Gc, Hatch, MplPath, QuadMesh, RendererAgg};
+use crate::backend::renderer_agg::{ClipId, ClipPath, Dashes, Gc, Hatch, MplPath, QuadMesh, RendererAgg};
 use crate::mpl::artist::GcState;
 use crate::mpl::renderer::{GlyphDraw, Renderer};
 use crate::mpl::transforms::Bbox;
@@ -107,6 +107,12 @@ fn rgba_from(obj: &Bound<'_, PyAny>) -> PyResult<Rgba> {
     }
 }
 
+/// What the renderer tells clip paths from each other by, as Matplotlib's Agg
+/// does: their array of vertices.
+pub fn clip_id(vertices: &Bound<'_, PyAny>) -> ClipId {
+    ClipId::new(vertices.as_ptr() as usize, std::sync::Arc::new(vertices.clone().unbind()))
+}
+
 fn gc_from(d: &Bound<'_, PyDict>) -> PyResult<Gc> {
     let mut gc = Gc::default();
     if let Some(v) = d.get_item("linewidth")? {
@@ -167,10 +173,14 @@ fn gc_from(d: &Bound<'_, PyDict>) -> PyResult<Gc> {
     }
     if let Some(v) = d.get_item("clippath")? {
         if !v.is_none() {
-            let (verts, codes, trans): (PyReadonlyArray2<f64>, Option<PyReadonlyArray1<u8>>, PyReadonlyArray2<f64>) =
-                v.extract()?;
+            // (vertices, codes, matrix[, the vertices of the Path itself])
+            let v = v.cast::<PyTuple>()?;
+            let verts: PyReadonlyArray2<f64> = v.get_item(0)?.extract()?;
+            let codes: Option<PyReadonlyArray1<u8>> = v.get_item(1)?.extract()?;
+            let trans: PyReadonlyArray2<f64> = v.get_item(2)?.extract()?;
+            let id = if v.len() > 3 { Some(clip_id(&v.get_item(3)?)) } else { None };
             let p = path_from(&verts, codes.as_ref(), false, 1.0 / 9.0)?;
-            gc.clippath = Some(ClipPath { path: std::sync::Arc::new(p), trans: trans_from(&trans)? });
+            gc.clippath = Some(ClipPath { path: std::sync::Arc::new(p), trans: trans_from(&trans)?, id });
         }
     }
     if let Some(v) = d.get_item("hatch")? {
@@ -444,17 +454,28 @@ impl PyRendererAgg {
                 })
                 .collect::<PyResult<_>>()?
         } else {
+            // Line segments (n, 2, 2), or closed polygons (n, m, 2) that end
+            // with their first point again (m > 2).
             // Share one vertex allocation across the collection. Keep the
             // usual path pipeline (including NaN, snap and dash handling).
-            let segments: PyReadonlyArray3<f64> = paths.extract()?;
-            let a = segments.as_array();
-            if a.shape()[1..] != [2, 2] {
-                return Err(PyValueError::new_err("expected (n, 2, 2) line segments"));
+            let packed: PyReadonlyArray3<f64> = paths.extract()?;
+            let a = packed.as_array();
+            let m = a.shape()[1];
+            if m < 2 || a.shape()[2] != 2 {
+                return Err(PyValueError::new_err("expected (n, m, 2) line segments or polygons"));
             }
             let verts = crate::backend::renderer_agg::Verts::from(
-                segments.as_slice()?.chunks_exact(2).map(|p| [p[0], p[1]]).collect::<Vec<_>>(),
+                packed.as_slice()?.chunks_exact(2).map(|p| [p[0], p[1]]).collect::<Vec<_>>(),
             );
-            (0..a.shape()[0]).map(|i| MplPath::new(verts.slice(2 * i..2 * i + 2), None)).collect()
+            let codes = (m > 2).then(|| {
+                let mut codes = vec![2u8; m]; // LINETO
+                codes[0] = 1; // MOVETO
+                codes[m - 1] = 79; // CLOSEPOLY
+                codes
+            });
+            (0..a.shape()[0])
+                .map(|i| MplPath::new(verts.slice(m * i..m * (i + 1)), codes.clone()))
+                .collect()
         };
         let t = transforms.as_array();
         let transforms: Vec<TransAffine> = if t.shape()[0] == 0 || t.len() == 0 {
