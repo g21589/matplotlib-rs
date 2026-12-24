@@ -3,6 +3,7 @@ r"""
 Patches are `.Artist`\s with a face color and an edge color.
 """
 
+import copy
 import functools
 import inspect
 import math
@@ -25,6 +26,23 @@ from .bezier import (
     split_bezier_intersecting_with_closedpath, split_path_inout)
 from .path import Path
 from ._enums import JoinStyle, CapStyle
+
+# What `Patch.__init__` gives before it looks at other properties.
+_made_patches = artist._MadeStates()
+
+
+@functools.lru_cache(256)
+def _inits_as_patch(cls):
+    """
+    Whether nothing that ``Patch.__init__`` does before it looks at other
+    properties is done in another way for a new instance of *cls*.
+    """
+    names = ("set_color", "set_edgecolor", "set_facecolor", "set_hatchcolor",
+             "_set_edgecolor", "_set_facecolor", "_set_hatchcolor",
+             "set_linestyle", "set_linewidth", "set_antialiased", "set_hatch",
+             "set_capstyle", "set_joinstyle", "set_edgegapcolor",
+             "get_cursor_data", "stale", "axes", "__setattr__")
+    return all(getattr(cls, name) is getattr(Patch, name) for name in names)
 
 
 @_docstring.interpd
@@ -67,7 +85,24 @@ class Patch(artist.Artist):
 
         %(Patch:kwdoc)s
         """
+        key = None
+        # (some hatches, and *color* besides another color, give warnings)
+        if (hatch is None
+                and (color is None or edgecolor is None and facecolor is None)
+                and not self.__dict__ and _inits_as_patch(type(self))):
+            key = _made_patches.key(
+                self._edge_default, edgecolor, facecolor, color, linewidth,
+                linestyle, antialiased, fill, capstyle, joinstyle,
+                hatchcolor, edgegapcolor)
         self._h = _mplrs.Patch("generic", [], None, None)
+        if key is not None:
+            made = _made_patches.get(key)
+            if made is not None:
+                self.__dict__.update(made)
+                self.stale = True
+                if kwargs:
+                    self._internal_update(kwargs)
+                return
         super().__init__()
 
         if linestyle is None:
@@ -104,6 +139,8 @@ class Patch(artist.Artist):
         self.set_edgegapcolor(edgegapcolor)
 
         self.stale = True
+        if key is not None:
+            _made_patches.keep(key, self)
         if len(kwargs):
             self._internal_update(kwargs)
 
@@ -731,12 +768,18 @@ class Patch(artist.Artist):
         *draw_path_args* in *draw_path_args_list*.
         """
 
-        renderer.open_group('patch', self.get_gid())
-        gc = renderer.new_gc()
-
         lw = self._linewidth
         if self._edgecolor[3] == 0 or self._linestyle == 'None':
             lw = 0
+
+        draw_plain = getattr(renderer, "_rs_draw_plain_patch", None)
+        if draw_plain is not None and draw_plain(self, lw, draw_path_args_list):
+            self.stale = False
+            return
+
+        renderer.open_group('patch', self.get_gid())
+        gc = renderer.new_gc()
+
         gc.set_linewidth(lw)
         gc.set_capstyle(self._capstyle)
         gc.set_joinstyle(self._joinstyle)
@@ -809,9 +852,10 @@ class Patch(artist.Artist):
 
     def _convert_xy_units(self, xy):
         """Convert x and y units for a tuple (x, y)."""
-        x = self.convert_xunits(xy[0])
-        y = self.convert_yunits(xy[1])
-        return x, y
+        x, y = xy[0], xy[1]
+        if type(x) in transforms._FLOATS and type(y) in transforms._FLOATS:
+            return x, y  # (as the axes convert plain numbers)
+        return self.convert_xunits(x), self.convert_yunits(y)
 
 
 class Shadow(Patch):
@@ -4349,6 +4393,12 @@ class FancyBboxPatch(Patch):
                                            self._width, self._height)
 
 
+# The arrow styles of a curve that may have a head at its ends, but no bracket.
+_CURVES_WITH_HEADS = frozenset({
+    ArrowStyle.Curve, ArrowStyle.CurveA, ArrowStyle.CurveB, ArrowStyle.CurveAB,
+    ArrowStyle.CurveFilledA, ArrowStyle.CurveFilledB, ArrowStyle.CurveFilledAB})
+
+
 class FancyArrowPatch(Patch):
     """
     A fancy arrow patch.
@@ -4684,6 +4734,56 @@ default: 'arc3'
             _path = Path.make_compound_path(*_path)
         return self.get_transform().inverted().transform_path(_path)
 
+    def _rs_path_in_displaycoord(self, posA, posB):
+        """
+        What `_get_path_in_displaycoord` returns, from the Rust core, for a
+        plain curve with or without heads; None for other styles.
+        """
+        style = self._rs_plain_style()
+        if style is None:
+            return None
+        try:
+            parts = _mplrs.arrow_paths(posA.tolist(), posB.tolist(), *style)
+        except (TypeError, ValueError):
+            return None
+        if parts is None:
+            return None
+        return ([Path._from_few_points(vertices, codes) for vertices, codes, _ in parts],
+                [filled for *_, filled in parts])
+
+    def _rs_plain_style(self):
+        """
+        What the Rust core needs to know of the styles of an arrow that is a
+        plain curve with or without heads; None for others.
+        """
+        connection, arrow = self.get_connectionstyle(), self.get_arrowstyle()
+        if (type(connection) is not ConnectionStyle.Arc3
+                or type(arrow) not in _CURVES_WITH_HEADS
+                or self.patchA is not None or self.patchB is not None
+                or arrow._beginarrow_bracket or arrow._endarrow_bracket):
+            return None
+        dpi_cor = self._dpi_cor
+        return (connection.rad, (self.shrinkA * dpi_cor, self.shrinkB * dpi_cor),
+                (arrow.head_length, arrow.head_width),
+                self.get_mutation_scale() * dpi_cor,
+                self.get_linewidth() * dpi_cor, self.get_mutation_aspect(),
+                (arrow.fillbegin if arrow._beginarrow_head else None,
+                 arrow.fillend if arrow._endarrow_head else None))
+
+    def _rs_moved(self, posA, posB):
+        """
+        An arrow made as this one, which was just made, but from *posA* to
+        *posB*.
+        """
+        arrow = object.__new__(type(self))
+        arrow.__dict__.update(self.__dict__)
+        arrow._h = _mplrs.Patch("generic", [], None, None)
+        arrow._posA_posB = [posA, posB]
+        arrow._connector = copy.copy(self._connector)
+        arrow._arrow_transmuter = copy.copy(self._arrow_transmuter)
+        arrow.stale = True
+        return arrow
+
     def _get_path_in_displaycoord(self):
         """Return the mutated path of the arrow in display coordinates."""
         dpi_cor = self._dpi_cor
@@ -4692,6 +4792,9 @@ default: 'arc3'
             posA = self._convert_xy_units(self._posA_posB[0])
             posB = self._convert_xy_units(self._posA_posB[1])
             (posA, posB) = self.get_transform().transform((posA, posB))
+            made = self._rs_path_in_displaycoord(posA, posB)
+            if made is not None:
+                return made
             _path = self.get_connectionstyle()(posA, posB,
                                                patchA=self.patchA,
                                                patchB=self.patchB,
@@ -4729,6 +4832,35 @@ default: 'arc3'
             renderer,
             [(p, affine, self._facecolor if f and self._facecolor[3] else None)
              for p, f in zip(path, fillable)])
+
+
+def _plain_arrow_paths(arrows, transform):
+    """
+    The paths of *arrows*, `FancyArrowPatch`\es between points of floats that
+    all have the affine transform *transform*: a list of what their
+    ``get_path`` returns and a list of these paths transformed by
+    *transform*.  None if the Rust core doesn't compute them.
+    """
+    if not transform.is_affine:
+        return None
+    to_display = transforms._affine_matrix(transform)
+    to_data = transforms._affine_matrix(transform.inverted())
+    in_data, in_display = [], []
+    for arrow in arrows:
+        style = arrow._rs_plain_style()
+        if style is None:
+            return None
+        try:
+            made = _mplrs.arrow_data_paths(*arrow._posA_posB, *style,
+                                           to_display, to_data)
+        except (TypeError, ValueError):
+            return None
+        if made is None:
+            return None
+        data, display, codes = made
+        in_data.append(Path._from_few_points(data, codes))
+        in_display.append(Path._from_few_points(display, codes))
+    return in_data, in_display
 
 
 class ConnectionPatch(FancyArrowPatch):

@@ -754,6 +754,11 @@ def _cleanup_fontproperties_init(init_method):
     return wrapper
 
 
+# The rcParams that `FontProperties` takes its defaults from.
+_FONT_RC = ("font.family", "font.style", "font.variant", "font.weight",
+            "font.stretch", "font.size", "mathtext.fontset")
+
+
 class FontProperties:
     """
     A class for storing and manipulating font properties.
@@ -856,7 +861,7 @@ class FontProperties:
         - a `dict`: it is passed as ``**kwargs`` to `.FontProperties`.
         """
         if arg is None:
-            return cls()
+            return cls._rs_default()
         elif isinstance(arg, cls):
             return arg
         elif isinstance(arg, os.PathLike):
@@ -1112,6 +1117,22 @@ class FontProperties:
             # if it were passed to rcParams['mathtext.fontset']
             _api.check_in_list(valid_fonts, math_fontfamily=fontfamily)
         self._math_fontfamily = fontfamily
+
+    @classmethod
+    def _rs_default(cls):
+        """``cls()``, quickly: a copy of the one made last while the rcParams
+        it follows are the same."""
+        rc = mpl.rcParams
+        key = [rc[k] for k in _FONT_RC]
+        last = cls.__dict__.get("_rs_last_default")
+        if last is None or last[0] != key:
+            made = cls()
+            if cls is not FontProperties:
+                return made
+            # (font.family is a list: keep its items)
+            key = [list(v) if type(v) is list else v for v in key]
+            last = cls._rs_last_default = (key, made)
+        return last[1].__copy__()
 
     def __copy__(self):
         # Bypass __init__ for speed, since values are already validated

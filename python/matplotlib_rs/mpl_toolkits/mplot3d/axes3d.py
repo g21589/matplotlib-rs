@@ -58,6 +58,28 @@ from . import art3d
 from . import proj3d
 from . import axis3d
 
+_FLOATS = mtransforms._FLOATS
+
+
+def _add_margin(transform, lower, upper, margin, finite=False):
+    """
+    *lower* and *upper*, moved apart by *margin* times their distance in the
+    space *transform* transforms to. Where that is not finite, they are returned
+    as they are, or with *finite* after transforming them there and back.
+    """
+    if (type(transform) is mtransforms.IdentityTransform
+            and type(lower) in _FLOATS and type(upper) in _FLOATS):
+        delta = (upper - lower) * margin
+        return (lower - delta, upper + delta) if math.isfinite(delta) else (lower, upper)
+    inverse_trans = transform.inverted()
+    lower_t, upper_t = transform.transform([lower, upper])
+    delta = (upper_t - lower_t) * margin
+    if not np.isfinite(delta):
+        if not finite:
+            return lower, upper
+        delta = 0
+    return inverse_trans.transform([lower_t - delta, upper_t + delta])
+
 
 @_docstring.interpd
 @_api.define_aliases({
@@ -194,7 +216,9 @@ class Axes3D(Axes):
         self.invM = None
 
         self._view_margin = 1/48  # default value to match mpl3.8
-        self.autoscale_view()
+        if (any(v is not None for v in kwargs.values())
+                or type(self).clear is not Axes3D.clear):
+            self.autoscale_view()  # (else just done by clear)
 
         # func used to format z -- fall back on major formatters
         self.fmt_zdata = None
@@ -247,9 +271,10 @@ class Axes3D(Axes):
 
     def _init_axis(self):
         """Init 3D Axes; overrides creation of regular X/Y Axes."""
-        self.xaxis = axis3d.XAxis(self)
-        self.yaxis = axis3d.YAxis(self)
-        self.zaxis = axis3d.ZAxis(self)
+        # (cleared by Axes.clear, as those of 2D Axes)
+        self.xaxis = axis3d.XAxis(self, clear=None)
+        self.yaxis = axis3d.YAxis(self, clear=None)
+        self.zaxis = axis3d.ZAxis(self, clear=None)
 
     def get_zaxis(self):
         """Return the ``ZAxis`` (`~.axis3d.Axis`) instance."""
@@ -523,11 +548,17 @@ class Axes3D(Axes):
             for axis in self._axis_map.values():
                 axis.draw_pane(renderer)
             # Then gridlines
-            for axis in self._axis_map.values():
-                axis.draw_grid(renderer)
-            # Then axes, labels, text, and ticks
-            for axis in self._axis_map.values():
-                axis.draw(renderer)
+            axes = list(self._axis_map.values())
+            try:
+                for axis in axes:
+                    axis.__dict__["_drawn_ticks"] = None
+                    axis.draw_grid(renderer)
+                # Then axes, labels, text, and ticks
+                for axis in axes:
+                    axis.draw(renderer)
+            finally:
+                for axis in axes:
+                    axis.__dict__.pop("_drawn_ticks", None)
 
         # Then rest
         super().draw(renderer)
@@ -698,14 +729,7 @@ class Axes3D(Axes):
         # Validate limits for the scale (e.g., positive for log scale)
         v0, v1 = axis._scale.limit_range_for_scale(v0, v1, minpos)
         if margin > 0:
-            # Apply margin in transformed space to handle non-linear scales
-            transform = axis.get_transform()
-            inverse_trans = transform.inverted()
-            v0t, v1t = transform.transform([v0, v1])
-            delta = (v1t - v0t) * margin
-            if not np.isfinite(delta):
-                delta = 0
-            v0, v1 = inverse_trans.transform([v0t - delta, v1t + delta])
+            v0, v1 = _add_margin(axis.get_transform(), v0, v1, margin, finite=True)
         if not _tight:
             v0, v1 = locator.view_limits(v0, v1)
         set_bound(v0, v1, self._view_margin)
@@ -870,7 +894,9 @@ class Axes3D(Axes):
             if upper is not None:
                 raise TypeError("Cannot pass both 'upper' and 'max'")
             upper = axmax
-        if np.isinf(lower) or np.isinf(upper):
+        isinf = (math.isinf if type(lower) in _FLOATS and type(upper) in _FLOATS
+                 else np.isinf)
+        if isinf(lower) or isinf(upper):
             raise ValueError(f"Axis limits {lower}, {upper} cannot be infinite")
         if view_margin is None:
             if mpl.rcParams['axes3d.automargin']:
@@ -879,14 +905,8 @@ class Axes3D(Axes):
                 view_margin = 0
         # Apply margin in transformed space to handle non-linear scales properly
         if view_margin > 0 and hasattr(axis, '_scale') and axis._scale is not None:
-            transform = axis.get_transform()
-            inverse_trans = transform.inverted()
             lower, upper = axis._scale.limit_range_for_scale(lower, upper, minpos)
-            lower_t, upper_t = transform.transform([lower, upper])
-            delta = (upper_t - lower_t) * view_margin
-            if np.isfinite(delta):
-                new_range = [lower_t - delta, upper_t + delta]
-                lower, upper = inverse_trans.transform(new_range)
+            lower, upper = _add_margin(axis.get_transform(), lower, upper, view_margin)
         else:
             delta = (upper - lower) * view_margin
             lower -= delta
@@ -1396,10 +1416,16 @@ class Axes3D(Axes):
             (xmin_scaled, xmax_scaled, ymin_scaled, ymax_scaled,
              zmin_scaled, zmax_scaled)
         """
-        xmin, xmax = self.xaxis.get_transform().transform(self.get_xlim3d())
-        ymin, ymax = self.yaxis.get_transform().transform(self.get_ylim3d())
-        zmin, zmax = self.zaxis.get_transform().transform(self.get_zlim3d())
-        return xmin, xmax, ymin, ymax, zmin, zmax
+        limits = []
+        for axis, lim in ((self.xaxis, self.get_xlim3d()),
+                          (self.yaxis, self.get_ylim3d()),
+                          (self.zaxis, self.get_zlim3d())):
+            trans = axis.get_transform()
+            if type(trans) is not mtransforms.IdentityTransform:
+                lim = trans.transform(lim)
+            vmin, vmax = lim
+            limits += [vmin, vmax]
+        return tuple(limits)
 
     def _untransform_point(self, x, y, z):
         """
@@ -3774,79 +3800,82 @@ class Axes3D(Axes):
                 yield mat
                 mat = np.roll(mat, 1, axis=0)
 
-        # iterate over each of the YZ, ZX, and XY orientations, finding faces
-        # to render
+        solid = np.asarray(np.ma.filled(filled, False)).astype(bool)
+
+        # find the faces to render in each of the YZ, ZX, and XY orientations
         for permute in permutation_matrices(3):
-            # find the set of ranges to iterate over
             pc, qc, rc = permute.T.dot(size)
-            pinds = np.arange(pc)
-            qinds = np.arange(qc)
-            rinds = np.arange(rc)
+            if 0 in (pc, qc):
+                continue
+            filled[tuple(permute.dot([0, 0, 0]))]  # (IndexError if rc == 0)
 
             square_rot_pos = square.dot(permute.T)
             square_rot_neg = square_rot_pos[::-1]
 
-            # iterate within the current plane
-            for p in pinds:
-                for q in qinds:
-                    # iterate perpendicularly to the current plane, handling
-                    # boundaries. We only draw faces between a voxel and an
-                    # empty space, to avoid drawing internal faces.
+            # The voxels by their position in the current plane and along the
+            # direction r perpendicular to it, with an empty one at both ends.
+            planes = np.zeros((pc, qc, rc + 2), dtype=bool)
+            planes[:, :, 1:-1] = solid.transpose(permute.argmax(axis=0))
 
-                    # draw lower faces
-                    p0 = permute.dot([p, q, 0])
-                    i0 = tuple(p0)
-                    if filled[i0]:
-                        voxel_faces[i0].append(p0 + square_rot_neg)
-
-                    # draw middle faces
-                    for r1, r2 in itertools.pairwise(rinds):
-                        p1 = permute.dot([p, q, r1])
-                        p2 = permute.dot([p, q, r2])
-
-                        i1 = tuple(p1)
-                        i2 = tuple(p2)
-
-                        if filled[i1] and not filled[i2]:
-                            voxel_faces[i1].append(p2 + square_rot_pos)
-                        elif not filled[i1] and filled[i2]:
-                            voxel_faces[i2].append(p2 + square_rot_neg)
-
-                    # draw upper faces
-                    pk = permute.dot([p, q, rc-1])
-                    pk2 = permute.dot([p, q, rc])
-                    ik = tuple(pk)
-                    if filled[ik]:
-                        voxel_faces[ik].append(pk2 + square_rot_pos)
+            # We only draw faces between a voxel and an empty space, to avoid
+            # drawing internal faces.
+            faces = np.argwhere(planes[:, :, :-1] != planes[:, :, 1:])
+            # whether the voxel is the one below the face
+            below = planes[tuple(faces.T)]
+            corners = (faces.dot(permute.T)[:, np.newaxis]
+                       + np.where(below[:, np.newaxis, np.newaxis],
+                                  square_rot_pos, square_rot_neg))
+            faces[:, 2] -= below
+            for i, face in zip(faces.dot(permute.T).tolist(), corners):
+                voxel_faces[tuple(i)].append(face)
 
         # iterate over the faces, and generate a Poly3DCollection for each
         # voxel
         polygons = {}
-        for coord, faces_inds in voxel_faces.items():
-            # convert indices into 3D positions
-            if xyz is None:
-                faces = faces_inds
-            else:
-                faces = []
-                for face_inds in faces_inds:
-                    ind = face_inds[:, 0], face_inds[:, 1], face_inds[:, 2]
-                    face = np.empty(face_inds.shape)
-                    face[:, 0] = x[ind]
-                    face[:, 1] = y[ind]
-                    face[:, 2] = z[ind]
-                    faces.append(face)
+        if not voxel_faces:
+            return polygons
 
-            # shade the faces
+        # convert indices into 3D positions
+        all_faces = np.array([face for faces in voxel_faces.values()
+                              for face in faces])
+        if xyz is not None:
+            ind = tuple(np.moveaxis(all_faces, -1, 0))
+            all_faces = np.stack([np.asarray(c[ind], dtype=float)
+                                  for c in (x, y, z)], axis=-1)
+        else:
+            all_faces = all_faces.astype(float)
+        if shade:
+            normals = art3d._unit_normals(all_faces)
+            light = art3d._light_direction(lightsource)
+
+        had_data = self.has_data()
+        end = 0
+        for coord, faces_inds in voxel_faces.items():
+            start, end = end, end + len(faces_inds)
             facecolor = facecolors[coord]
             edgecolor = edgecolors[coord]
 
+            # shade the faces
+            if shade:
+                light_shade = normals[start:end] @ light
+                if facecolor is not None:
+                    facecolor = art3d._shaded(facecolor, light_shade)
+                if edgecolor is not None:
+                    edgecolor = art3d._shaded(edgecolor, light_shade)
+                if facecolor is None and edgecolor is None:
+                    raise ValueError(
+                        "You must provide facecolors, edgecolors, or both for "
+                        "shade to work.")
+
             poly = art3d.Poly3DCollection(
-                faces, facecolors=facecolor, edgecolors=edgecolor,
-                shade=shade, lightsource=lightsource, axlim_clip=axlim_clip,
-                **kwargs)
-            self.add_collection3d(poly)
+                all_faces[start:end], facecolors=facecolor,
+                edgecolors=edgecolor, axlim_clip=axlim_clip, **kwargs)
+            self.add_collection3d(poly, autolim=False)
             polygons[coord] = poly
 
+        # scale to all the faces
+        self.auto_scale_xyz(all_faces[..., 0], all_faces[..., 1],
+                            all_faces[..., 2], had_data=had_data)
         return polygons
 
     @_preprocess_data(replace_names=["x", "y", "z", "xerr", "yerr", "zerr"])

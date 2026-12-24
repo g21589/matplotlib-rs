@@ -237,7 +237,7 @@ def _maker(proto, columns, ncx, ncy, xo, yo, auto_label, base, remove):
 
     def make(handles, switch, dead):
         template = proto.__dict__.copy()
-        del template["_callbacks"]  # (each copy creates its own on first use)
+        template.pop("_callbacks", None)  # (each copy creates its own on first use)
         template["_remove_method"] = remove
         template["_rs_native_in"] = True
         template["_rs_switch"] = switch

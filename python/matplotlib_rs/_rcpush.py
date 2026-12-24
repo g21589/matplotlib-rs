@@ -71,6 +71,17 @@ def _cycle_pushed(colors):
         artist._rs_cycle_changed()
 
 
+# the keys of colours in rcParams, and the number of all its keys then
+_kept_colorkeys = 0, []
+
+
+def _colorkeys(rc):
+    global _kept_colorkeys
+    if _kept_colorkeys[0] != len(rc):
+        _kept_colorkeys = len(rc), [k for k in dict.keys(rc) if _is_colorkey(k)]
+    return _kept_colorkeys[1]
+
+
 def push(key, val):
     if key == "path.effects":
         # (Python objects: kept apart from the typed values)
@@ -85,13 +96,12 @@ def push(key, val):
         # colours given as "CN" depend on the property cycle
         from . import rcParams
         upd = {}
-        for k in rcParams.keys():
-            if _is_colorkey(k):
-                raw = rcParams._get(k)
-                if isinstance(raw, str) and _CN.match(raw):
-                    cc = convert(k, raw)
-                    if cc is not None:
-                        upd[k] = cc
+        for k in _colorkeys(rcParams):
+            raw = dict.__getitem__(rcParams, k)
+            if isinstance(raw, str) and raw[:1] == "C" and _CN.match(raw):
+                cc = convert(k, raw)
+                if cc is not None:
+                    upd[k] = cc
         if upd:
             _mplrs.rc_set(upd)
 

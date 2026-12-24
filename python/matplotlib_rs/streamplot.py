@@ -4,10 +4,12 @@ Streamline plotting for 2D vector fields.
 
 """
 
+import math
+
 import numpy as np
 
 import matplotlib_rs as mpl
-from matplotlib_rs import _api, colorizer, patches
+from matplotlib_rs import _api, _mplrs, colorizer, patches
 import matplotlib_rs.colors as mcolors
 import matplotlib_rs.collections as mcollections
 import matplotlib_rs.lines as mlines
@@ -183,11 +185,32 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
     u = np.ma.masked_invalid(u)
     v = np.ma.masked_invalid(v)
 
-    integrate = _get_integrator(u, v, dmap, minlength, maxlength,
+    field = _get_field(u, v, dmap)
+    integrate = _get_integrator(*field, dmap, minlength, maxlength,
                                 integration_direction)
+    native = (_can_integrate_natively(*field, mask)
+              and all(type(value) in (int, float) and math.isfinite(value)
+                      for value in (minlength, maxlength,
+                                    integration_max_step_scale,
+                                    integration_max_error_scale))
+              and minlength >= 0)
+
+    def native_trajectories(starts=None):
+        (u, v, speed) = map(np.ma.getdata, field)
+        points, ends = _mplrs.streamlines(
+            u, v, speed,
+            np.ma.getmask(field[2]) if np.ma.is_masked(field[2]) else None,
+            starts, (int(mask.nx), int(mask.ny)), minlength, maxlength,
+            integration_direction in ['both', 'backward'],
+            integration_direction in ['both', 'forward'],
+            bool(broken_streamlines),
+            integration_max_step_scale, integration_max_error_scale)
+        return [points[start:end] for start, end in zip([0, *ends], ends)]
 
     trajectories = []
-    if start_points is None:
+    if start_points is None and native:
+        trajectories = native_trajectories()
+    elif start_points is None:
         for xm, ym in _gen_starting_points(mask.shape):
             if mask[ym, xm] == 0:
                 xg, yg = dmap.mask2grid(xm, ym)
@@ -212,6 +235,13 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         sp2[:, 0] -= grid.x_origin
         sp2[:, 1] -= grid.y_origin
 
+        if native:
+            starts = np.column_stack(dmap.data2grid(sp2[:, 0], sp2[:, 1]))
+            # (clipped as below)
+            trajectories = native_trajectories(
+                np.clip(starts, 0, [grid.nx - 1, grid.ny - 1]))
+            sp2 = []
+
         for xs, ys in sp2:
             xg, yg = dmap.data2grid(xs, ys)
             # Floating point issues can cause xg, yg to be slightly out of
@@ -233,6 +263,8 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
 
     streamlines = []
     arrows = []
+    # (the arrows differ by their places only)
+    same_arrows = not (isinstance(linewidth, np.ndarray) or use_multicolor_lines)
     for t in trajectories:
         tgx, tgy = t.T
         # Rescale from grid-coordinates to data-coordinates.
@@ -262,7 +294,10 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
             # Get index of distance along streamline to place arrow
             idx = np.searchsorted(s, s[-1] * (x/(num_arrows+1)))
             arrow_tail = (tx[idx], ty[idx])
-            arrow_head = (np.mean(tx[idx:idx + 2]), np.mean(ty[idx:idx + 2]))
+            if idx + 1 < len(tx):
+                arrow_head = ((tx[idx] + tx[idx + 1]) / 2, (ty[idx] + ty[idx + 1]) / 2)
+            else:
+                arrow_head = arrow_tail
 
             if isinstance(linewidth, np.ndarray):
                 arrow_kw['linewidth'] = line_widths[idx]
@@ -270,8 +305,11 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
             if use_multicolor_lines:
                 arrow_kw['color'] = cmap(norm(color_values[idx]))
 
-            p = patches.FancyArrowPatch(
-                arrow_tail, arrow_head, transform=transform, **arrow_kw)
+            if arrows and same_arrows:
+                p = arrows[0]._rs_moved(arrow_tail, arrow_head)
+            else:
+                p = patches.FancyArrowPatch(
+                    arrow_tail, arrow_head, transform=transform, **arrow_kw)
             arrows.append(p)
 
     lc = mcollections.LineCollection(
@@ -284,10 +322,18 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         lc.set_norm(norm)
     axes.add_collection(lc)
 
-    ac = mcollections.PatchCollection(arrows)
-    # Adding the collection itself is broken; see #2341.
-    for p in arrows:
-        axes.add_patch(p)
+    paths = (patches._plain_arrow_paths(arrows, transform)
+             if arrows and axes._rs_can_add_patches(transform) else None)
+    if paths is None:
+        ac = mcollections.PatchCollection(arrows)
+        # Adding the collection itself is broken; see #2341.
+        for p in arrows:
+            axes.add_patch(p)
+    else:
+        in_data, in_display = paths
+        ac = mcollections.PatchCollection([])
+        ac._paths = in_display
+        axes._rs_add_patches(arrows, in_data)
 
     axes.autoscale_view()
     stream_container = StreamplotSet(lc, ac)
@@ -375,7 +421,8 @@ class Grid:
             pass
         elif np.ndim(x) == 2:
             x_row = x[0]
-            if not np.allclose(x_row, x):
+            if not (np.array_equal(np.broadcast_to(x_row, np.shape(x)), x)
+                    or np.allclose(x_row, x)):
                 raise ValueError("The rows of 'x' must be equal")
             x = x_row
         else:
@@ -386,7 +433,8 @@ class Grid:
         elif np.ndim(y) == 2:
             yt = np.transpose(y)  # Also works for nested lists.
             y_col = yt[0]
-            if not np.allclose(y_col, yt):
+            if not (np.array_equal(np.broadcast_to(y_col, np.shape(yt)), yt)
+                    or np.allclose(y_col, yt)):
                 raise ValueError("The columns of 'y' must be equal")
             y = y_col
         else:
@@ -490,7 +538,15 @@ class TerminateTrajectory(Exception):
 # Integrator definitions
 # =======================
 
-def _get_integrator(u, v, dmap, minlength, maxlength, integration_direction):
+def _get_field(u, v, dmap):
+    """The velocity in grid-coordinates, and the speed in axes-coordinates."""
+    if not (np.ma.is_masked(u) or np.ma.is_masked(v)):
+        # (the same values with less overhead)
+        plain_u, plain_v = dmap.data2grid(np.ma.getdata(u), np.ma.getdata(v))
+        speed = np.sqrt((plain_u / (dmap.grid.nx - 1)) ** 2
+                        + (plain_v / (dmap.grid.ny - 1)) ** 2)
+        if np.isfinite(speed).all():
+            return plain_u, plain_v, speed
 
     # rescale velocity onto grid-coordinates for integrations.
     u, v = dmap.data2grid(u, v)
@@ -499,6 +555,22 @@ def _get_integrator(u, v, dmap, minlength, maxlength, integration_direction):
     u_ax = u / (dmap.grid.nx - 1)
     v_ax = v / (dmap.grid.ny - 1)
     speed = np.ma.sqrt(u_ax ** 2 + v_ax ** 2)
+    return u, v, speed
+
+
+def _can_integrate_natively(u, v, speed, mask):
+    """
+    Whether the Rust integration takes this field: it does the same as
+    `_integrate_rk12` for double precision numbers.
+    """
+    data = [*map(np.ma.getdata, (u, v, speed))]
+    return (all(type(a) is np.ndarray and a.dtype == float and a.dtype.isnative
+                and a.ndim == 2 and a.flags.c_contiguous for a in data)
+            and min(data[0].shape) >= 2 and min(mask.nx, mask.ny) >= 2
+            and np.isfinite(speed).all())
+
+
+def _get_integrator(u, v, speed, dmap, minlength, maxlength, integration_direction):
 
     def forward_time(xi, yi):
         if not dmap.grid.within_grid(xi, yi):

@@ -986,7 +986,10 @@ class Path3DCollection(PathCollection):
     def draw(self, renderer):
         with self._use_zordered_offset():
             with cbook._setattr_cm(self, _in_draw=True):
-                super().draw(renderer)
+                try:
+                    super().draw(renderer)
+                finally:
+                    self.__dict__.pop("_drawn_facecolor", None)
 
     def set_sort_zpos(self, val):
         """Set the position to use for z-sorting."""
@@ -1165,7 +1168,17 @@ class Path3DCollection(PathCollection):
         return mcolors.to_rgba_array(color_array, alpha)
 
     def get_facecolor(self):
-        return self._maybe_depth_shade_and_sort_colors(super().get_facecolor())
+        if not self._in_draw:
+            return self._maybe_depth_shade_and_sort_colors(super().get_facecolor())
+        # Edges in the color of the faces ask for these again.
+        state = (self._facecolors, self._vzs, self._z_markers_idx, self._alpha,
+                 self._depthshade, self._depthshade_minalpha,
+                 self.__dict__.get("_data_scale"))  # (set by the projection)
+        kept = self.__dict__.get("_drawn_facecolor")
+        if kept is None or any(a is not b for a, b in zip(kept[0], state)):
+            kept = self._drawn_facecolor = (
+                state, self._maybe_depth_shade_and_sort_colors(super().get_facecolor()))
+        return kept[1]
 
     def get_edgecolor(self):
         # We need this check here to make sure we do not double-apply the depth
@@ -1247,6 +1260,9 @@ class Poly3DCollection(PolyCollection):
         `~mpl_toolkits.mplot3d.axes3d.Axes3D.plot_trisurf`, which creates a
         triangulation and thus generates consistent surfaces.
     """
+
+    # (set anew for each draw)
+    _rs_packs_polygons = True
 
     def __init__(self, verts, *args, zsort='average', shade=False,
                  lightsource=None, axlim_clip=False, **kwargs):
@@ -1365,7 +1381,9 @@ class Poly3DCollection(PolyCollection):
             for i, face in enumerate(segments3d):
                 segments[i, :len(face)] = face
             self._faces = segments
-            self._invalid_vertices = np.arange(max_verts) >= num_verts[:, None]
+            self._invalid_vertices = (
+                False if (num_verts == max_verts).all()
+                else np.arange(max_verts) >= num_verts[:, None])
 
     def set_verts(self, verts, closed=True):
         """
@@ -1429,10 +1447,14 @@ class Poly3DCollection(PolyCollection):
                 self._edgecolor3d = self._edgecolors
 
         num_faces = len(self._faces)
-        mask = self._invalid_vertices | _scale_invalid_mask(
-            self._faces[..., 0], self._faces[..., 1],
-            self._faces[..., 2], self.axes)
-        needs_masking = np.any(mask)
+        if (self._invalid_vertices is False and proj3d._is_linear(self.axes)
+                and np.isfinite(self._faces).all()):
+            needs_masking = mask = False
+        else:
+            mask = self._invalid_vertices | _scale_invalid_mask(
+                self._faces[..., 0], self._faces[..., 1],
+                self._faces[..., 2], self.axes)
+            needs_masking = np.any(mask)
 
         # Some faces might contain masked vertices, so we want to ignore any
         # errors that those might cause
@@ -1462,7 +1484,10 @@ class Poly3DCollection(PolyCollection):
                 cedge = cedge.repeat(num_faces, axis=0)
 
         if len(pzs) > 0:
-            face_z = self._zsortfunc(pzs, axis=-1)
+            if self._zsortfunc is np.average and not needs_masking:
+                face_z = pzs.mean(axis=-1)  # (the same)
+            else:
+                face_z = self._zsortfunc(pzs, axis=-1)
         else:
             face_z = pzs
         if needs_masking:
@@ -1507,7 +1532,7 @@ class Poly3DCollection(PolyCollection):
             # FIXME: Some results still don't look quite right.
             #        In particular, examine contourf3d_demo2.py
             #        with az = -54 and elev = -45.
-            return np.min(pzs)
+            return pzs.min()
         else:
             return np.nan
 
@@ -1726,13 +1751,31 @@ def _shade_colors(color, normals, lightsource=None):
     assuming a *lightsource* (using default position if not given).
     *color* can also be an array of the same length as *normals*.
     """
+    with np.errstate(invalid="ignore"):
+        shade = ((normals / np.linalg.norm(normals, axis=1, keepdims=True))
+                 @ _light_direction(lightsource))
+    return _shaded(color, shade)
+
+
+def _unit_normals(polygons):
+    """The normals of `_generate_normals`, of length 1."""
+    normals = _generate_normals(polygons)
+    with np.errstate(invalid="ignore"):
+        return normals / np.linalg.norm(normals, axis=1, keepdims=True)
+
+
+def _light_direction(lightsource=None):
     if lightsource is None:
         # chosen for backwards-compatibility
         lightsource = mcolors.LightSource(azdeg=225, altdeg=19.4712)
+    return lightsource.direction
 
-    with np.errstate(invalid="ignore"):
-        shade = ((normals / np.linalg.norm(normals, axis=1, keepdims=True))
-                 @ lightsource.direction)
+
+def _shaded(color, shade):
+    """
+    Shade *color* by the dot products *shade* of the normals and the direction
+    of the light.
+    """
     mask = ~np.isnan(shade)
 
     if mask.any():
@@ -1744,6 +1787,10 @@ def _shade_colors(color, normals, lightsource=None):
             return out_norm(in_norm(x))
 
         shade[~mask] = 0
+        if type(shade) is np.ndarray and shade.dtype == float:
+            # the same with less overhead
+            def norm(x):
+                return 0.3 + (x - -1.0) / 2.0 * (1.0 - 0.3)
 
         color = mcolors.to_rgba_array(color)
         # shape of color should be (M, 4) (where M is number of faces)

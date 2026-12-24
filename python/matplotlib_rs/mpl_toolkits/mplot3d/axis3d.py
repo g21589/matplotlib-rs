@@ -5,13 +5,16 @@
 
 from dataclasses import dataclass
 import inspect
+import math
 
 import numpy as np
 
 import matplotlib_rs as mpl
 from matplotlib_rs import (
     _api, artist, lines as mlines, _axis_py as maxis, patches as mpatches,
-    text as mtext, transforms as mtransforms, colors as mcolors)
+    text as mtext, ticker as mticker, transforms as mtransforms,
+    colors as mcolors)
+from matplotlib_rs.axes import Axes
 from . import art3d, proj3d
 
 
@@ -24,17 +27,48 @@ def _move_from_center(coord, centers, deltas, axmask=(True, True, True)):
     return coord + axmask * np.copysign(1, coord - centers) * deltas
 
 
+def _project(x, y, z, M):
+    """`.proj_transform` of a single point, as floats."""
+    xw, yw, zw, w = np.dot(M, np.array([x, y, z, 1.])).tolist()
+    if w == 0:
+        return tuple(map(float, proj3d.proj_transform(x, y, z, M)))
+    return xw / w, yw / w, zw / w
+
+
 def _tick_update_position(tick, tickxs, tickys, labelpos):
     """Update tick line and label position and style."""
 
-    tick.label1.set_position(labelpos)
-    tick.label2.set_position(labelpos)
-    tick.tick1line.set_visible(True)
-    tick.tick2line.set_visible(False)
-    tick.tick1line.set_linestyle('-')
-    tick.tick1line.set_marker('')
-    tick.tick1line.set_data(tickxs, tickys)
-    tick.gridline.set_data([0], [0])
+    late = maxis._late  # (the parts of the tick that are yet to be made)
+    for name in ("label1", "label2"):
+        label = late(tick, name)
+        if label is None:
+            getattr(tick, name).set_position(labelpos)
+        else:
+            label["_x"], label["_y"] = labelpos
+    tick1line = tick.tick1line
+    tick2line = late(tick, "tick2line")
+    if tick2line is not None:
+        tick2line["_visible"] = False
+    else:
+        tick2line = tick.tick2line
+        if type(tick2line) is mlines.Line2D and not tick2line._visible:
+            tick2line.stale = True
+        else:
+            tick2line.set_visible(False)
+    if not (type(tick1line) is mlines.Line2D and tick1line._visible
+            and tick1line._linestyle == '-'
+            and tick1line._unscaled_dash_pattern == (0, None)):
+        tick1line.set_visible(True)
+        tick1line.set_linestyle('-')
+    marker = tick1line.get_marker()
+    if type(marker) is not str or marker != '':
+        tick1line.set_marker('')
+    tick1line.set_data(tickxs, tickys)
+    gridline = late(tick, "gridline")
+    if gridline is None:
+        tick.gridline.set_data([0], [0])
+    else:
+        gridline.update(_xorig=[0], _yorig=[0], _invalidx=True, _invalidy=True)
 
 
 @dataclass
@@ -71,6 +105,9 @@ class Axis(maxis.XAxis):
         (0, 1, 5, 4), (3, 2, 6, 7),  # xz planes
         (0, 1, 2, 3), (4, 5, 6, 7),  # xy planes
     )
+
+    # In `Axes3D.draw`, the ticks that `draw_grid` has updated, for `draw`.
+    _drawn_ticks = None
 
     # Some properties for the axes
     _AXINFO = {
@@ -199,19 +236,37 @@ class Axis(maxis.XAxis):
         self._init3d()
 
     def get_major_ticks(self, numticks=None):
-        ticks = super().get_major_ticks(numticks)
-        for t in ticks:
-            for obj in [
-                    t.tick1line, t.tick2line, t.gridline, t.label1, t.label2]:
-                obj.set_transform(self.axes.transData)
-        return ticks
+        return self._data_ticks(super().get_major_ticks(numticks))
 
     def get_minor_ticks(self, numticks=None):
-        ticks = super().get_minor_ticks(numticks)
+        return self._data_ticks(super().get_minor_ticks(numticks))
+
+    @property
+    def _tick_transform(self):
+        # (as _data_ticks gives them later)
+        axes = self.axes
+        if (type(axes).get_xaxis_text1_transform is not Axes.get_xaxis_text1_transform
+                or type(axes).get_xaxis_text2_transform
+                is not Axes.get_xaxis_text2_transform):
+            return None
+        return axes.transData
+
+    def _data_ticks(self, ticks):
+        """Give the artists of *ticks* the transform ``transData``."""
+        trans = self.axes.transData
         for t in ticks:
-            for obj in [
-                    t.tick1line, t.tick2line, t.gridline, t.label1, t.label2]:
-                obj.set_transform(self.axes.transData)
+            for name in maxis._TICK_PARTS:
+                changes = maxis._late(t, name)
+                if changes is not None:
+                    # (whose data is yet to be used)
+                    changes["_transform"] = trans
+                    changes["_transformSet"] = True
+                    continue
+                obj = getattr(t, name)
+                d = obj.__dict__
+                if (d.get("_transform") is not trans or not d["_transformSet"]
+                        or not d["_stale"] or "_callbacks" in d):
+                    obj.set_transform(trans)
         return ticks
 
     def set_ticks_position(self, position):
@@ -295,8 +350,21 @@ class Axis(maxis.XAxis):
             return len(text) > 4
 
     def _get_coord_info(self):
+        # Each axis asks for the same several times while drawing.
+        axes = self.axes
+        limits = tuple(map(float, axes._get_scaled_limits()))
+        bounds = tuple(map(float, (*axes.get_xbound(),
+                                   *axes.get_ybound(),
+                                   *axes.get_zbound())))
+        key = (limits, bounds, axes.M.tobytes())
+        made = axes.__dict__.get("_coord_info")
+        if made is None or made[0] != key:
+            made = axes._coord_info = (key, self._make_coord_info(limits, bounds))
+        return tuple(a.copy() for a in made[1])
+
+    def _make_coord_info(self, limits, bounds):
         # Get scaled limits directly from the axes helper
-        xmin, xmax, ymin, ymax, zmin, zmax = self.axes._get_scaled_limits()
+        xmin, xmax, ymin, ymax, zmin, zmax = limits
         # When axes are inverted the min and max values returned by _get_scaled_limits
         # are reversed (min > max). Here we need to ensure max > min so that the axis
         # lines and grid panes are placed consistently regardless of inversion.
@@ -305,10 +373,7 @@ class Axis(maxis.XAxis):
         mins = np.array([min(xmin, xmax), min(ymin, ymax), min(zmin, zmax)])
         maxs = np.array([max(xmin, xmax), max(ymin, ymax), max(zmin, zmax)])
 
-        # Get data-space bounds for _transformed_cube
-        bounds = (*self.axes.get_xbound(),
-                  *self.axes.get_ybound(),
-                  *self.axes.get_zbound())
+        # Data-space bounds for _transformed_cube
         bounds_proj = self.axes._transformed_cube(bounds)
 
         # Determine which one of the parallel planes are higher up:
@@ -470,7 +535,9 @@ class Axis(maxis.XAxis):
     def _get_updated_ticks(self, edgep1, centers, deltas, highs,
                            deltas_per_point, pos):
         """Update the ticks ready for draw and return in a list."""
-        ticks = self._update_ticks()
+        ticks = self._drawn_ticks
+        if ticks is None:
+            ticks = self._update_ticks()
         info = self._axinfo
         index = info["i"]
         juggled = info["juggled"]
@@ -495,22 +562,29 @@ class Axis(maxis.XAxis):
         in_tickdir = edgep1_tickdir - tick_in
 
         default_label_offset = 8.  # A rough estimate
-        points = deltas_per_point * deltas
+        points = (deltas_per_point * deltas).tolist()
+        identity = type(axis_trans) is mtransforms.IdentityTransform
+        M = self.axes.M
+        edge = edgep1.tolist()
+        centers = centers.tolist()
+        axmask = self._axmask()
         # All coordinates below are in transformed coordinates for proper projection
         for tick in ticks:
             # Get tick line positions
-            pos = edgep1.copy()
-            pos[index] = axis_trans.transform([tick.get_loc()])[0]
+            pos = edge.copy()
+            loc = tick.get_loc()
+            pos[index] = float(loc if identity else axis_trans.transform([loc])[0])
             pos[tickdir] = out_tickdir
-            x1, y1, z1 = proj3d.proj_transform(*pos, self.axes.M)
+            x1, y1, z1 = _project(*pos, M)
             pos[tickdir] = in_tickdir
-            x2, y2, z2 = proj3d.proj_transform(*pos, self.axes.M)
+            x2, y2, z2 = _project(*pos, M)
 
-            # Get position of label
-            labeldeltas = (tick.get_pad() + default_label_offset) * points
+            # Get position of label (as _move_from_center does)
             pos[tickdir] = edgep1_tickdir
-            pos = _move_from_center(pos, centers, labeldeltas, self._axmask())
-            lx, ly, lz = proj3d.proj_transform(*pos, self.axes.M)
+            pad = float(tick.get_pad() + default_label_offset)
+            pos = [c + mask * math.copysign(1, c - center) * (pad * point)
+                   for c, center, mask, point in zip(pos, centers, axmask, points)]
+            lx, ly, lz = _project(*pos, M)
 
             _tick_update_position(tick, (x1, x2), (y1, y2), (lx, ly))
             tick.tick1line.set_linewidth(tick_lw[tick._major])
@@ -696,6 +770,19 @@ class Axis(maxis.XAxis):
         renderer.close_group('axis3d')
         self.stale = False
 
+    def _can_keep_ticks(self):
+        """
+        Whether updating the ticks twice in a row does the same as once: not
+        with locators or formatters that aren't Matplotlib's own.
+        """
+        module = mticker.__name__
+        return (type(self)._update_ticks is maxis.Axis._update_ticks
+                and "_update_ticks" not in self.__dict__
+                and all(type(t).__module__ == module
+                        and not isinstance(t, mticker.FuncFormatter)
+                        for ticker in (self.major, self.minor)
+                        for t in (ticker.locator, ticker.formatter)))
+
     @artist.allow_rasterization
     def draw_grid(self, renderer):
         if not self.axes._draw_grid:
@@ -704,6 +791,8 @@ class Axis(maxis.XAxis):
         renderer.open_group("grid3d", gid=self.get_gid())
 
         ticks = self._update_ticks()
+        if "_drawn_ticks" in self.__dict__ and self._can_keep_ticks():
+            self._drawn_ticks = ticks
         if len(ticks):
             # Get general axis information:
             info = self._axinfo

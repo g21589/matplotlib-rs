@@ -23,6 +23,14 @@ from . import (_api, _path, artist, cbook, colorizer as mcolorizer, colors as mc
                _docstring, hatch as mhatch, lines as mlines, path as mpath, transforms)
 from ._enums import JoinStyle, CapStyle
 
+_PACKAGE = __package__ + "."
+
+# What `Collection._init_style` gives.
+_made_collections = artist._MadeStates()
+# (the attributes the colors of a collection are in)
+_COLOR_STATE = {"_original_facecolor", "_facecolors", "_facecolor3d",
+                "_original_edgecolor", "_edgecolors", "_edgecolor3d"}
+
 
 # "color" is excluded; it is a compound setter, and its docstring differs
 # in LineCollection.
@@ -164,7 +172,59 @@ class Collection(mcolorizer.ColorizingArtist):
             ``Collection.set_{key}(val)`` for each key-value pair in *kwargs*.
         """
 
-        super().__init__(self._get_colorizer(cmap, norm, colorizer))
+        key = made = None
+        # (some hatches give warnings)
+        keeps = (hatch is None and urls is None and not self.__dict__
+                 and type(self).__module__.startswith(_PACKAGE))
+        super().__init__(
+            mcolorizer._DefaultColorizer.new() if cmap is norm is colorizer is None
+            else self._get_colorizer(cmap, norm, colorizer))
+        if keeps:
+            # (the colors of the elements are not kept)
+            arrays = np.ndarray in (type(facecolors), type(edgecolors))
+            key = _made_collections.key(
+                *((None, None) if arrays else (edgecolors, facecolors)),
+                hatchcolors, linewidths, linestyles,
+                capstyle, joinstyle, antialiaseds, pickradius, zorder)
+            if key is not None:
+                key = (type(self), arrays, *key)
+                made = _made_collections.get(key)
+        if made is None:
+            before = {*self.__dict__}
+            self._init_style(edgecolors, facecolors, hatchcolors, linewidths,
+                             linestyles, capstyle, joinstyle, antialiaseds,
+                             pickradius, hatch, urls, zorder)
+            if key is not None:
+                _made_collections.keep_new(
+                    key, self, before | _COLOR_STATE if arrays else before)
+        else:
+            state, copied = made
+            d = self.__dict__
+            d.update(state)
+            copies = {id(state[name]): state[name].copy() for name in copied}
+            for name in copied:
+                d[name] = copies[id(state[name])]
+            if arrays:
+                self.set_facecolor(facecolors)
+                self.set_edgecolor(edgecolors)
+
+        if offsets is not None:
+            offsets = np.asanyarray(offsets, float)
+            # Broadcast (2,) -> (1, 2) but nothing else.
+            if offsets.shape == (2,):
+                offsets = offsets[None, :]
+
+        self._offsets = offsets
+        self._offset_transform = offset_transform
+
+        self._path_effects = None
+        self._internal_update(kwargs)
+        self._paths = None
+
+    def _init_style(self, edgecolors, facecolors, hatchcolors, linewidths,
+                    linestyles, capstyle, joinstyle, antialiaseds, pickradius,
+                    hatch, urls, zorder):
+        """The part of ``__init__`` that depends on these arguments only."""
         # list of un-scaled dash patterns
         # this is needed scaling the dash pattern by linewidth
         self._us_linestyles = [(0, None)]
@@ -201,19 +261,6 @@ class Collection(mcolorizer.ColorizingArtist):
             self.set_joinstyle(joinstyle)
         else:
             self._joinstyle = None
-
-        if offsets is not None:
-            offsets = np.asanyarray(offsets, float)
-            # Broadcast (2,) -> (1, 2) but nothing else.
-            if offsets.shape == (2,):
-                offsets = offsets[None, :]
-
-        self._offsets = offsets
-        self._offset_transform = offset_transform
-
-        self._path_effects = None
-        self._internal_update(kwargs)
-        self._paths = None
 
     def get_paths(self):
         return self._paths
@@ -372,10 +419,14 @@ class Collection(mcolorizer.ColorizingArtist):
 
         self.update_scalarmappable()
 
-        # Keep large two-point line collections packed through the Agg
-        # boundary. Other renderers and non-affine transforms need Paths.
-        if (type(self) is LineCollection and isinstance(self._paths, np.ndarray)
-                and getattr(renderer, "_rs_packed_segments", False)
+        # Keep large two-point line collections, and polygons, packed through
+        # the Agg boundary. Other renderers and non-affine transforms need
+        # Paths.
+        packs = getattr(renderer, "_rs_packed_segments", False)
+        if (isinstance(self._paths, np.ndarray)
+                and type(self).get_paths in (LineCollection.get_paths,
+                                             PolyCollection.get_paths)
+                and packs
                 and not self.get_path_effects() and self._gapcolor is None
                 and self.get_transform().is_affine and not self.have_units()
                 and self._offsets is None and self.get_offset_transform().is_affine):
@@ -447,21 +498,24 @@ class Collection(mcolorizer.ColorizingArtist):
             # Since third-party implementations of draw_path_collection() may not be
             # introspectable, e.g. with inspect.signature, the only way is to try and
             # call this with the hatchcolors parameter.
+            # (that of Agg takes it, and only looks at it with a hatch)
             hatchcolors_arg_supported = True
-            try:
-                renderer.draw_path_collection(
-                    gc, transform.frozen(), [],
-                    self.get_transforms(), offsets, offset_trf,
-                    self.get_facecolor(), self.get_edgecolor(),
-                    self._linewidths, self._linestyles,
-                    self._antialiaseds, self._urls,
-                    "screen", hatchcolors=self.get_hatchcolor()
-                )
-            except TypeError:
-                # If the renderer does not support the hatchcolors argument,
-                # it will raise a TypeError. In this case, we will
-                # iterate over all paths and draw them one by one.
-                hatchcolors_arg_supported = False
+            hatchcolors = self.get_hatchcolor() if self._hatch or not packs else []
+            if not packs:
+                try:
+                    renderer.draw_path_collection(
+                        gc, transform.frozen(), [],
+                        self.get_transforms(), offsets, offset_trf,
+                        facecolors, edgecolors,
+                        self._linewidths, self._linestyles,
+                        self._antialiaseds, self._urls,
+                        "screen", hatchcolors=hatchcolors
+                    )
+                except TypeError:
+                    # If the renderer does not support the hatchcolors argument,
+                    # it will raise a TypeError. In this case, we will
+                    # iterate over all paths and draw them one by one.
+                    hatchcolors_arg_supported = False
 
             # If the hatchcolors argument is not needed or not passed
             # then we can skip the iteration over paths in case the
@@ -479,7 +533,7 @@ class Collection(mcolorizer.ColorizingArtist):
                 if hatchcolors_arg_supported:
                     renderer.draw_path_collection(gc, transform.frozen(), ipaths,
                                                   self.get_transforms(), *args,
-                                                  hatchcolors=self.get_hatchcolor())
+                                                  hatchcolors=hatchcolors)
                 else:
                     if hatchcolors_not_needed:
                         renderer.draw_path_collection(gc, transform.frozen(), ipaths,
@@ -497,14 +551,14 @@ class Collection(mcolorizer.ColorizingArtist):
                                 transform.translate(xo, yo)
                             renderer.draw_path(gc0, path, transform, rgbFace)
 
-            args = [offsets, offset_trf, self.get_facecolor(), self.get_edgecolor(),
+            args = [offsets, offset_trf, facecolors, edgecolors,
                     self._linewidths, self._linestyles, self._antialiaseds, self._urls,
                     "screen"]
 
             if hatchcolors_arg_supported:
                 renderer.draw_path_collection(gc, transform.frozen(), paths,
                                               self.get_transforms(), *args,
-                                              hatchcolors=self.get_hatchcolor())
+                                              hatchcolors=hatchcolors)
             else:
                 if hatchcolors_not_needed:
                     renderer.draw_path_collection(gc, transform.frozen(), paths,
@@ -1370,10 +1424,13 @@ class PolyCollection(_CollectionWithSizes):
             # It's faster to create the codes and internal flags once in a
             # template path and reuse them.
             template_path = mpath.Path(verts_pad[0], closed=True)
-            codes = template_path.codes
-            _make_path = mpath.Path._fast_from_codes_and_verts
-            self._paths = [_make_path(xy, codes, internals_from=template_path)
-                           for xy in verts_pad]
+            if (self._rs_packs_polygons and len(verts_pad) >= 2
+                    and verts_pad.shape[1] > 2 and verts_pad.dtype == float):
+                # (the paths are made when something asks for them)
+                self._paths = np.ascontiguousarray(verts_pad)
+                self._polygon_template = template_path
+                return
+            self._paths = self._make_paths(verts_pad, template_path)
             return
 
         self._paths = []
@@ -1384,6 +1441,23 @@ class PolyCollection(_CollectionWithSizes):
                 self._paths.append(mpath.Path(xy))
 
     set_paths = set_verts
+
+    # Whether set_verts may keep an array of polygons of the same size as it is.
+    _rs_packs_polygons = False
+    _polygon_template = None
+
+    @staticmethod
+    def _make_paths(verts, template):
+        codes = template.codes
+        _make_path = mpath.Path._fast_from_codes_and_verts
+        return [_make_path(xy, codes, internals_from=template) for xy in verts]
+
+    def get_paths(self):
+        if isinstance(self._paths, np.ndarray):
+            # Once exposed the list and its Paths can be edited freely.
+            self._paths = self._make_paths(self._paths, self._polygon_template)
+            self._polygon_template = None
+        return self._paths
 
     def set_verts_and_codes(self, verts, codes):
         """Initialize vertices with path codes."""

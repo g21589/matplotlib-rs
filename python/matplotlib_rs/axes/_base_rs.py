@@ -1045,7 +1045,11 @@ def _patch_axes_base(cls):
             if forget is not None:
                 forget()
         rs.cla()
-        orig_clear(self)
+        self.__dict__["_rs_clearing"] = True
+        try:
+            orig_clear(self)
+        finally:
+            del self.__dict__["_rs_clearing"]
         if not _rs_py_drawn(self):
             # (axes drawn by Python draw their children themselves, and may
             # change them while drawing, e.g. parasite axes)

@@ -108,18 +108,18 @@ def _segment_layout(codes):
     For the path codes *codes* (bytes), the indices of the vertices that
     ``path.iter_bezier`` evaluates as points of its segments when no curve has
     extrema (its start, the end of every line and curve: CLOSEPOLY goes back
-    to points already there), and the (start, control, control, end) indices
-    of the cubic curves; or None for codes that `_curve_path_points` must
-    handle (quadratic curves, STOP, a malformed start or a segment continuing
-    from a CLOSEPOLY vertex).
+    to points already there), and the (start, control[, control], end) indices
+    of the curves; or None for codes that `_curve_path_points` must handle
+    (STOP, a malformed start or a segment continuing from a CLOSEPOLY vertex).
     """
     MOVETO, LINETO = mpath.Path.MOVETO, mpath.Path.LINETO
-    CURVE4, CLOSEPOLY = mpath.Path.CURVE4, mpath.Path.CLOSEPOLY
+    CURVE3, CURVE4 = mpath.Path.CURVE3, mpath.Path.CURVE4
+    CLOSEPOLY = mpath.Path.CLOSEPOLY
     n = len(codes)
     if n == 0 or codes[0] != MOVETO:
         return None
     points = []
-    cubics = []
+    curves = []
     prev = None
     closed = False
     i = 0
@@ -135,21 +135,21 @@ def _segment_layout(codes):
             points.append(i)
             prev = i
             i += 1
-        elif code == CURVE4:
-            # (iter_segments takes the next two vertices, whatever their codes)
-            if i + 2 >= n:
+        elif code == CURVE3 or code == CURVE4:
+            # (iter_segments takes the next vertices, whatever their codes)
+            end = i + 1 if code == CURVE3 else i + 2
+            if end >= n:
                 return None
-            cubics.append((prev, i, i + 1, i + 2))
-            points.append(i + 2)
-            prev = i + 2
-            i += 3
+            curves.append([prev, *range(i, end + 1)])
+            points.append(end)
+            prev = end
+            i = end + 1
         elif code == CLOSEPOLY:
             closed = True
             i += 1
         else:
             return None
-    return (np.array(points, dtype=np.intp),
-            np.array(cubics, dtype=np.intp).reshape(-1, 4))
+    return np.array(points, dtype=np.intp), curves
 
 
 def _curve_paths_points(paths):
@@ -161,9 +161,9 @@ def _curve_paths_points(paths):
     that is, its first and last vertices: the weights of the other vertices
     are 0 and theirs 1, so the products and sums give their values exactly,
     but for the sign of a zero (a -0.0 can become 0.0) or a product 0 * inf.
-    A cubic curve has no extrema in a coordinate where its control points are
-    strictly monotonic: its derivative is then at least 3 times their
-    smallest difference on [0, 1].  The derivative's coefficients that NumPy
+    A curve has no extrema in a coordinate where its control points are
+    strictly monotonic: its derivative is then at least 2 (quadratic) or 3
+    times (cubic) their smallest difference on [0, 1].  The derivative's coefficients that NumPy
     computes differ from the exact ones by about 1e-15 times the largest
     coordinate, and its roots by a relative 1e-8 at most, so curves whose
     differences are all larger than 1e-6 times that coordinate (and than
@@ -189,14 +189,14 @@ def _curve_paths_points(paths):
                 continue
         pts = _curve_path_points(path)
         out[i] = np.vstack(pts) if pts else np.empty((0, 2))
-    for (point_index, cubics), members in groups.values():
+    for (point_index, curves), members in groups.values():
         V = np.stack([paths[i].vertices for i in members])
         with np.errstate(invalid="ignore"):
             ok = (np.isfinite(V).all(axis=(1, 2))
                   & (np.abs(V).max(axis=(1, 2)) < 1e300)
                   & ~((V == 0) & np.signbit(V)).any(axis=(1, 2)))
-            for cubic in cubics:
-                P = V[:, cubic]
+            for curve in curves:
+                P = V[:, curve]
                 D = np.diff(P, axis=1)
                 tau = np.maximum(1e-6 * np.abs(P).max(axis=(1, 2)), 1e-9)[:, None, None]
                 ok &= ((D > tau).all(axis=1) | (D < -tau).all(axis=1)).all(axis=1)
@@ -1132,6 +1132,15 @@ class _AxesBase(martist.Artist):
     def _unstale_viewLim(self):
         # We should arrange to store this information once per share-group
         # instead of on every axis.
+        for name in self._axis_names:
+            for ax in self._shared_axes[name]._mapping.get(self, (self,)):
+                if ax._stale_viewlims[name]:
+                    break
+            else:
+                continue
+            break
+        else:
+            return  # (none is stale)
         need_scale = {
             name: any(ax._stale_viewlims[name]
                       for ax in self._shared_axes[name].get_siblings(self))
@@ -2800,6 +2809,34 @@ class _AxesBase(martist.Artist):
         p._set_in_autoscale(True)
         return p
 
+    def _rs_can_add_patches(self, transform):
+        """
+        Whether `_rs_add_patches` does what `add_patch` does for patches with
+        the transform *transform*.
+        """
+        cls = type(self)
+        return (transform is self.transData and self.name == "rectilinear"
+                and all(getattr(cls, name) is getattr(_AxesBase, name) for name in
+                        ("add_patch", "_update_patch_limits", "update_datalim",
+                         "_set_artist_props"))
+                and isinstance(self.patch, mpatches.Rectangle)
+                and getattr(self.patch, "_rs_axes_patch", False))
+
+    def _rs_add_patches(self, patches, paths):
+        """
+        ``add_patch`` for each of *patches*, new ones with the transform
+        ``transData`` whose ``get_path()`` are *paths*.
+        """
+        children = self._children
+        for p in patches:
+            self._set_artist_props(p)
+            p.clipbox = martist._rs_axes_patch_clipbox(self.patch)
+            p.stale = True
+            children.append(p)
+            p._remove_method = children.remove
+            p._set_in_autoscale(True)
+        self.update_datalim(np.concatenate(_curve_paths_points(paths)))
+
     def _update_patch_limits(self, patch):
         """Update the data limits for the given patch."""
         # hist can add zero height Rectangles, which is useful to keep
@@ -2847,6 +2884,11 @@ class _AxesBase(martist.Artist):
         """Update the data limits for the given collection."""
         datalim = collection.get_datalim(self.transData)
         points = datalim.get_points()
+        if (points[0, 0] == points[0, 1] == np.inf
+                and points[1, 0] == points[1, 1] == -np.inf
+                and np.isinf(datalim.minpos).all()
+                and type(self).update_datalim is _AxesBase.update_datalim):
+            return  # (nothing to update with)
         if not np.isinf(datalim.minpos).all():
             # By definition, if minpos (minimum positive value) is set
             # (i.e., non-inf), then min(points) <= minpos <= max(points),

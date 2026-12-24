@@ -1095,7 +1095,7 @@ impl RendererAgg {
         let do_clip = nfacecolors == 0 && !has_hatch;
 
         // (many paths, or a few long ones as those of filled contours)
-        let parallel = n >= PARALLEL_MIN_PATHS
+        let parallel = n >= if has_codes { PARALLEL_MIN_CURVES } else { PARALLEL_MIN_PATHS }
             || (n > 1 && (0..n).map(|i| paths.path(i % npaths).total_vertices()).sum::<usize>() >= PARALLEL_MIN_VERTICES);
         if !has_clippath && !has_hatch && gc.sketch.is_none() && parallel {
             let threads = collection_threads();
@@ -1511,12 +1511,14 @@ impl RendererAgg {
         }
         let (w, h, dpi) = (self.width, self.height, self.dpi);
         let mut worker = PathWorker::new();
+        let mut recorded = Recorded::default();
         let mut out = RecordedArtist::default();
         let mut rb = RendererBase::new(&mut self.pixf);
         for i in 0..n {
             let op = ops.get(i);
-            out.record(&mut worker, &op, w, h, dpi);
-            out.render(&op, &mut rb, 0, h as i32, w, h);
+            recorded.clear();
+            out.record(&mut worker, &mut recorded, &op, w, h, dpi);
+            out.render(&recorded, &op, &mut rb, 0, h as i32, w, h);
         }
     }
 
@@ -1546,6 +1548,7 @@ impl RendererAgg {
         /// they cover together.
         #[derive(Default)]
         struct Chunk {
+            recorded: Recorded,
             artists: Vec<RecordedArtist>,
             rows: Vec<(i32, i32)>,
             all_rows: (i32, i32),
@@ -1575,10 +1578,11 @@ impl RendererAgg {
                     if chunk.artists.len() < hi - lo {
                         chunk.artists.resize_with(hi - lo, RecordedArtist::default);
                     }
+                    chunk.recorded.clear();
                     chunk.rows.clear();
                     chunk.all_rows = (i32::MAX, i32::MIN);
                     for (j, i) in (lo..hi).enumerate() {
-                        let rows = chunk.artists[j].record(&mut worker, &ops.get(i), w, h, dpi);
+                        let rows = chunk.artists[j].record(&mut worker, &mut chunk.recorded, &ops.get(i), w, h, dpi);
                         chunk.rows.push(rows);
                         chunk.all_rows = (chunk.all_rows.0.min(rows.0), chunk.all_rows.1.max(rows.1));
                     }
@@ -1601,7 +1605,7 @@ impl RendererAgg {
                                 let artist = &chunk.artists[j];
                                 // (the artist is only needed for its markers)
                                 let op = if artist.stamps.is_empty() { ArtistOp::default() } else { ops.get(a + c * CHUNK + j) };
-                                artist.render(&op, &mut rb, y0, y1, w, h);
+                                artist.render(&chunk.recorded, &op, &mut rb, y0, y1, w, h);
                             }
                         }
                     }
@@ -1626,12 +1630,20 @@ struct RecordedArtist {
 
 impl RecordedArtist {
     /// Rasterize the artist *op* as `draw_path` and `draw_markers` would
-    /// (for graphics contexts `can_batch` accepts), in a (w, h) image.
+    /// (for graphics contexts `can_batch` accepts), in a (w, h) image, with
+    /// the scanlines of the path in *recorded*.
     /// Returns the first and last rows it covers (first > last: none).
-    fn record(&mut self, worker: &mut PathWorker, op: &ArtistOp<'_>, w: u32, h: u32, dpi: f64) -> (i32, i32) {
+    fn record(
+        &mut self,
+        worker: &mut PathWorker,
+        recorded: &mut Recorded,
+        op: &ArtistOp<'_>,
+        w: u32,
+        h: u32,
+        dpi: f64,
+    ) -> (i32, i32) {
         let mut rows = (i32::MAX, i32::MIN);
-        self.path.face = None;
-        self.path.stroke = None;
+        self.path = RecordedPath::default();
         if let Some(p) = op.path.as_ref().filter(|p| !p.collapsed_bar(h)) {
             // (what `draw_path` does before it renders)
             let face = match p.face {
@@ -1653,11 +1665,8 @@ impl RecordedArtist {
                 w,
                 h,
             );
-            worker.record(&mut curve, face, p.gc, dpi, &mut self.path);
-            let recorded = [self.path.face.map(|_| &self.path.face_rows), self.path.stroke.map(|_| &self.path.stroke_rows)];
-            for (first, last) in recorded.into_iter().flatten().filter_map(Recorded::rows) {
-                rows = (rows.0.min(first), rows.1.max(last));
-            }
+            self.path = worker.record(&mut curve, face, p.gc, dpi, recorded);
+            rows = self.path.rows(recorded);
         }
         self.stamps.clear();
         if let Some(m) = &op.markers {
@@ -1674,10 +1683,20 @@ impl RecordedArtist {
 
     /// Render the rows y0..y1 of the recorded artist *op* (*rb* renders
     /// rows within these only).
-    fn render<P: PixFmt>(&self, op: &ArtistOp<'_>, rb: &mut RendererBase<P>, y0: i32, y1: i32, w: u32, h: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn render<P: PixFmt>(
+        &self,
+        recorded: &Recorded,
+        op: &ArtistOp<'_>,
+        rb: &mut RendererBase<P>,
+        y0: i32,
+        y1: i32,
+        w: u32,
+        h: u32,
+    ) {
         // (as render_current: the path was clipped by the rasterizer)
         rb.clip_box = RectI::new(0, y0.max(0), w as i32 - 1, y1.min(h as i32) - 1);
-        self.path.replay_rows(rb, y0, y1);
+        self.path.replay_rows(recorded, rb, y0, y1);
         if let (Some(m), false) = (&op.markers, self.stamps.is_empty()) {
             RendererAgg::set_clipbox_rb(rb, m.cliprect.unwrap_or([0.0; 4]), w, h);
             rb.clip_box.y1 = rb.clip_box.y1.max(y0);
@@ -1753,6 +1772,9 @@ impl SpinBarrier {
 /// they have `PARALLEL_MIN_VERTICES` vertices together.
 const PARALLEL_MIN_PATHS: usize = 256;
 const PARALLEL_MIN_VERTICES: usize = 16384;
+/// The same for paths with codes, such as round markers: a curve takes about
+/// ten times as long as a polygon of a few vertices.
+const PARALLEL_MIN_CURVES: usize = 32;
 
 /// The threads of `draw_path_collection_parallel` (and of other parallel
 /// loops): the available parallelism (at most 8), or `MPLRS_THREADS` (1: one
@@ -1778,7 +1800,10 @@ struct Collection<'a, L: PathList + ?Sized> {
     do_clip: bool,
 }
 
-/// The scanlines a rasterization produced, as the renderer received them.
+/// The scanlines that rasterizations of shapes produced, as the renderer
+/// received them.  The shapes share these vectors: a vector for each of the
+/// many small shapes of a collection would take longer to allocate (by
+/// several threads at once) and to free than the shape to draw.
 #[derive(Default)]
 struct Recorded {
     /// (y, first span, number of spans, number of following scanlines with
@@ -1786,6 +1811,15 @@ struct Recorded {
     rows: Vec<(i32, u32, u32, u32)>,
     spans: Vec<Span>,
     covers: Vec<u8>,
+}
+
+/// A shape in a `Recorded`: its scanlines, and where the spans and the covers
+/// begin that these count from.
+#[derive(Default, Clone, Copy)]
+struct Shape {
+    rows: (usize, usize),
+    spans: usize,
+    covers: usize,
 }
 
 impl Recorded {
@@ -1796,23 +1830,26 @@ impl Recorded {
     }
 
     /// `render_scanlines` of *ras* with *sl*, keeping the scanlines.
-    fn record<S: Scanline + ScanlineSpans>(&mut self, ras: &mut RasterizerScanlineAa, sl: &mut S) {
-        self.clear();
+    fn record<S: Scanline + ScanlineSpans>(&mut self, ras: &mut RasterizerScanlineAa, sl: &mut S) -> Shape {
+        let (first_row, spans, covers) = (self.rows.len(), self.spans.len(), self.covers.len());
         if ras.rewind_scanlines() {
             sl.reset(ras.min_x(), ras.max_x());
             while ras.sweep_scanline(sl) {
-                let base = self.covers.len() as u32;
+                let base = (self.covers.len() - covers) as u32;
                 self.covers.extend_from_slice(sl.covers());
-                let first = self.spans.len() as u32;
+                let first = self.spans.len();
                 self.spans.extend(sl.spans().iter().map(|sp| Span { cover_idx: sp.cover_idx + base, ..*sp }));
-                self.rows.push((sl.y(), first, self.spans.len() as u32 - first, ras.skip_repeated_rows()));
+                let count = (self.spans.len() - first) as u32;
+                self.rows.push((sl.y(), (first - spans) as u32, count, ras.skip_repeated_rows()));
             }
         }
+        Shape { rows: (first_row, self.rows.len()), spans, covers }
     }
 
-    /// The first and last scanlines recorded.
-    fn rows(&self) -> Option<(i32, i32)> {
-        Some((self.rows.first()?.0, self.rows.last().map(|r| r.0 + r.3 as i32)?))
+    /// The first and last scanlines of *shape*.
+    fn rows(&self, shape: &Shape) -> Option<(i32, i32)> {
+        let rows = &self.rows[shape.rows.0..shape.rows.1];
+        Some((rows.first()?.0, rows.last().map(|r| r.0 + r.3 as i32)?))
     }
 }
 
@@ -1834,26 +1871,27 @@ impl ScanlineSpans for RowView<'_> {
     }
 }
 
-/// One path of a collection, rasterized: its face and its stroke.
+/// One path of a collection, rasterized: its face and its stroke, in a
+/// `Recorded`, and their colors.
 #[derive(Default)]
 struct RecordedPath {
-    face: Option<Rgba8>,
-    face_rows: Recorded,
-    stroke: Option<Rgba8>,
-    stroke_rows: Recorded,
+    face: Option<(Rgba8, Shape)>,
+    stroke: Option<(Rgba8, Shape)>,
     isaa: bool,
 }
 
 impl Recorded {
-    /// The recorded scanlines y0..y1 (they are in order) through
+    /// The scanlines y0..y1 of *shape* (they are in order) through
     /// `render_scanline_aa_solid` (*aa*) or `render_scanline_bin_solid`.
-    fn replay_rows<P: PixFmt>(&self, rb: &mut RendererBase<P>, c: &Rgba8, aa: bool, y0: i32, y1: i32) {
-        let start = self.rows.partition_point(|r| r.0.saturating_add(r.3 as i32) < y0);
-        for &(y, first, n, repeat) in self.rows[start..].iter().take_while(|r| r.0 < y1) {
-            let spans = &self.spans[first as usize..(first + n) as usize];
+    fn replay_rows<P: PixFmt>(&self, shape: &Shape, rb: &mut RendererBase<P>, c: &Rgba8, aa: bool, y0: i32, y1: i32) {
+        let rows = &self.rows[shape.rows.0..shape.rows.1];
+        let (spans, covers) = (&self.spans[shape.spans..], &self.covers[shape.covers..]);
+        let start = rows.partition_point(|r| r.0.saturating_add(r.3 as i32) < y0);
+        for &(y, first, n, repeat) in rows[start..].iter().take_while(|r| r.0 < y1) {
+            let spans = &spans[first as usize..(first + n) as usize];
             // (this scanline and the same ones that follow it)
             for y in y.max(y0)..=y.saturating_add(repeat as i32).min(y1.saturating_sub(1)) {
-                let row = RowView { y, spans, covers: &self.covers };
+                let row = RowView { y, spans, covers };
                 if aa {
                     render_scanline_aa_solid(&row, rb, c);
                 } else {
@@ -1867,23 +1905,21 @@ impl Recorded {
 impl RecordedPath {
     /// The first and last rows the recorded face and stroke cover
     /// (first > last: none).
-    fn rows(&self) -> (i32, i32) {
-        let recorded = [self.face.map(|_| &self.face_rows), self.stroke.map(|_| &self.stroke_rows)];
+    fn rows(&self, recorded: &Recorded) -> (i32, i32) {
         let mut rows = (i32::MAX, i32::MIN);
-        for (first, last) in recorded.into_iter().flatten().filter_map(Recorded::rows) {
-            rows = (rows.0.min(first), rows.1.max(last));
+        for (_, shape) in [&self.face, &self.stroke].into_iter().flatten() {
+            if let Some((first, last)) = recorded.rows(shape) {
+                rows = (rows.0.min(first), rows.1.max(last));
+            }
         }
         rows
     }
 
     /// Render the scanlines y0..y1 of the recorded face and stroke, as
     /// `render_current` renders them.
-    fn replay_rows<P: PixFmt>(&self, rb: &mut RendererBase<P>, y0: i32, y1: i32) {
-        if let Some(fc) = &self.face {
-            self.face_rows.replay_rows(rb, fc, self.isaa, y0, y1);
-        }
-        if let Some(ec) = &self.stroke {
-            self.stroke_rows.replay_rows(rb, ec, self.isaa, y0, y1);
+    fn replay_rows<P: PixFmt>(&self, recorded: &Recorded, rb: &mut RendererBase<P>, y0: i32, y1: i32) {
+        for (color, shape) in [&self.face, &self.stroke].into_iter().flatten() {
+            recorded.replay_rows(shape, rb, color, self.isaa, y0, y1);
         }
     }
 }
@@ -1924,17 +1960,14 @@ impl PathWorker {
         self.curves = curve.into_buffers();
     }
 
-    /// `draw_path_inner` without clip path, hatch or sketch, recording what
-    /// `render_current` would render.
-    fn record<V: VertexSource>(&mut self, path: &mut V, face: Face, gc: &Gc, dpi: f64, out: &mut RecordedPath) {
+    /// `draw_path_inner` without clip path, hatch or sketch, recording in
+    /// *recorded* what `render_current` would render.
+    fn record<V: VertexSource>(&mut self, path: &mut V, face: Face, gc: &Gc, dpi: f64, recorded: &mut Recorded) -> RecordedPath {
         let ptp = |points: f64| points * dpi / 72.0;
-        out.isaa = gc.isaa;
-        out.face = None;
-        out.stroke = None;
+        let mut out = RecordedPath { isaa: gc.isaa, ..Default::default() };
         if let Face::Some(fc) = face {
             self.ras.add_path(path);
-            out.face_rows.record(&mut self.ras, &mut self.sl_p8);
-            out.face = Some(fc);
+            out.face = Some((fc, recorded.record(&mut self.ras, &mut self.sl_p8)));
         }
         if gc.linewidth != 0.0 {
             let mut linewidth = ptp(gc.linewidth);
@@ -1961,13 +1994,14 @@ impl PathWorker {
                 self.ras.add_path(&mut stroke);
                 self.stroke = stroke.generator;
             }
-            if gc.isaa {
-                out.stroke_rows.record(&mut self.ras, &mut self.sl_p8);
+            let shape = if gc.isaa {
+                recorded.record(&mut self.ras, &mut self.sl_p8)
             } else {
-                out.stroke_rows.record(&mut self.ras, &mut self.sl_bin);
-            }
-            out.stroke = Some(gc.color.to_rgba8());
+                recorded.record(&mut self.ras, &mut self.sl_bin)
+            };
+            out.stroke = Some((gc.color.to_rgba8(), shape));
         }
+        out
     }
 }
 
@@ -2016,16 +2050,13 @@ impl RendererAgg {
             (face, trans)
         };
 
-        let rasterize = |worker: &mut PathWorker, gc: &mut Gc, i: usize, out: &mut RecordedPath| {
+        let rasterize = |worker: &mut PathWorker, gc: &mut Gc, i: usize, out: &mut Recorded| -> RecordedPath {
             let (face, trans) = gc_for(i, gc);
             let path = c.paths.path(i % npaths);
             if let Face::Some(fc) = face {
                 if add_long_polygon(&mut worker.ras, &path, &trans, face, gc, c.check_snap) {
-                    out.isaa = gc.isaa;
-                    out.stroke = None;
-                    out.face_rows.record(&mut worker.ras, &mut worker.sl_p8);
-                    out.face = Some(fc);
-                    return;
+                    let shape = out.record(&mut worker.ras, &mut worker.sl_p8);
+                    return RecordedPath { face: Some((fc, shape)), stroke: None, isaa: gc.isaa };
                 }
             }
             let tpath = ConvTransform::new(path.iter(), trans);
@@ -2035,19 +2066,21 @@ impl RendererAgg {
                 let snapped = PathSnapper::new(clipped, gc.snap_mode, path.total_vertices(), gc.linewidth * dpi / 72.0);
                 if c.has_codes {
                     let mut curve = worker.curve(snapped);
-                    worker.record(&mut curve, face, gc, dpi, out);
+                    let path = worker.record(&mut curve, face, gc, dpi, out);
                     worker.put_curves(curve);
+                    path
                 } else {
                     let mut s = snapped;
-                    worker.record(&mut s, face, gc, dpi, out);
+                    worker.record(&mut s, face, gc, dpi, out)
                 }
             } else if c.has_codes {
                 let mut curve = worker.curve(clipped);
-                worker.record(&mut curve, face, gc, dpi, out);
+                let path = worker.record(&mut curve, face, gc, dpi, out);
                 worker.put_curves(curve);
+                path
             } else {
                 let mut cl = clipped;
-                worker.record(&mut cl, face, gc, dpi, out);
+                worker.record(&mut cl, face, gc, dpi, out)
             }
         };
 
@@ -2082,6 +2115,7 @@ impl RendererAgg {
         /// cover together.
         #[derive(Default)]
         struct Chunk {
+            recorded: Recorded,
             paths: Vec<RecordedPath>,
             rows: Vec<(i32, i32)>,
             all_rows: (i32, i32),
@@ -2111,14 +2145,14 @@ impl RendererAgg {
                     let (lo, hi) = (a + c * chunk_paths, (a + (c + 1) * chunk_paths).min(b));
                     let mut g = chunks[c].write().unwrap();
                     let chunk = &mut *g;
-                    if chunk.paths.len() < hi - lo {
-                        chunk.paths.resize_with(hi - lo, RecordedPath::default);
-                    }
+                    chunk.recorded.clear();
+                    chunk.paths.clear();
                     chunk.rows.clear();
                     chunk.all_rows = (i32::MAX, i32::MIN);
-                    for (j, i) in (lo..hi).enumerate() {
-                        rasterize(&mut worker, &mut gc, i, &mut chunk.paths[j]);
-                        let rows = chunk.paths[j].rows();
+                    for i in lo..hi {
+                        let path = rasterize(&mut worker, &mut gc, i, &mut chunk.recorded);
+                        let rows = path.rows(&chunk.recorded);
+                        chunk.paths.push(path);
                         chunk.rows.push(rows);
                         chunk.all_rows = (chunk.all_rows.0.min(rows.0), chunk.all_rows.1.max(rows.1));
                     }
@@ -2141,7 +2175,7 @@ impl RendererAgg {
                         }
                         for (j, &(first, last)) in chunk.rows.iter().enumerate() {
                             if first < y1 && last >= y0 {
-                                chunk.paths[j].replay_rows(&mut rb, y0, y1);
+                                chunk.paths[j].replay_rows(&chunk.recorded, &mut rb, y0, y1);
                             }
                         }
                     }

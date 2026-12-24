@@ -515,6 +515,46 @@ class _ColorizerInterface:
         return g_sig_digits
 
 
+class _DefaultColorizer:
+    """
+    Stands for ``Colorizer(None, None)`` until something asks an artist for its
+    colorizer: most artists never map data to colors.
+    """
+    def __init__(self, cmap):
+        self._cmap = cmap  # (as registered)
+        self._made = None
+
+    @classmethod
+    def new(cls):
+        """One of these, or the colorizer if it can't be made later."""
+        cmap = mpl.colormaps._cmaps.get(mpl.rcParams["image.cmap"])
+        return Colorizer(None, None) if cmap is None else cls(cmap)
+
+    def get(self):
+        if self._made is None:
+            self._made = Colorizer(self._cmap.copy(), None)
+        return self._made
+
+
+class _LateColorizer:
+    """
+    The ``_colorizer`` of an artist made with a `_DefaultColorizer`, which is
+    replaced by the colorizer the first time.
+    """
+    def __get__(self, artist, owner=None):
+        if artist is None:
+            return self
+        late = artist.__dict__.get("_rs_late_colorizer")
+        if late is None:
+            raise AttributeError(
+                f"{type(artist).__name__!r} object has no attribute '_colorizer'",
+                name="_colorizer", obj=artist)
+        colorizer = artist._colorizer = late.get()
+        del artist._rs_late_colorizer
+        artist._id_colorizer = colorizer.callbacks.connect('changed', artist.changed)
+        return colorizer
+
+
 class _ScalarMappable(_ColorizerInterface):
     """
     A mixin class to map one or multiple sets of scalar data to RGBA.
@@ -537,6 +577,8 @@ class _ScalarMappable(_ColorizerInterface):
     # is changed to connect to the colorizer instead of the
     # ScalarMappable/ColorizingArtist,
     # otherwise changed() can be moved to ColorizingArtist.
+    _colorizer = _LateColorizer()
+
     def __init__(self, norm=None, cmap=None, *, colorizer=None, **kwargs):
         """
         Parameters
@@ -553,10 +595,15 @@ class _ScalarMappable(_ColorizerInterface):
         """
         super().__init__(**kwargs)
         self._A = None
-        self._colorizer = self._get_colorizer(colorizer=colorizer, norm=norm, cmap=cmap)
+        if type(colorizer) is _DefaultColorizer and norm is cmap is None:
+            self._rs_late_colorizer = colorizer
+        else:
+            self._colorizer = self._get_colorizer(
+                colorizer=colorizer, norm=norm, cmap=cmap)
 
-        self.colorbar = None
-        self._id_colorizer = self._colorizer.callbacks.connect('changed', self.changed)
+            self.colorbar = None
+            self._id_colorizer = self._colorizer.callbacks.connect(
+                'changed', self.changed)
         self.callbacks = cbook.CallbackRegistry(signals=["changed"])
 
     def set_array(self, A):
@@ -708,7 +755,8 @@ class ColorizingArtist(_ScalarMappable, artist.Artist):
         ----------
         colorizer : `.colorizer.Colorizer`
         """
-        _api.check_isinstance(Colorizer, colorizer=colorizer)
+        if type(colorizer) is not _DefaultColorizer:
+            _api.check_isinstance(Colorizer, colorizer=colorizer)
         super().__init__(colorizer=colorizer, **kwargs)
 
     @property

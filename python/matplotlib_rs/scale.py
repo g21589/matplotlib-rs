@@ -171,9 +171,13 @@ def _make_axis_parameter_optional(init_func):
     ...     def __init__(self, axis, custom_param=1):
     ...         self.custom_param = custom_param
     """
+    sig = None
+
     @wraps(init_func)
     def wrapper(self, *args, **kwargs):
-        sig = inspect.signature(init_func)
+        nonlocal sig
+        if sig is None:
+            sig = inspect.signature(init_func)
         try:
             # Try old signature.
             sig.bind(self, *args, **kwargs)

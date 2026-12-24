@@ -12,7 +12,7 @@ import numpy as np
 
 import matplotlib_rs as mpl
 from . import _api, cbook, colors as mcolors, _docstring
-from .artist import Artist, allow_rasterization
+from .artist import Artist, _MadeStates, allow_rasterization
 from .cbook import (
     _to_unmasked_float_array, ls_mapper, ls_mapper_r, STEP_LOOKUP_MAP)
 from .markers import MarkerStyle
@@ -34,6 +34,24 @@ _log = logging.getLogger(__name__)
 
 
 _EMPTY = np.empty(0)
+
+
+def _few_points(x, y):
+    """The points of the data *x* and *y* if they are one or two pairs of numbers."""
+    n = len(x) if type(x) in (tuple, list) else 0
+    if 0 < n <= 2 and type(y) in (tuple, list) and len(y) == n:
+        points = [*zip(x, y)]
+        if all(type(v) in (float, int, np.float64) for p in points for v in p):
+            return points
+    return None
+
+
+# What `Line2D._init_style` gives.
+_made_lines = _MadeStates()
+
+# (looked up rather than converted: Enum calls are slow)
+_JOINSTYLES = {s.value: s for s in JoinStyle}
+_CAPSTYLES = {s.value: s for s in CapStyle}
 
 
 def _rs_marker_parts(marker):
@@ -388,13 +406,69 @@ class Line2D(Artist):
 
         """
         self._h = _mplrs.Line2D(_EMPTY, _EMPTY)
-        super().__init__()
 
         # Convert sequences to NumPy arrays.
         if not np.iterable(xdata):
             raise RuntimeError('xdata must be a sequence')
         if not np.iterable(ydata):
             raise RuntimeError('ydata must be a sequence')
+
+        made = None
+        if type(self) is Line2D:
+            key = _made_lines.key(
+                linewidth, linestyle, color, gapcolor, marker, markersize,
+                markeredgewidth, markeredgecolor, markerfacecolor,
+                markerfacecoloralt, fillstyle, antialiased, dash_capstyle,
+                solid_capstyle, dash_joinstyle, solid_joinstyle, drawstyle, markevery)
+            made = _made_lines.get(key)
+        else:
+            key = None
+        if made is None:
+            self._init_style(
+                linewidth, linestyle, color, gapcolor, marker, markersize,
+                markeredgewidth, markeredgecolor, markerfacecolor,
+                markerfacecoloralt, fillstyle, antialiased, dash_capstyle,
+                solid_capstyle, dash_joinstyle, solid_joinstyle, drawstyle, markevery)
+            if key is not None and self._marker._is_made():
+                _made_lines.keep(key, self)
+                # (this line keeps its own marker)
+                self._marker = self._marker._rs_copy()
+        else:
+            d = self.__dict__
+            d.update(made)
+            d["_marker"] = d["_marker"]._rs_copy()
+
+        # update kwargs before updating data to give the caller a
+        # chance to init axes (and hence unit support)
+        self._internal_update(kwargs)
+        self.pickradius = pickradius
+        self.ind_offset = 0
+        if (isinstance(self._picker, Number) and
+                not isinstance(self._picker, bool)):
+            self._pickradius = self._picker
+
+        self._xorig = np.asarray([])
+        self._yorig = np.asarray([])
+        self._invalidx = True
+        self._invalidy = True
+        self._x = None
+        self._y = None
+        self._xy = None
+        self._path = None
+        self._transformed_path = None
+        self._subslice = False
+        self._x_filled = None  # used in subslicing; only x is needed
+
+        self.set_data(xdata, ydata)
+        self.stale = True
+
+    def _init_style(self, linewidth, linestyle, color, gapcolor, marker, markersize,
+                    markeredgewidth, markeredgecolor, markerfacecolor,
+                    markerfacecoloralt, fillstyle, antialiased, dash_capstyle,
+                    solid_capstyle, dash_joinstyle, solid_joinstyle, drawstyle,
+                    markevery):
+        """The part of ``__init__`` that depends on these arguments only."""
+        super().__init__()
 
         linewidth = mpl._val_or_rc(linewidth, 'lines.linewidth')
         linestyle = mpl._val_or_rc(linestyle, 'lines.linestyle')
@@ -458,30 +532,6 @@ class Line2D(Artist):
         self.set_markerfacecoloralt(markerfacecoloralt)
         self.set_markeredgecolor(markeredgecolor)  # Normalizes None to rc.
         self.set_markeredgewidth(markeredgewidth)
-
-        # update kwargs before updating data to give the caller a
-        # chance to init axes (and hence unit support)
-        self._internal_update(kwargs)
-        self.pickradius = pickradius
-        self.ind_offset = 0
-        if (isinstance(self._picker, Number) and
-                not isinstance(self._picker, bool)):
-            self._pickradius = self._picker
-
-        self._xorig = np.asarray([])
-        self._yorig = np.asarray([])
-        self._invalidx = True
-        self._invalidy = True
-        self._x = None
-        self._y = None
-        self._xy = None
-        self._path = None
-        self._transformed_path = None
-        self._subslice = False
-        self._x_filled = None  # used in subslicing; only x is needed
-
-        self.set_data(xdata, ydata)
-        self.stale = True
 
     def contains(self, mouseevent):
         """
@@ -721,6 +771,15 @@ class Line2D(Artist):
         else:
             x, y = args
 
+        cls = type(self)
+        if (cls.set_xdata is Line2D.set_xdata and cls.set_ydata is Line2D.set_ydata
+                and np.iterable(x) and np.iterable(y)):
+            # (as they do, noting once that the line is stale)
+            self._xorig = x if type(x) is tuple else copy.copy(x)
+            self._yorig = y if type(y) is tuple else copy.copy(y)
+            self._invalidx = self._invalidy = True
+            self.stale = True
+            return
         self.set_xdata(x)
         self.set_ydata(y)
 
@@ -739,8 +798,15 @@ class Line2D(Artist):
         else:
             y = self._y
 
-        # column_stack always returns a new array, so no second copy is needed
-        self._xy = np.column_stack(np.broadcast_arrays(x, y)).astype(float, copy=False)
+        if (type(x) is type(y) is np.ndarray and x.shape == y.shape
+                and x.dtype == y.dtype == float):
+            self._xy = xy = np.empty((len(x), 2))
+            xy[:, 0] = x
+            xy[:, 1] = y
+        else:
+            # column_stack always returns a new array, so no second copy is needed
+            self._xy = np.column_stack(np.broadcast_arrays(x, y)).astype(
+                float, copy=False)
         self._x = self._xy[:, 0]  # views of the x and y data
         self._y = self._xy[:, 1]
 
@@ -816,6 +882,15 @@ class Line2D(Artist):
             return
 
         if self._invalidy or self._invalidx:
+            if type(self) is Line2D and (
+                    draw_segment := getattr(renderer, "_rs_draw_segment", None)):
+                points = _few_points(self._xorig, self._yorig)
+                if points is not None and draw_segment(self, points):
+                    # (the path is made when something asks for it)
+                    self.ind_offset = 0
+                    self._subslice = False
+                    self.stale = False
+                    return
             self.recache()
         self.ind_offset = 0  # Needed for contains() method.
         if self._subslice and self.axes:
@@ -827,6 +902,11 @@ class Line2D(Artist):
             self._transform_path(subslice)
         else:
             subslice = None
+
+        draw_plain = getattr(renderer, "_rs_draw_plain_line", None)
+        if draw_plain is not None and draw_plain(self):
+            self.stale = False
+            return
 
         if self.get_path_effects():
             from matplotlib_rs.patheffects import PathEffectRenderer
@@ -1297,8 +1377,9 @@ class Line2D(Artist):
         if isinstance(ls, str):
             if ls in [' ', '', 'none']:
                 ls = 'None'
-            _api.check_in_list([*self._lineStyles, *ls_mapper_r], ls=ls)
             if ls not in self._lineStyles:
+                if ls not in ls_mapper_r:
+                    _api.check_in_list([*self._lineStyles, *ls_mapper_r], ls=ls)
                 ls = ls_mapper_r[ls]
             self._linestyle = ls
         else:
@@ -1409,7 +1490,7 @@ class Line2D(Artist):
         """
         if not np.iterable(x):
             raise RuntimeError('x must be a sequence')
-        self._xorig = copy.copy(x)
+        self._xorig = x if type(x) is tuple else copy.copy(x)
         self._invalidx = True
         self.stale = True
 
@@ -1428,7 +1509,7 @@ class Line2D(Artist):
         """
         if not np.iterable(y):
             raise RuntimeError('y must be a sequence')
-        self._yorig = copy.copy(y)
+        self._yorig = y if type(y) is tuple else copy.copy(y)
         self._invalidy = True
         self.stale = True
 
@@ -1489,7 +1570,9 @@ class Line2D(Artist):
         ----------
         s : `.JoinStyle` or %(JoinStyle)s
         """
-        js = JoinStyle(s)
+        js = _JOINSTYLES.get(s) if type(s) is str else None
+        if js is None:
+            js = JoinStyle(s)
         if self._dashjoinstyle != js:
             self.stale = True
         self._dashjoinstyle = js
@@ -1505,7 +1588,9 @@ class Line2D(Artist):
         ----------
         s : `.JoinStyle` or %(JoinStyle)s
         """
-        js = JoinStyle(s)
+        js = _JOINSTYLES.get(s) if type(s) is str else None
+        if js is None:
+            js = JoinStyle(s)
         if self._solidjoinstyle != js:
             self.stale = True
         self._solidjoinstyle = js
@@ -1537,7 +1622,9 @@ class Line2D(Artist):
         ----------
         s : `.CapStyle` or %(CapStyle)s
         """
-        cs = CapStyle(s)
+        cs = _CAPSTYLES.get(s) if type(s) is str else None
+        if cs is None:
+            cs = CapStyle(s)
         if self._dashcapstyle != cs:
             self.stale = True
         self._dashcapstyle = cs
@@ -1553,7 +1640,9 @@ class Line2D(Artist):
         ----------
         s : `.CapStyle` or %(CapStyle)s
         """
-        cs = CapStyle(s)
+        cs = _CAPSTYLES.get(s) if type(s) is str else None
+        if cs is None:
+            cs = CapStyle(s)
         if self._solidcapstyle != cs:
             self.stale = True
         self._solidcapstyle = cs

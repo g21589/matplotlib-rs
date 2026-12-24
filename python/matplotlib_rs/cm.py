@@ -103,6 +103,8 @@ class ColormapRegistry(Mapping):
 
     def __getitem__(self, item):
         cmap = _api.getitem_checked(self._cmaps, colormap=item, _error_cls=KeyError)
+        # What the copies share, to make the lookup table once.
+        cmap.__dict__.setdefault("_rs_table", [])
         return cmap.copy()
 
     def __iter__(self):

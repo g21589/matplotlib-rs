@@ -1146,6 +1146,10 @@ def _auto_draw_if_interactive(fig, val):
             fig.canvas.draw_idle()
 
 
+# (see `.artist._is_known_stale`)
+_auto_draw_if_interactive._rs_if_interactive = True
+
+
 def gcf() -> Figure:
     """
     Get the current figure.
@@ -1344,7 +1348,14 @@ def savefig(fname: str | os.PathLike | IO, **kwargs) -> None:
     # savefig default implementation has no return, so mypy is unhappy
     # presumably this is here because subclasses can return?
     res = fig.savefig(fname, **kwargs)  # type: ignore[func-returns-value]
-    fig.canvas.draw_idle()  # Need this if 'transparent=True', to reset colors.
+    # Need to draw if 'transparent=True', to reset colors.
+    # matplotlib_rs: not if that would draw again what was just saved.
+    if (kwargs.get("bbox_inches") is None and rcParams["savefig.bbox"] is None
+            and not matplotlib._val_or_rc(kwargs.get("transparent"), "savefig.transparent")
+            and getattr(fig.canvas, "_shows_figure", lambda: False)()):
+        fig.stale = False
+    else:
+        fig.canvas.draw_idle()
     return res
 
 

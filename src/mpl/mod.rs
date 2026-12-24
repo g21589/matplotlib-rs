@@ -1,5 +1,6 @@
 //! Port of matplotlib's artist model (figure, axes, axis, lines, text, ...).
 
+pub mod arrow;
 pub mod artist;
 pub mod axes;
 pub mod axis;
@@ -23,6 +24,7 @@ pub mod pyfmt;
 pub mod rc;
 pub mod renderer;
 pub mod scale;
+pub mod stream;
 pub mod text;
 pub mod ticker;
 pub mod tight_layout;

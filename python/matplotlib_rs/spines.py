@@ -5,11 +5,14 @@ import functools
 import numpy as np
 
 import matplotlib_rs as mpl
-from matplotlib_rs import _api, _docstring
-from matplotlib_rs.artist import allow_rasterization
+from matplotlib_rs import _api, _docstring, _mplrs
+from matplotlib_rs.artist import _MadeStates, allow_rasterization
 import matplotlib_rs.transforms as mtransforms
 import matplotlib_rs.patches as mpatches
 import matplotlib_rs.path as mpath
+
+# What `Spine.__init__` gives without properties, but for the arguments.
+_made_spines = _MadeStates()
 
 
 class Spine(mpatches.Patch):
@@ -52,17 +55,25 @@ class Spine(mpatches.Patch):
 
             %(Patch:kwdoc)s
         """
-        super().__init__(**kwargs)
+        key = () if type(self) is Spine and not kwargs else None
+        made = _made_spines.get(key)
+        if made is None:
+            super().__init__(**kwargs)
+            self.set_facecolor('none')
+            self.set_edgecolor(mpl.rcParams['axes.edgecolor'])
+            self.set_linewidth(mpl.rcParams['axes.linewidth'])
+            self.set_capstyle('projecting')
+            self.set_zorder(2.5)
+            if key is not None:
+                _made_spines.keep(key, self)
+        else:
+            self._h = _mplrs.Patch("generic", [], None, None)
+            self.__dict__.update(made)
         self.axes = axes
         self.set_figure(self.axes.get_figure(root=False))
         self.spine_type = spine_type
-        self.set_facecolor('none')
-        self.set_edgecolor(mpl.rcParams['axes.edgecolor'])
-        self.set_linewidth(mpl.rcParams['axes.linewidth'])
-        self.set_capstyle('projecting')
         self.axis = None
 
-        self.set_zorder(2.5)
         self.set_transform(self.axes.transData)  # default transform
 
         self._bounds = None  # default bounds

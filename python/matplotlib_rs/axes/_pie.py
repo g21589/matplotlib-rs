@@ -74,7 +74,7 @@ def _template(ax, prototype):
     artist._DIRTY.discard(prototype)
     prototype._h.set_many(prototype._rs_props())
     d = prototype.__dict__.copy()
-    del d["_callbacks"]  # (each copy creates its own on first use)
+    d.pop("_callbacks", None)  # (each copy creates its own on first use)
     del d["_h"]
     d["_remove_method"] = ax._children.remove
     d["_rs_native_in"] = True

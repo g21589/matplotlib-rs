@@ -147,6 +147,10 @@ from ._enums import JoinStyle, CapStyle
 
 _empty_path = Path(np.empty((0, 2)))
 
+# The state of the markers of `MarkerStyle.markers` made so far, by their name
+# and fill style (see `MarkerStyle.__init__`).
+_made_markers = {}
+
 
 class MarkerStyle:
     """
@@ -241,12 +245,63 @@ class MarkerStyle:
         joinstyle : `.JoinStyle` or %(JoinStyle)s, optional
             Join style that will override the default join style of the marker.
         """
+        if (type(marker) in (str, int) and transform is None and capstyle is None
+                and joinstyle is None and type(self) is MarkerStyle):
+            # The state of a marker of the table only follows its name and
+            # fill style: copy that of the first one made.
+            key = (marker, mpl._val_or_rc(fillstyle, 'markers.fillstyle'))
+            try:
+                made = _made_markers.get(key)
+            except TypeError:  # (an unhashable, invalid fill style)
+                made = None
+            if made is not None and made["name"] == self.markers.get(marker):
+                self._copy_state(made["state"])
+                return
+        else:
+            key = None
         self._marker_function = None
         self._user_transform = transform
         self._user_capstyle = CapStyle(capstyle) if capstyle is not None else None
         self._user_joinstyle = JoinStyle(joinstyle) if joinstyle is not None else None
         self._set_fillstyle(fillstyle)
         self._set_marker(marker)
+        # (the paths of half-filled markers are not shared between markers)
+        if key is not None and marker in self.markers and not self._half_fill():
+            made = MarkerStyle.__new__(MarkerStyle)
+            made._copy_state(self.__dict__)
+            _made_markers[key] = {"name": self.markers[marker], "state": made.__dict__}
+
+    def _rs_copy(self):
+        """``MarkerStyle(self)``."""
+        if type(self) is MarkerStyle and self._is_made():
+            new = MarkerStyle.__new__(MarkerStyle)
+            new._copy_state(self.__dict__)
+            return new
+        return MarkerStyle(self)
+
+    def _is_made(self):
+        """Whether this is a marker of the table, as `_made_markers` has it."""
+        state = self.__dict__
+        if type(state["_marker"]) not in (str, int) or state["_user_transform"] is not None:
+            return False
+        made = _made_markers.get((state["_marker"], state["_fillstyle"]))
+        return (made is not None and state["_path"] is made["state"]["_path"]
+                and state["_alt_path"] is None and state["_alt_transform"] is None)
+
+    def _copy_state(self, state):
+        """
+        Take the state *state* of a marker of the table that is not half
+        filled: all of it but its transform is immutable, or shared by all
+        such markers.
+        """
+        d = self.__dict__
+        d.update(state)
+        d["_marker_function"] = getattr(self, state["_marker_function"].__name__)
+        t = state["_transform"]
+        if type(t) is Affine2D:
+            new = d["_transform"] = Affine2D.__new__(Affine2D)
+            new.__dict__.update(t.__dict__, _parents={}, _mtx=t._mtx.copy(),
+                                _inverted=None)
 
     def _recache(self):
         if self._marker_function is None:
@@ -320,7 +375,12 @@ class MarkerStyle:
                 marker[1] in (0, 1, 2)):
             self._marker_function = self._set_tuple_marker
         elif isinstance(marker, MarkerStyle):
-            self.__dict__ = copy.deepcopy(marker.__dict__)
+            state = marker.__dict__
+            if type(marker) is type(self) is MarkerStyle and marker._is_made():
+                self.__dict__.clear()
+                self._copy_state(state)
+            else:
+                self.__dict__ = copy.deepcopy(state)
         else:
             try:
                 Path(marker)

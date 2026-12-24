@@ -189,6 +189,19 @@ class Path:
         return pth
 
     @classmethod
+    def _from_few_points(cls, verts, codes):
+        """
+        ``Path(verts, codes)`` for less than 128 points: *verts* is an (N, 2)
+        array of floats and *codes* a valid array of codes.
+        """
+        pth = cls.__new__(cls)
+        pth.__dict__.update(
+            _vertices=verts, _codes=codes, _interpolation_steps=1,
+            _simplify_threshold=mpl.rcParams['path.simplify_threshold'],
+            _should_simplify=False, _readonly=False)
+        return pth
+
+    @classmethod
     def _create_closed(cls, vertices):
         """
         Create a closed polygonal path going through *vertices*.
@@ -645,13 +658,13 @@ class Path:
             self = transform.transform_path(self)
         if self.codes is None:
             xys = self.vertices
-        elif len(np.intersect1d(self.codes, [Path.CURVE3, Path.CURVE4])) == 0:
+        elif not ((self.codes == Path.CURVE3) | (self.codes == Path.CURVE4)).any():
             # Optimization for the straight line case.
             # Instead of iterating through each curve, consider
             # each line segment's end-points
             # (recall that STOP and CLOSEPOLY vertices are ignored)
-            xys = self.vertices[np.isin(self.codes,
-                                        [Path.MOVETO, Path.LINETO])]
+            xys = self.vertices[(self.codes == Path.MOVETO)
+                                | (self.codes == Path.LINETO)]
         else:
             xys = []
             for curve, code in self.iter_bezier(**kwargs):

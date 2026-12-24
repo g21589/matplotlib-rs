@@ -444,17 +444,28 @@ impl PyRendererAgg {
                 })
                 .collect::<PyResult<_>>()?
         } else {
+            // Line segments (n, 2, 2), or closed polygons (n, m, 2) that end
+            // with their first point again (m > 2).
             // Share one vertex allocation across the collection. Keep the
             // usual path pipeline (including NaN, snap and dash handling).
-            let segments: PyReadonlyArray3<f64> = paths.extract()?;
-            let a = segments.as_array();
-            if a.shape()[1..] != [2, 2] {
-                return Err(PyValueError::new_err("expected (n, 2, 2) line segments"));
+            let packed: PyReadonlyArray3<f64> = paths.extract()?;
+            let a = packed.as_array();
+            let m = a.shape()[1];
+            if m < 2 || a.shape()[2] != 2 {
+                return Err(PyValueError::new_err("expected (n, m, 2) line segments or polygons"));
             }
             let verts = crate::backend::renderer_agg::Verts::from(
-                segments.as_slice()?.chunks_exact(2).map(|p| [p[0], p[1]]).collect::<Vec<_>>(),
+                packed.as_slice()?.chunks_exact(2).map(|p| [p[0], p[1]]).collect::<Vec<_>>(),
             );
-            (0..a.shape()[0]).map(|i| MplPath::new(verts.slice(2 * i..2 * i + 2), None)).collect()
+            let codes = (m > 2).then(|| {
+                let mut codes = vec![2u8; m]; // LINETO
+                codes[0] = 1; // MOVETO
+                codes[m - 1] = 79; // CLOSEPOLY
+                codes
+            });
+            (0..a.shape()[0])
+                .map(|i| MplPath::new(verts.slice(m * i..m * (i + 1)), codes.clone()))
+                .collect()
         };
         let t = transforms.as_array();
         let transforms: Vec<TransAffine> = if t.shape()[0] == 0 || t.len() == 0 {

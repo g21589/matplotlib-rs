@@ -262,7 +262,7 @@ class Tick(martist.Artist):
             return _py_instance(cls, args, kwargs)
         return super().__new__(cls)
 
-    def __init__(self, axis, idx, major, line_handles, label1, label2):
+    def __init__(self, axis, idx, major, line_handles, label_handles):
         super().__init__()
         self.set_figure(axis.axes.get_figure(root=False))
         self._axis_proxy = axis
@@ -272,8 +272,9 @@ class Tick(martist.Artist):
         # views are made when first used
         self._rs_line_handles = line_handles
         self._rs_line_views = {}
-        self.label1 = label1
-        self.label2 = label2
+        # (the same of label1 and label2)
+        self._rs_label_handles = label_handles
+        self._rs_label_views = [None, None]
         self.axes = axis.axes
 
     def _rs_line(self, i):
@@ -316,6 +317,34 @@ class Tick(martist.Artist):
 
         return property(fget, fset)
 
+    def _rs_label(self, i):
+        t = self._rs_label_views[i]
+        if t is None:
+            # (made as the tick lines are; read again with the other views
+            # of the axis from then on, see `Axis._rs_sync_tick_views`)
+            axis = self._axis_proxy
+            t = self._rs_label_views[i] = _wrap_rs_text(
+                axis._text_cache, self._rs_label_handles[i], self.axes, axis.axis_name)
+        return t
+
+    def _rs_label_property(i):
+        def fget(self):
+            return self._rs_label(i)
+
+        def fset(self, label):
+            self._rs_label_views[i] = label
+
+        return property(fget, fset)
+
+    label1 = _rs_label_property(0)
+    label2 = _rs_label_property(1)
+    del _rs_label_property
+
+    def _rs_label1_handle(self):
+        """The Rust handle of ``label1``, whether or not its view is made."""
+        t = self._rs_label_views[0]
+        return self._rs_label_handles[0] if t is None else t._h
+
     tick1line = _rs_line_property(0)
     tick2line = _rs_line_property(1)
     gridline = _rs_line_property(2)
@@ -329,7 +358,7 @@ class Tick(martist.Artist):
         if not d.get("_rs_dropped"):
             # (read again only once the Rust model has changed, see `_rs_line`)
             gen = _model_gen()
-            h = self.label1._h
+            h = self._rs_label1_handle()
             read = d.get("_rs_loc_read")
             if read is not None and read[0] == gen and read[1] is h:
                 found = read[2]
@@ -352,7 +381,7 @@ class Tick(martist.Artist):
             return None
         # (read again only once the Rust model has changed, see `_rs_line`)
         gen = _model_gen()
-        h = self.label1._h
+        h = self._rs_label1_handle()
         read = d.get("_rs_attrs_read")
         if read is not None and read[0] == gen and read[1] is h:
             return read[2]
@@ -438,7 +467,7 @@ class Tick(martist.Artist):
         axis = self._axis_proxy
         if (not self.__dict__.get("_rs_dropped")
                 and axis.axes._rs.tick_update_position(
-                    axis.axis_name, self._major, self._idx, self.label1._h,
+                    axis.axis_name, self._major, self._idx, self._rs_label1_handle(),
                     float(axis.convert_units(loc)))):
             self._rs_moved(loc)
         else:
@@ -461,7 +490,9 @@ class Tick(martist.Artist):
         tick changed (the lines are re-read when used)."""
         self.__dict__["_loc"] = loc
         name = self._axis_proxy.axis_name
-        for label in (self.label1, self.label2):
+        for label in self._rs_label_views:
+            if label is None:
+                continue  # (reads the new location when made)
             d = label.__dict__
             d["_" + name] = loc
             d["_rs_sig"] = None  # (read it again when refreshed)
@@ -1100,6 +1131,7 @@ class Axis(martist.Artist):
             return  # (no views of ticks yet)
         for t in d.get("_tick_cache", {}).values():
             if not t.__dict__.get("_rs_dropped"):
+                t.label1, t.label2  # (views made while the axis has the ticks)
                 t.__dict__["_loc"] = t.get_loc()
                 t.__dict__["_rs_dropped"] = True
         self._tick_cache = {}
@@ -1147,7 +1179,14 @@ class Axis(martist.Artist):
                 self._major_tick_kw.update(kwtrans)
             if which in ['minor', 'both']:
                 self._minor_tick_kw.update(kwtrans)
-        martist._sync_dirty(self.axes.get_figure(root=True))
+        if self.axes.__dict__.get("_rs_clearing"):
+            # (nothing else has to be pushed now: the ticks are reset last)
+            for t in list(self._text_cache.values()):
+                t._rs_push()
+        else:
+            # (also the positions of spines, which reset the ticks: these are
+            # to be made below, with the rcParams of now)
+            martist._sync_dirty(self.axes.get_figure(root=True))
         if reset:
             self._rs_forget_ticks()  # (the Rust core resets the ticks)
         self.axes._rs.tick_params(self.axis_name, which, bool(reset), _rs_tick_kw(kwtrans))
@@ -1566,15 +1605,18 @@ class Axis(martist.Artist):
             texts = self._text_cache
             ticks = []
             for i, h in enumerate(label1s):
-                label1 = _wrap_rs_text(texts, h, self.axes, self.axis_name)
-                label2 = _wrap_rs_text(texts, label2s[i], self.axes, self.axis_name)
+                labels = (h, label2s[i])
+                ident = h.ident()
+                for label in (texts.get(ident), texts.get(labels[1].ident())):
+                    if label is not None:
+                        label._rs_refresh()
                 lines = (tick1s[i], tick2s[i], grids[i])
-                t = cache.get((major, h.ident()))
+                t = cache.get((major, ident))
                 if t is None:
-                    t = cls(self, i, major, lines, label1, label2)
-                    cache[(major, h.ident())] = t
+                    t = cache[(major, ident)] = cls(self, i, major, lines, labels)
                 else:
                     t._rs_line_handles = lines
+                    t._rs_label_handles = labels
                     t._idx = i
                 ticks.append(t)
         if len(made) >= 8 and key not in made:
@@ -1772,7 +1814,7 @@ class Axis(martist.Artist):
 
     def convert_units(self, x):
         # If x is natively supported by Matplotlib, doesn't need converting
-        if munits._is_natively_supported(x):
+        if type(x) in mtransforms._FLOATS or munits._is_natively_supported(x):
             return x
 
         if self._converter is None:
