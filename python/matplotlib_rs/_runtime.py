@@ -9,6 +9,7 @@ import importlib
 import inspect
 from inspect import Parameter
 import logging
+import operator
 import os
 from pathlib import Path
 import re
@@ -1114,8 +1115,8 @@ def is_interactive():
     return rcParams['interactive']
 
 
-# What `_rc_token` saw last: the values, copies of those that are lists (which
-# may be modified in place) by their index, and the token.
+# What `_rc_token` saw last: the values, a function that gets those of them that
+# are lists (which may be modified in place), copies of these, and the token.
 _rc_seen = None
 
 
@@ -1126,21 +1127,18 @@ def _rc_token():
     global _rc_seen
     values = [*dict.values(rcParams)]
     if _rc_seen is not None:
-        seen, lists, token = _rc_seen
+        seen, get_lists, copies, token = _rc_seen
         try:
-            same = values == seen
-        except ValueError:  # (property cycles of arrays)
-            same = False
-        if same:
-            for i, copied in lists:
-                if values[i] != copied:
-                    break
-            else:
+            if values == seen and get_lists(values) == copies:
                 return token
+        except ValueError:  # (property cycles of arrays)
+            pass
     token = object()
-    _rc_seen = (values,
-                [(i, v.copy()) for i, v in enumerate(values) if type(v) is list],
-                token)
+    lists = [i for i, v in enumerate(values) if type(v) is list]
+    # (at least two, for a tuple)
+    get_lists = operator.itemgetter(*lists, *lists[:1], *[0] * (2 - len(lists)))
+    copies = tuple([v.copy() if type(v) is list else v for v in get_lists(values)])
+    _rc_seen = values, get_lists, copies, token
     return token
 
 

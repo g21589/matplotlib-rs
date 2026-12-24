@@ -339,6 +339,17 @@ class RendererAgg(RendererBase):
             _gc_dict(gc), _matrix(master_transform), paths,
             transforms, offsets, _matrix(offset_trans), fc, ec, lw, dashes, aa, hc)
 
+    def _rs_draw_polygon_collections(self, gc, transform, polygons, counts,
+                                     facecolors, edgecolors, linewidth,
+                                     antialiased, figure_size):
+        """
+        Draw several collections of *counts* of the *polygons* (each closed by
+        its first point again) with these colors, as `.Collection.draw` does.
+        """
+        self._renderer.draw_polygon_collections(
+            _gc_dict(gc), _matrix(transform), np.ascontiguousarray(polygons), counts,
+            facecolors, edgecolors, float(linewidth), bool(antialiased), figure_size)
+
     def draw_image(self, gc, x, y, im):
         # docstring inherited
         im = np.ascontiguousarray(im, dtype=np.uint8)

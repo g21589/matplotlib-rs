@@ -2,16 +2,16 @@
 //!
 //! Each row is filtered with the filter type whose output has the smallest
 //! sum of absolute (signed byte) values, the heuristic of libpng and Pillow.
-//! The filtered rows are deflated by zlib-rs in strips of about
+//! The filtered rows are deflated (by [`super::deflate`], or by zlib-rs for
+//! levels and strategies other than the default) in strips of about
 //! [`STRIP_BYTES`], less for small images: every strip is primed with the
-//! 32 KiB of filtered data before it and ends on a byte boundary (a sync
-//! flush), so the compressed strips concatenate into one zlib stream, as in
-//! pigz.  Strips are filtered and compressed on several threads; their
-//! boundaries depend only on the image size, so the file is the same whatever
-//! the number of threads.
+//! filtered data before it and ends on a byte boundary (a sync flush), so the
+//! compressed strips concatenate into one zlib stream, as in pigz.  Strips are
+//! filtered and compressed on several threads; their boundaries depend only
+//! on the image size, so the file is the same whatever the number of threads.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use zlib_rs::{Deflate, DeflateConfig, DeflateFlush, Status, Strategy};
 
@@ -24,8 +24,8 @@ pub const STRIP_BYTES: usize = 256 * 1024;
 /// Images smaller than `SMALL_STRIPS` full strips are cut into that many
 /// smaller ones, of at least `MIN_STRIP_BYTES`, so that they are compressed
 /// in parallel too.
-const SMALL_STRIPS: usize = 8;
-const MIN_STRIP_BYTES: usize = 24 * 1024;
+const SMALL_STRIPS: usize = 4;
+const MIN_STRIP_BYTES: usize = 16 * 1024;
 
 /// The deflate window: how much data before a strip primes its compressor.
 const WINDOW: usize = 32 * 1024;
@@ -54,6 +54,13 @@ pub struct Options<'a> {
     pub chunks: &'a [([u8; 4], Vec<u8>, u8)],
 }
 
+impl Options<'_> {
+    /// Whether the compression is the usual one, and so not up to zlib.
+    fn is_default(&self) -> bool {
+        self.level == DEFAULT_LEVEL && self.strategy == 0
+    }
+}
+
 /// Chunk positions of `Options::chunks`.
 pub const BEFORE_TEXT: u8 = 0;
 pub const AFTER_PHYS: u8 = 1;
@@ -79,7 +86,7 @@ pub fn encode(
     let (mut out, strategy) = start_file(pixels.len(), width, height, channels, opts)?;
     write_text_and_dpi(&mut out, opts)?;
     let image = Image::new(pixels, width * channels, height, channels)?;
-    let stream = deflate_image(&image, opts.level, strategy, opts.threads)?;
+    let stream = deflate_image(&image, opts.level, strategy, opts.is_default(), opts.threads)?;
     stream.write_idat(&mut out);
     write_chunks(&mut out, opts, AFTER_IDAT);
     write_chunk(&mut out, b"IEND", &[]);
@@ -94,7 +101,7 @@ pub fn zlib_rows(rows: &[u8], stride: usize, height: usize, bpp: usize, level: u
         return Err("cannot compress an empty image".into());
     }
     let image = Image::new(rows, stride, height, bpp.clamp(1, 4))?;
-    let stream = deflate_image(&image, level.min(9), Strategy::Default, threads)?;
+    let stream = deflate_image(&image, level.min(9), Strategy::Default, false, threads)?;
     let mut out = Vec::with_capacity(stream.len());
     out.extend_from_slice(&stream.header);
     for s in &stream.strips {
@@ -133,7 +140,7 @@ pub fn encode_apng(
         write_chunk(&mut out, b"fcTL", &[&fctl]);
         sequence += 1;
         let image = Image::new(frame, width * channels, height, channels)?;
-        let stream = deflate_image(&image, opts.level, strategy, opts.threads)?;
+        let stream = deflate_image(&image, opts.level, strategy, opts.is_default(), opts.threads)?;
         if i == 0 {
             stream.write_idat(&mut out);
             continue;
@@ -251,11 +258,11 @@ impl ZlibStream {
     }
 }
 
-fn deflate_image(image: &Image<'_>, level: u8, strategy: Strategy, threads: usize) -> Result<ZlibStream, String> {
+fn deflate_image(image: &Image<'_>, level: u8, strategy: Strategy, fast: bool, threads: usize) -> Result<ZlibStream, String> {
     let level = level.min(9);
     let header = zlib_header(level, strategy);
     let config = DeflateConfig { window_bits: -15, strategy, ..DeflateConfig::new(i32::from(level)) };
-    let strips = compress_strips(image, config, &header, threads.max(1))?;
+    let strips = compress_strips(image, config, fast, &header, threads.max(1))?;
     let mut adler = 1u32;
     for s in &strips {
         adler = zlib_rs::adler32::adler32_combine(adler, s.adler, s.raw_len as u64);
@@ -336,58 +343,102 @@ struct Strip {
     raw_len: usize,
 }
 
+impl Strip {
+    /// The strip with the deflate data `data` of `input`; `head` is what the
+    /// IDAT chunk has before it.
+    fn new(data: Vec<u8>, input: &[u8], head: &[u8]) -> Self {
+        let crc = zlib_rs::crc32::crc32(zlib_rs::crc32::crc32(zlib_rs::crc32::crc32(0, b"IDAT"), head), &data);
+        Strip { data, crc, adler: zlib_rs::adler32::adler32(1, input), raw_len: input.len() }
+    }
+}
+
 fn compress_strips(
     image: &Image<'_>,
     config: DeflateConfig,
+    fast: bool,
     header: &[u8; 2],
     threads: usize,
 ) -> Result<Vec<Strip>, String> {
     let height = image.height;
     let row = image.stride + 1;
-    let rows_per_strip = if row * height < SMALL_STRIPS * STRIP_BYTES {
+    let small = row * height < SMALL_STRIPS * STRIP_BYTES;
+    let rows_per_strip = if small {
         height.div_ceil(SMALL_STRIPS).max(MIN_STRIP_BYTES.div_ceil(row))
     } else {
         (STRIP_BYTES / row).max(1)
     };
     let n = height.div_ceil(rows_per_strip);
-    let next = AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<Result<Strip, String>>>> = Mutex::new((0..n).map(|_| None).collect());
+    let threads = threads.min(n).max(1);
+    let window = if fast { super::deflate::PRIMED } else { WINDOW };
     let filter = row_filter();
-    let work = || {
-        let zeros = vec![0u8; image.stride];
-        let mut filtered = Vec::new();
-        let mut dict = Vec::new();
-        loop {
+    let zeros = &vec![0u8; image.stride][..];
+    let results: Vec<OnceLock<Result<Strip, String>>> = (0..n).map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    // Compress strip `i`, the bytes from `start` on in `filtered`: those before
+    // are the ones before the strip (at least `window` of them, or all).
+    let compress = |i: usize, filtered: &[u8], start: usize| {
+        let head: &[u8] = if i == 0 { header } else { &[] };
+        let last = i + 1 == n;
+        let result = if fast {
+            Ok(Strip::new(super::deflate::deflate(filtered, start, last), &filtered[start..], head))
+        } else {
+            // A new compressor for every strip: one reset after use can compress
+            // differently, which would make the file depend on how the strips
+            // were shared between the threads.
+            let mut d = Deflate::new_with_config(config);
+            compress_strip(&mut d, &filtered[start..], &filtered[start.saturating_sub(window)..start], head, last)
+        };
+        let _ = results[i].set(result);
+    };
+    if small {
+        // Filter all rows, then compress the strips.  Threads that are done
+        // with the former go on as soon as the rows they need are there.
+        let filtered: Vec<OnceLock<Vec<u8>>> = (0..n).map(|_| OnceLock::new()).collect();
+        crate::pool::run(threads, |_| loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
+            if i < n {
+                let mut rows = Vec::with_capacity(rows_per_strip * row);
+                image.filter_rows(filter, i * rows_per_strip..((i + 1) * rows_per_strip).min(height), zeros, &mut rows);
+                let _ = filtered[i].set(rows);
+                continue;
+            }
+            let i = i - n;
             if i >= n {
                 break;
             }
-            let r0 = i * rows_per_strip;
-            let r1 = (r0 + rows_per_strip).min(height);
-            filtered.clear();
-            image.filter_rows(filter, r0..r1, &zeros, &mut filtered);
-            // The window before the strip: the filtered rows it ends with.
-            dict.clear();
-            if r0 > 0 {
-                let rows = WINDOW.div_ceil(image.stride + 1).min(r0);
-                image.filter_rows(filter, r0 - rows..r0, &zeros, &mut dict);
+            let rows = |i: usize| loop {
+                // (a thread is at it)
+                match filtered[i].get() {
+                    Some(rows) => break &rows[..],
+                    None => std::thread::yield_now(),
+                }
+            };
+            // The window before the strip.
+            let first = i - window.div_ceil(rows_per_strip * row).min(i);
+            let filtered = (first..=i).map(rows).collect::<Vec<_>>().concat();
+            compress(i, &filtered, filtered.len() - rows(i).len());
+        });
+    } else {
+        crate::pool::run(threads, |_| {
+            let mut filtered = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                // The strip after the window before it (the filtered rows that
+                // this ends with).
+                let r0 = i * rows_per_strip;
+                let first = r0 - window.div_ceil(row).min(r0);
+                filtered.clear();
+                image.filter_rows(filter, first..(r0 + rows_per_strip).min(height), zeros, &mut filtered);
+                compress(i, &filtered, (r0 - first) * row);
             }
-            let dict = &dict[dict.len().saturating_sub(WINDOW)..];
-            // A new compressor for every strip: one reset after use can
-            // compress differently, which would make the file depend on how
-            // the strips were shared between the threads.
-            let d = &mut Deflate::new_with_config(config);
-            let head: &[u8] = if i == 0 { header } else { &[] };
-            let result = compress_strip(d, &filtered, dict, head, i + 1 == n);
-            results.lock().unwrap()[i] = Some(result);
-        }
-    };
-    crate::pool::run(threads.min(n).max(1), |_| work());
+        });
+    }
     results
-        .into_inner()
-        .unwrap()
         .into_iter()
-        .map(|r| r.unwrap_or_else(|| Err("a PNG strip was not compressed".into())))
+        .map(|r| r.into_inner().unwrap_or_else(|| Err("a PNG strip was not compressed".into())))
         .collect()
 }
 
@@ -422,8 +473,7 @@ fn compress_strip(d: &mut Deflate, input: &[u8], dict: &[u8], head: &[u8], last:
         }
     }
     data.truncate(written);
-    let crc = zlib_rs::crc32::crc32(zlib_rs::crc32::crc32(zlib_rs::crc32::crc32(0, b"IDAT"), head), &data);
-    Ok(Strip { data, crc, adler: zlib_rs::adler32::adler32(1, input), raw_len: input.len() })
+    Ok(Strip::new(data, input, head))
 }
 
 // ---------------------------------------------------------------------------

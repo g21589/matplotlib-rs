@@ -1,12 +1,15 @@
 """Shortcuts taken by the official plot types, against Matplotlib:
 
 - streamlines integrated, and the paths of plain arrows made, in the Rust core;
-- the faces of voxels found at once;
+- the faces of voxels found at once, their collections copied from the first
+  one, and projected and drawn together;
 - artists made in a state kept from others like them, as long as no rcParam
   changes;
-- the lines and labels of ticks, and colorizers, made when first used;
+- the lines and labels of ticks, and colorizers, made when first used, and the
+  tick lines of 3D Axes drawn without making them;
 - round markers drawn on several threads, and the mask of a clip path kept for
   the artists that share it;
+- PNG files compressed by an own compressor;
 - `pyplot.savefig` not drawing the frame again that it just saved.
 """
 import io
@@ -27,7 +30,7 @@ import matplotlib_rs as rs
 import matplotlib_rs.patches
 import matplotlib_rs.pyplot as rplt
 from matplotlib_rs import _axis_py, _mplrs, patches as rpatches, streamplot as rstreamplot
-from matplotlib_rs.backends.backend_agg import FigureCanvasAgg
+from matplotlib_rs.backends.backend_agg import FigureCanvasAgg, RendererAgg
 
 RC = Path(__file__).resolve().parents[1] / "mplrc/matplotlibrc"
 SIDES = ((rs, rplt), (mpl, mplt))
@@ -209,6 +212,126 @@ class Voxels(Case):
             with self.subTest(n=len(args), **{k: str(v)[:9] for k, v in kwargs.items()}):
                 self.both(plot)
 
+    def voxels(self, module, pyplot, change=None, projection_kw={}, **kwargs):
+        """Two frames of voxels after ``change(ax, collections)``, and their state."""
+        rng = np.random.default_rng(1)
+        fig, ax = pyplot.subplots(subplot_kw={"projection": "3d", **projection_kw},
+                                  figsize=(3, 2.6))
+        made = [*ax.voxels(rng.random((4, 3, 4)) < .6, **kwargs).values()]
+        if change is not None:
+            change(ax, made)
+        out = [pixels(fig)]
+        ax.view_init(-40, 200, 10)
+        out.append(pixels(fig))
+        for p in ax.collections:
+            box = p.get_clip_box()
+            out += [p.get_label(), p.get_zorder(), p.stale, p.get_facecolor(), p.get_edgecolor(),
+                    p.get_linewidth(), [path.vertices for path in p.get_paths()],
+                    [path.codes for path in p.get_paths()], None if box is None else box.bounds,
+                    p.get_offset_transform() == ax.transData, p.get_cmap().name]
+        return out
+
+    def parts(self, **kwargs):
+        """How many collections each native call for the first frame draws."""
+        native = RendererAgg._rs_draw_polygon_collections
+        parts = []
+
+        def draw(renderer, gc, transform, polygons, counts, *args):
+            parts.append(len(counts))
+            native(renderer, gc, transform, polygons, counts, *args)
+        with mock.patch.object(RendererAgg, "_rs_draw_polygon_collections", draw):
+            self.voxels(rs, rplt, **kwargs)
+        return parts
+
+    def test_drawn_together(self):
+        colors = np.random.default_rng(2).random((2, 4, 3, 4, 4))
+        names = np.array(["r", "C1", "0.5", "#10203080"], object)
+        names = names[(colors[0, ..., 0] * 4).astype(int)]
+        for kwargs in [{}, {"edgecolor": "k"}, {"edgecolors": "b", "linewidth": 2},
+                       {"facecolors": colors[0], "edgecolors": colors[1, ..., :3]},
+                       {"facecolors": names, "edgecolors": "k", "antialiased": False},
+                       {"facecolors": (1, 0, 0), "projection_kw": {"proj_type": "ortho"}},
+                       {"projection_kw": {"computed_zorder": False}, "zorder": 1}]:
+            with self.subTest(**{k: str(v)[:9] for k, v in kwargs.items()}):
+                ours = self.both(self.voxels, **kwargs)
+                n = sum(isinstance(v, str) and v.startswith("_child") for v in ours)
+                # (two frames, with nothing in between)
+                self.assertEqual(self.parts(**kwargs), [n, n])
+
+    def test_drawn_in_parts_or_alone(self):
+        def line(ax, made):
+            ax.plot([0, 4], [0, 3], [0, 4], linewidth=9, zorder=8.5)
+
+        def title(ax, made):
+            ax.set_title("title", y=.5)
+
+        def other_zorder(ax, made):
+            made[3].set_facecolor("y")
+            ax.text2D(.1, .4, "text", transform=ax.transAxes, fontsize=40, zorder=12)
+
+        def hidden_and_removed(ax, made):
+            made[0].set_visible(False)
+            made[1].remove()
+
+        def styles(ax, made):
+            made[0].set_linewidth(7)
+            made[1].set_hatch("//")
+            made[2].set_alpha(.2)
+            made[3].set_clip_box(None)
+            made[4].set_array(np.arange(len(made[4]._faces)))
+            made[5].set_edgecolor("face")
+
+        def clip(ax, made):
+            ax.patch.set_bounds(.3, .3, .4, .4)
+            made[2].set_clip_path(ax.patch)
+
+        def clip_log(ax, made):
+            ax.set(xscale="log", xlim=(.5, 4))
+        for change in (line, title, other_zorder, hidden_and_removed, styles, clip, clip_log):
+            with self.subTest(change.__name__):
+                self.both(self.voxels, change=change, edgecolor="k")
+        self.assertEqual(len(self.parts(change=title, edgecolor="k")), 4)
+        self.assertEqual(self.parts(change=clip_log, edgecolor="k"), [])
+        for kwargs in ({"facecolors": "none", "edgecolors": "k", "shade": False}, {"alpha": .5},
+                       {"linestyle": "--", "edgecolor": "k"}, {"label": "x"}, {"shade": False},
+                       {"axlim_clip": True, "change": lambda ax, made: ax.set_xlim(1, 3)}):
+            with self.subTest(**{k: str(v)[:9] for k, v in kwargs.items()}):
+                self.both(self.voxels, **kwargs)
+
+    def test_collections_are_independent(self):
+        fig, ax = rplt.subplots(subplot_kw={"projection": "3d"})
+        a, b, c = [*ax.voxels(np.ones((3, 3, 3)), edgecolor="k").values()][:3]
+        self.assertIsNot(b.get_clip_box(), c.get_clip_box())
+        self.assertIs(b.get_clip_box(), b.get_clip_box())
+        self.assertIsNot(b.callbacks, c.callbacks)
+        self.assertIsNot(b.colorizer, c.colorizer)
+        before = [np.array(p.get_linewidth()) for p in (a, c)]
+        b.set(linewidth=5, facecolor="r", edgecolor="g", array=[1, 2, 3])
+        b._transforms = np.ones((1, 3, 3))
+        for name in ("_facecolors", "_edgecolors", "_linewidths", "_antialiaseds"):
+            getattr(b, name)[...] = 0
+        for p, width in zip((a, c), before):
+            self.assertEqual(p.get_linewidth(), width)
+            self.assertGreater(p._facecolors.max(), 0)
+            self.assertEqual(p._antialiaseds, [True])
+            self.assertIsNone(p.get_array())
+            self.assertEqual(p.get_transforms().shape, (0, 3, 3))
+        n = len(ax.collections)
+        b.remove()
+        self.assertEqual(len(ax.collections), n - 1)
+        self.assertNotIn(b, ax.collections)
+
+    def test_errors(self):
+        for colors in (np.full((2, 2, 2, 3), 1.5), np.full((2, 2, 2), "no color"),
+                       np.ones((2, 2, 2, 5))):
+            messages = []
+            for module, pyplot in SIDES:
+                ax = pyplot.figure().add_subplot(projection="3d")
+                with self.assertRaises(ValueError) as caught:
+                    ax.voxels(np.ones((2, 2, 2)), facecolors=colors)
+                messages.append((str(caught.exception), len(ax.collections)))
+            self.assertEqual(*messages)
+
 
 class KeptStates(Case):
     """Artists made after an rcParam changed follow it."""
@@ -329,6 +452,41 @@ class LateParts(Case):
             with self.subTest(projection):
                 self.both(plot, projection=projection)
 
+    def test_tick_lines_not_made_for_3d(self):
+        def change(ax, kind):
+            if kind == 1:
+                ax.tick_params(length=9, width=3, color="r")
+            elif kind == 2:
+                ax.xaxis.set_ticks_position("both")
+                ax.zaxis._axinfo["tick"]["linewidth"] = {True: 4., False: 1.}
+            elif kind == 3:
+                ax.xaxis.get_major_ticks()[1].tick1line.set(color="g", markersize=12)
+                ax.minorticks_on()
+            elif kind == 4:
+                ax.set(xticklabels=[], xscale="symlog", zlabel="z")
+                ax.invert_yaxis()
+
+        def plot(module, pyplot, kind):
+            fig, ax = pyplot.subplots(subplot_kw={"projection": "3d"}, figsize=(3, 3))
+            ax.plot([-10, 1, 200], [1, 3, 2], [1e4, 2, 3])
+            change(ax, kind)
+            out = [pixels(fig)]
+            ax.view_init(-20, 70, 15)
+            out.append(pixels(fig))
+            for axis in ax._axis_map.values():
+                for tick in axis.get_major_ticks():
+                    line = tick.tick1line
+                    out.append((line.get_linewidth(), line.get_color(), line.get_visible(),
+                                np.asarray(line.get_xdata()), np.asarray(line.get_ydata()),
+                                line.get_markersize()))
+            return out
+        for kind in range(5):
+            with self.subTest(kind=kind):
+                self.both(plot, kind=kind)
+        fig, ax = rplt.subplots(subplot_kw={"projection": "3d"})
+        fig.canvas.draw()
+        self.assertNotIn("tick1line", ax.xaxis.get_major_ticks()[1].__dict__)
+
     def test_parts_are_made_once_and_belong_to_the_tick(self):
         fig, ax = rplt.subplots(subplot_kw={"projection": "3d"})
         fig.canvas.draw()
@@ -413,6 +571,25 @@ class ClipPaths(Case):
                                       shared=shared, order=order):
                         self.both(plot, projection=projection, transform=transform,
                                   shared=shared, order=order)
+
+
+class PngFiles(unittest.TestCase):
+    def test_same_pixels(self):
+        from PIL import Image
+        rng = np.random.default_rng(0)
+        ramp = np.add.outer(np.arange(700), np.arange(500)) % 256
+        images = [
+            np.zeros((1, 1)), np.full((300, 200), 255), rng.integers(0, 256, (3, 5)),
+            rng.integers(0, 256, (260, 300)), rng.integers(0, 3, (400, 90)) * 100, ramp,
+            np.where(rng.random((64, 900)) < .01, 7, 200), np.tile(ramp[:7, :9], (90, 80)),
+            np.repeat(rng.integers(0, 256, (400, 1)), 1000, axis=1)]
+        for image in images:
+            rgba = np.stack([image, image // 2, 255 - image, np.full_like(image, 255)],
+                            axis=-1).astype(np.uint8)
+            with self.subTest(shape=image.shape):
+                file = io.BytesIO()
+                rplt.imsave(file, rgba)
+                np.testing.assert_array_equal(np.asarray(Image.open(file)), rgba)
 
 
 class SavedFrames(Case):

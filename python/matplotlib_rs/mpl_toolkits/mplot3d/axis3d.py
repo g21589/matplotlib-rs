@@ -35,7 +35,34 @@ def _project(x, y, z, M):
     return xw / w, yw / w, zw / w
 
 
-def _tick_update_position(tick, tickxs, tickys, labelpos):
+# The last values of the attributes that `_tick_update_position` gives a tick
+# line, by the line that this is a copy of: (that, what they depend on, values).
+_line_styles = {}
+
+
+def _line_style(original, linewidth):
+    """
+    The style that `_tick_update_position` gives a copy of the line *original*
+    (see `._axis_py._LatePart`), with this width, as its attributes.
+    """
+    key = mpl._rc_token(), type(linewidth), linewidth
+    kept = _line_styles.get(id(original))
+    if kept is None or kept[0] is not original or kept[1] != key:
+        line = maxis._copy_part(original, {})
+        line.set_visible(True)
+        line.set_linestyle('-')
+        line.set_marker('')
+        line.set_linewidth(linewidth)
+        style = {name: getattr(line, name) for name in (
+            "_visible", "_linestyle", "_unscaled_dash_pattern", "_dash_pattern",
+            "_marker", "_linewidth")}
+        if len(_line_styles) >= 32:
+            _line_styles.clear()
+        kept = _line_styles[id(original)] = original, key, style
+    return kept[2]
+
+
+def _tick_update_position(tick, tickxs, tickys, labelpos, linewidth=None):
     """Update tick line and label position and style."""
 
     late = maxis._late  # (the parts of the tick that are yet to be made)
@@ -45,7 +72,6 @@ def _tick_update_position(tick, tickxs, tickys, labelpos):
             getattr(tick, name).set_position(labelpos)
         else:
             label["_x"], label["_y"] = labelpos
-    tick1line = tick.tick1line
     tick2line = late(tick, "tick2line")
     if tick2line is not None:
         tick2line["_visible"] = False
@@ -55,15 +81,24 @@ def _tick_update_position(tick, tickxs, tickys, labelpos):
             tick2line.stale = True
         else:
             tick2line.set_visible(False)
-    if not (type(tick1line) is mlines.Line2D and tick1line._visible
-            and tick1line._linestyle == '-'
-            and tick1line._unscaled_dash_pattern == (0, None)):
-        tick1line.set_visible(True)
-        tick1line.set_linestyle('-')
-    marker = tick1line.get_marker()
-    if type(marker) is not str or marker != '':
-        tick1line.set_marker('')
-    tick1line.set_data(tickxs, tickys)
+    changes = late(tick, "tick1line")
+    if changes is not None and linewidth is not None:
+        changes.update(_line_style(tick._rs_late["tick1line"][0], linewidth),
+                       _xorig=tickxs, _yorig=tickys,
+                       _invalidx=True, _invalidy=True, _stale=True)
+    else:
+        tick1line = tick.tick1line
+        if not (type(tick1line) is mlines.Line2D and tick1line._visible
+                and tick1line._linestyle == '-'
+                and tick1line._unscaled_dash_pattern == (0, None)):
+            tick1line.set_visible(True)
+            tick1line.set_linestyle('-')
+        marker = tick1line.get_marker()
+        if type(marker) is not str or marker != '':
+            tick1line.set_marker('')
+        tick1line.set_data(tickxs, tickys)
+        if linewidth is not None:
+            tick1line.set_linewidth(linewidth)
     gridline = late(tick, "gridline")
     if gridline is None:
         tick.gridline.set_data([0], [0])
@@ -260,7 +295,7 @@ class Axis(maxis.XAxis):
                 if changes is not None:
                     # (whose data is yet to be used)
                     changes["_transform"] = trans
-                    changes["_transformSet"] = True
+                    changes["_transformSet"] = changes["_stale"] = True
                     continue
                 obj = getattr(t, name)
                 d = obj.__dict__
@@ -352,10 +387,15 @@ class Axis(maxis.XAxis):
     def _get_coord_info(self):
         # Each axis asks for the same several times while drawing.
         axes = self.axes
-        limits = tuple(map(float, axes._get_scaled_limits()))
-        bounds = tuple(map(float, (*axes.get_xbound(),
-                                   *axes.get_ybound(),
-                                   *axes.get_zbound())))
+        limits = axes._rs_linear_limits()
+        if limits is not None:
+            bounds = tuple([v for vmin, vmax in zip(limits[::2], limits[1::2])
+                            for v in ((vmin, vmax) if vmin < vmax else (vmax, vmin))])
+        else:
+            limits = tuple(map(float, axes._get_scaled_limits()))
+            bounds = tuple(map(float, (*axes.get_xbound(),
+                                       *axes.get_ybound(),
+                                       *axes.get_zbound())))
         key = (limits, bounds, axes.M.tobytes())
         made = axes.__dict__.get("_coord_info")
         if made is None or made[0] != key:
@@ -475,8 +515,9 @@ class Axis(maxis.XAxis):
 
         # TODO: Move somewhere else where it's triggered less:
         tickdirs_base = [v["tickdir"] for v in self._AXINFO.values()]  # default
-        elev_mod = np.mod(self.axes.elev + 180, 360) - 180
-        azim_mod = np.mod(self.axes.azim, 360)
+        if position != 'default':
+            elev_mod = np.mod(self.axes.elev + 180, 360) - 180
+            azim_mod = np.mod(self.axes.azim, 360)
         if position == 'upper':
             if elev_mod >= 0:
                 tickdirs_base = [2, 2, 0]
@@ -497,8 +538,8 @@ class Axis(maxis.XAxis):
         vert_ax = self.axes._vertical_axis
         j = vert_ax - 2
         # default: tickdir = [[1, 2, 1], [2, 2, 0], [1, 0, 0]][vert_ax][i]
-        tickdir = np.roll(info_i, -j)[np.roll(tickdirs_base, j)][i]
-        return tickdir
+        # (np.roll(info_i, -j)[np.roll(tickdirs_base, j)][i])
+        return info_i[(tickdirs_base[(i - j) % 3] + j) % 3]
 
     def active_pane(self):
         mins, maxs, tc, highs = self._get_coord_info()
@@ -538,12 +579,11 @@ class Axis(maxis.XAxis):
         ticks = self._drawn_ticks
         if ticks is None:
             ticks = self._update_ticks()
+            # (which may have changed the limits)
+            mins, maxs, tc, highs = self._get_coord_info()
+            centers, deltas = self._calc_centers_deltas(maxs, mins)
         info = self._axinfo
         index = info["i"]
-        juggled = info["juggled"]
-
-        mins, maxs, tc, highs = self._get_coord_info()
-        centers, deltas = self._calc_centers_deltas(maxs, mins)
 
         # Get the scale transform for this axis to transform tick locations
         axis = [self.axes.xaxis, self.axes.yaxis, self.axes.zaxis][index]
@@ -586,8 +626,8 @@ class Axis(maxis.XAxis):
                    for c, center, mask, point in zip(pos, centers, axmask, points)]
             lx, ly, lz = _project(*pos, M)
 
-            _tick_update_position(tick, (x1, x2), (y1, y2), (lx, ly))
-            tick.tick1line.set_linewidth(tick_lw[tick._major])
+            _tick_update_position(tick, (x1, x2), (y1, y2), (lx, ly),
+                                  tick_lw[tick._major])
 
         return ticks
 
@@ -609,9 +649,12 @@ class Axis(maxis.XAxis):
             outeredgep = edgep2
             outerindex = 1
 
-        pos = _move_from_center(outeredgep, centers, labeldeltas,
-                                self._axmask())
-        olx, oly, olz = proj3d.proj_transform(*pos, self.axes.M)
+        # (as _move_from_center)
+        centers = centers.tolist()
+        pos = [c + mask * math.copysign(1, c - center) * delta
+               for c, center, mask, delta in zip(outeredgep.tolist(), centers,
+                                                 self._axmask(), labeldeltas.tolist())]
+        olx, oly, olz = _project(*pos, self.axes.M)
         self.offsetText.set_text(self.major.formatter.get_offset())
         self.offsetText.set_position((olx, oly))
         angle = art3d._norm_text_angle(np.rad2deg(np.arctan2(dy, dx)))
@@ -635,7 +678,7 @@ class Axis(maxis.XAxis):
         # Three-letters (e.g., TFT, FTT) are short-hand for the array of bools
         # from the variable 'highs'.
         # ---------------------------------------------------------------------
-        centpt = proj3d.proj_transform(*centers, self.axes.M)
+        centpt = _project(*centers, self.axes.M)
         if centpt[tickdir] > pep[tickdir, outerindex]:
             # if FT and if highs has an even number of Trues
             if (centpt[index] <= pep[index, outerindex]
@@ -703,9 +746,13 @@ class Axis(maxis.XAxis):
 
         # Calculate offset distances
         # A rough estimate; points are ambiguous since 3D plots rotate
-        reltoinches = self.get_figure(root=False).dpi_scale_trans.inverted()
-        ax_inches = reltoinches.transform(self.axes.bbox.size)
-        ax_points_estimate = sum(72. * ax_inches)
+        size, scale = self.axes.bbox.size, self.get_figure(root=False).dpi_scale_trans
+        key = size.tobytes(), scale.get_matrix().tobytes()
+        kept = self.axes.__dict__.get("_rs_points_estimate")
+        if kept is None or kept[0] != key:
+            ax_inches = scale.inverted().transform(size)
+            kept = self.axes._rs_points_estimate = key, sum(72. * ax_inches)
+        ax_points_estimate = kept[1]
         deltas_per_point = 48 / ax_points_estimate
         default_offset = 21.
         labeldeltas = (self.labelpad + default_offset) * deltas_per_point * deltas

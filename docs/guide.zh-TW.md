@@ -211,7 +211,7 @@ SVG／PDF／PGF 的內嵌影像都由 Rust 核心處理，預設值與 Matplotli
 
 | 格式 | 寫入（預設） | 讀取（`imread`） |
 | --- | --- | --- |
-| PNG | 平行壓縮，zlib 等級 6；`compress_level`、`optimize`、`compress_type`、`pnginfo`、`icc_profile`、`exif` | 與 Matplotlib 相同的 0～1 float32（逐位元相同） |
+| PNG | 平行壓縮，預設等級使用自製的壓縮器，檔案大小與 zlib 等級 6 相近；`compress_level`、`optimize`、`compress_type`、`pnginfo`、`icc_profile`、`exif` | 與 Matplotlib 相同的 0～1 float32（逐位元相同） |
 | JPEG | jpeg-encoder：品質 75、4:2:0、JFIF dpi，大圖分段平行編碼（restart marker）；`quality`、`subsampling`、`optimize`、`progressive`、`icc_profile`、`exif` | zune-jpeg；與 libjpeg-turbo 差 ±8 以內（多數相同），CMYK 轉 RGBA 同 Pillow |
 | TIFF | 未壓縮（同 Pillow）、`compression` 可選 LZW／Deflate／PackBits | 灰階、16 位元灰階、RGB(A)、灰階＋alpha、1 位元、CMYK 與 Pillow 的 `pil_to_array` 相同；調色盤 TIFF 不支援 |
 | WebP | 內建 libwebp 1.6.0（與 Pillow 13 相同版本），lossy 品質 80、method 4；**檔案與 Pillow 逐位元組相同** | libwebp，與 Pillow 相同 |

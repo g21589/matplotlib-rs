@@ -236,7 +236,7 @@ matplotlib-rs never imports Pillow for its own work, even if it's installed. You
 
 | Format | Writing | Reading (`imread`) |
 | --- | --- | --- |
-| PNG | Parallel compression at zlib level 6. Options: `compress_level`, `optimize`, `compress_type`, `pnginfo`, `icc_profile`, `exif` | Bit-identical to Matplotlib (float32 values from 0 to 1) |
+| PNG | Parallel compression; the default level uses an own compressor, with files about as large as at zlib level 6. Options: `compress_level`, `optimize`, `compress_type`, `pnginfo`, `icc_profile`, `exif` | Bit-identical to Matplotlib (float32 values from 0 to 1) |
 | JPEG | Quality 75, 4:2:0 subsampling and JFIF dpi; large images are encoded in parallel segments. Options: `quality`, `subsampling`, `optimize`, `progressive`, `icc_profile`, `exif` | Values within ±8 of libjpeg-turbo, and usually identical. CMYK is converted as Pillow does. |
 | TIFF | Uncompressed, like Pillow. `compression` can be LZW, Deflate or PackBits | Grayscale (8- and 16-bit), RGB(A), grayscale with alpha, 1-bit and CMYK images, read as Pillow reads them |
 | WebP | Bundled libwebp 1.6.0, lossy quality 80, method 4. **Files are byte-identical to Pillow's.** | libwebp, same as Pillow |

@@ -671,6 +671,16 @@ def _rs_axes_patch_transform(rect):
     return trf
 
 
+def _rs_copied_clipbox(made):
+    """A new box equal to the `.TransformedBbox` *made*, of the same parts."""
+    box = TransformedBbox.__new__(TransformedBbox)
+    box.__dict__.update(made.__dict__)
+    box._parents = {}
+    if not made._live:
+        box.set_children(made._bbox, made._transform)
+    return box
+
+
 def _rs_axes_patch_clipbox(rect):
     """
     The clip box that ``set_clip_path(rect)`` gives for the patch *rect* of
@@ -688,12 +698,7 @@ def _rs_axes_patch_clipbox(rect):
         # box as clipped alike, those with other boxes as clipped anew.
         made = rect.__dict__.get("_rs_clip_box")
         if made is not None and made._transform is trf:
-            box = TransformedBbox.__new__(TransformedBbox)
-            box.__dict__.update(made.__dict__)
-            box._parents = {}
-            if not made._live:
-                box.set_children(made._bbox, trf)
-            return box
+            return _rs_copied_clipbox(made)
     box = TransformedBbox(Bbox.unit(), trf)
     # (key: the bounds, angle, rotation point and aspect ratio correction)
     if (kept is not None and kept[2] is trf and kept[0][:5] == (0, 0, 1, 1, 0)

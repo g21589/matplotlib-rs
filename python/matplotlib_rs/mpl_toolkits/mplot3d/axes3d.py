@@ -47,6 +47,8 @@ import matplotlib_rs.colors as mcolors
 import matplotlib_rs.image as mimage
 import matplotlib_rs.lines as mlines
 import matplotlib_rs.patches as mpatches
+import matplotlib_rs.scale as mscale
+import matplotlib_rs.text as mtext
 import matplotlib_rs.container as mcontainer
 import matplotlib_rs.transforms as mtransforms
 from matplotlib_rs.axes import Axes
@@ -79,6 +81,10 @@ def _add_margin(transform, lower, upper, margin, finite=False):
             return lower, upper
         delta = 0
     return inverse_trans.transform([lower_t - delta, upper_t + delta])
+
+
+# What `Axes3D._rs_view` returned, by the viewing position.
+_views = {}
 
 
 @_docstring.interpd
@@ -494,13 +500,28 @@ class Axes3D(Axes):
 
         box_aspect = 1
         pb = position.frozen()
-        pb1 = pb.shrunk_to_aspect(box_aspect, pb, fig_aspect)
-        self._set_position(pb1.anchored(self.get_anchor(), pb), 'active')
+        anchor = self.get_anchor()
+        if type(anchor) is not str:
+            anchor = tuple(anchor)
+        # (done several times for each time the figure is drawn)
+        key = pb.get_points().tobytes(), float(fig_aspect), anchor
+        kept = self.__dict__.get("_rs_square")
+        if kept is None or kept[0] != key:
+            pb1 = pb.shrunk_to_aspect(box_aspect, pb, fig_aspect)
+            kept = self._rs_square = key, pb1.anchored(anchor, pb).get_points()
+        self._set_position(Bbox(kept[1].copy()), 'active')
 
     @martist.allow_rasterization
     def draw(self, renderer):
         if not self.get_visible():
             return
+        self._rs_drawing = object()  # (of this draw only)
+        try:
+            self._draw_3d(renderer)
+        finally:
+            self._rs_drawing = None
+
+    def _draw_3d(self, renderer):
         self._unstale_viewLim()
 
         # draw the background patch
@@ -519,10 +540,20 @@ class Axes3D(Axes):
         self.M = self.get_proj()
         self.invM = np.linalg.inv(self.M)
 
-        collections_and_patches = (
+        collections_and_patches = [
             artist for artist in self._children
             if isinstance(artist, (mcoll.Collection, mpatches.Patch))
-            and artist.get_visible())
+            and artist.get_visible()]
+        # (many collections of polygons, as those of voxels, are projected at
+        # once, and drawn so as far as nothing else is drawn between them)
+        run = (art3d._PolygonRun.find(collections_and_patches, self, renderer)
+               if len(collections_and_patches) > 3 else None)
+        depths = {} if run is None else run.depths
+
+        def project(artist):
+            depth = depths.get(artist)
+            return artist.do_3d_projection() if depth is None else depth
+
         if self.computed_zorder:
             # Calculate projection of collections and patches and zorder
             # them. Make sure they are drawn above the grids.
@@ -531,8 +562,7 @@ class Axes3D(Axes):
             collection_zorder = patch_zorder = zorder_offset
 
             for artist in sorted(collections_and_patches,
-                                 key=lambda artist: artist.do_3d_projection(),
-                                 reverse=True):
+                                 key=project, reverse=True):
                 if isinstance(artist, mcoll.Collection):
                     artist.zorder = collection_zorder
                     collection_zorder += 1
@@ -541,7 +571,7 @@ class Axes3D(Axes):
                     patch_zorder += 1
         else:
             for artist in collections_and_patches:
-                artist.do_3d_projection()
+                project(artist)
 
         if self._axis3don:
             # Draw panes first
@@ -561,7 +591,16 @@ class Axes3D(Axes):
                     axis.__dict__.pop("_drawn_ticks", None)
 
         # Then rest
-        super().draw(renderer)
+        if run is not None:
+            # (of the others, the frame and empty titles draw nothing)
+            others = {*self.get_children()} - {self.patch, *self.spines.values()} - depths.keys()
+            run.arrange([a.get_zorder() for a in others if a.get_visible()
+                         and not (type(a) is mtext.Text and a.get_text() == "")])
+            self._rs_run = run
+        try:
+            super().draw(renderer)
+        finally:
+            self.__dict__.pop("_rs_run", None)
 
     def get_axis_position(self):
         tc = self._transformed_cube(self.get_w_lims())
@@ -1427,6 +1466,21 @@ class Axes3D(Axes):
             limits += [vmin, vmax]
         return tuple(limits)
 
+    def _rs_linear_limits(self):
+        """
+        The limits that `_get_scaled_limits` returns, as floats, if they are
+        those of the view: None for other scales than linear ones and for
+        subclasses, which may have limits of their own.
+        """
+        if type(self) is not Axes3D:
+            return None
+        for axis in (self.xaxis, self.yaxis, self.zaxis):
+            if type(axis._scale) is not mscale.LinearScale:
+                return None
+        (x0, y0), (x1, y1) = self.xy_viewLim.get_points().tolist()
+        (z0, _), (z1, _) = self.zz_viewLim.get_points().tolist()
+        return x0, x1, y0, y1, z0, z1
+
     def _untransform_point(self, x, y, z):
         """
         Convert a point from transformed coordinates to data coordinates.
@@ -1488,6 +1542,28 @@ class Axes3D(Axes):
         scaled_limits = self._get_scaled_limits()
         worldM = proj3d.world_transformation(*scaled_limits, pb_aspect=box_aspect)
 
+        self._view_u, self._view_v, self._view_w, viewM, projM = self._rs_view(box_aspect)
+
+        # Combine all the transformation matrices to get the final projection
+        M0 = np.dot(viewM, worldM)
+        M = np.dot(projM, M0)
+        return M
+
+    def _rs_view(self, box_aspect):
+        """
+        The unit vectors for the viewing axes, and the view and projection
+        transformation matrices, of the current viewing position.
+        """
+        key = None
+        if (type(self)._calc_view_axes is Axes3D._calc_view_axes
+                and "_calc_view_axes" not in self.__dict__):
+            # (seldom another one than the last time, also for new axes)
+            key = np.array([self.elev, self.azim, self.roll, self._dist, self._focal_length,
+                            self._vertical_axis, *box_aspect], dtype=float).tobytes()
+            view = _views.get(key)
+            if view is not None:
+                return [a.copy() for a in view]
+
         # Look into the middle of the world coordinates:
         R = 0.5 * box_aspect
 
@@ -1511,10 +1587,8 @@ class Axes3D(Axes):
         eye = R + self._dist * ps
 
         # Calculate the viewing axes for the eye position
+        # (u is towards the right, v towards the top, and w out of the screen)
         u, v, w = self._calc_view_axes(eye)
-        self._view_u = u  # _view_u is towards the right of the screen
-        self._view_v = v  # _view_v is towards the top of the screen
-        self._view_w = w  # _view_w is out of the screen
 
         # Generate the view and projection transformation matrices
         if self._focal_length == np.inf:
@@ -1530,10 +1604,11 @@ class Axes3D(Axes):
                                                  self._dist,
                                                  self._focal_length)
 
-        # Combine all the transformation matrices to get the final projection
-        M0 = np.dot(viewM, worldM)
-        M = np.dot(projM, M0)
-        return M
+        if key is not None:
+            if len(_views) >= 64:
+                _views.clear()
+            _views[key] = [a.copy() for a in (u, v, w, viewM, projM)]
+        return u, v, w, viewM, projM
 
     def mouse_init(self, rotate_btn=1, pan_btn=2, zoom_btn=3):
         """
@@ -3778,6 +3853,7 @@ class Axes3D(Axes):
         facecolors = _broadcast_color_arg(facecolors, 'facecolors')
 
         # broadcast but no default on edgecolors
+        no_edgecolors = edgecolors is None
         edgecolors = _broadcast_color_arg(edgecolors, 'edgecolors')
 
         # scale to the full array, even if the data is only in the center
@@ -3850,6 +3926,10 @@ class Axes3D(Axes):
 
         had_data = self.has_data()
         end = 0
+        if shade and self._rs_add_voxels(
+                polygons, voxel_faces, all_faces, normals, light,
+                facecolors, None if no_edgecolors else edgecolors, axlim_clip, kwargs):
+            voxel_faces = {}  # (added already)
         for coord, faces_inds in voxel_faces.items():
             start, end = end, end + len(faces_inds)
             facecolor = facecolors[coord]
@@ -3877,6 +3957,53 @@ class Axes3D(Axes):
         self.auto_scale_xyz(all_faces[..., 0], all_faces[..., 1],
                             all_faces[..., 2], had_data=had_data)
         return polygons
+
+    # The keyword arguments whose values all voxels can share.
+    _rs_voxel_kwargs = frozenset({
+        "edgecolor", "ec", "linewidth", "linewidths", "lw", "linestyle", "linestyles",
+        "ls", "antialiased", "antialiaseds", "aa", "zorder"})
+
+    def _rs_add_voxels(self, polygons, voxel_faces, faces, normals, light,
+                       facecolors, edgecolors, axlim_clip, kwargs):
+        """
+        Add the shaded collections of *voxel_faces* to the Axes and *polygons*
+        as `voxels` does: the first one, then `~.art3d._PolygonCopier` copies.
+        Returns False, without having done anything, if they need more.
+        """
+        if (type(self) is not Axes3D or len(voxel_faces) < 3
+                or not kwargs.keys() <= self._rs_voxel_kwargs):
+            return False
+        counts = [len(f) for f in voxel_faces.values()]
+        ends = list(itertools.accumulate(counts))
+        spans = [*map(slice, [0, *ends], ends)]
+        # (one product of all could be rounded in another way)
+        shade = np.concatenate([normals[span] @ light for span in spans])
+        if not np.isfinite(shade).all():
+            return False
+        places = np.array([*voxel_faces])
+        try:
+            faces_rgba = art3d._shaded_faces(facecolors, places, counts, shade)
+            edges_rgba = (None if edgecolors is None else
+                          art3d._shaded_faces(edgecolors, places, counts, shade))
+        except (TypeError, ValueError):  # (raised again for the voxel with it)
+            return False
+        if faces_rgba is None or edges_rgba is None and edgecolors is not None:
+            return False
+
+        copier = None
+        for coord, span in zip(voxel_faces, spans):
+            facecolor = faces_rgba[span]
+            edgecolor = None if edges_rgba is None else edges_rgba[span]
+            if copier is None:
+                poly = art3d.Poly3DCollection(
+                    faces[span], facecolors=facecolor, edgecolors=edgecolor,
+                    axlim_clip=axlim_clip, **kwargs)
+                self.add_collection3d(poly, autolim=False)
+                copier = art3d._PolygonCopier.of(poly, facecolor, edgecolor)
+            else:
+                poly = copier.add(faces[span], facecolor, edgecolor)
+            polygons[coord] = poly
+        return True
 
     @_preprocess_data(replace_names=["x", "y", "z", "xerr", "yerr", "zerr"])
     def errorbar(self, x, y, z, zerr=None, yerr=None, xerr=None, fmt='',
