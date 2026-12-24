@@ -774,14 +774,16 @@ impl Figure {
                     FigChild::Patch(p) => p.lk().draw(renderer, tc, &clip),
                     FigChild::Legend(_) => {}
                     FigChild::Ext(e, _) => {
-                        // images that follow each other are drawn as one
-                        // image, as `_draw_list_compositing_images` does
+                        // those of one kind that follow each other are drawn
+                        // together (images as one image, as
+                        // `_draw_list_compositing_images` does)
                         let mut group = Vec::new();
-                        if items.peek().is_some_and(|n| is_ext(&n.2)) && e.composites() {
+                        let kind = if items.peek().is_some_and(|n| is_ext(&n.2)) { e.group_kind() } else { None };
+                        if kind.is_some() {
                             group.push(e.clone());
                             while let Some((_, _, Item::Child(j))) = items.peek() {
                                 let FigChild::Ext(e2, _) = &children[*j] else { break };
-                                if !e2.composites() {
+                                if e2.group_kind() != kind {
                                     break;
                                 }
                                 group.push(e2.clone());
@@ -789,7 +791,7 @@ impl Figure {
                             }
                         }
                         if group.len() > 1 {
-                            e.draw_composited(&group, renderer, false);
+                            e.draw_group(&group, renderer, false);
                         } else if e.visible() {
                             e.draw(renderer)
                         }

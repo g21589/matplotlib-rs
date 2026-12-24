@@ -152,6 +152,42 @@ def _segment_layout(codes):
     return np.array(points, dtype=np.intp), curves
 
 
+def _without_extrema(V, curves):
+    """
+    Which of the paths with the vertices V[i] and the *curves* that
+    `_segment_layout` returns have no extrema, see `_curve_paths_points`.
+    """
+    with np.errstate(invalid="ignore"):
+        ok = (np.isfinite(V).all(axis=(1, 2))
+              & (np.abs(V).max(axis=(1, 2)) < 1e300)
+              & ~((V == 0) & np.signbit(V)).any(axis=(1, 2)))
+        for curve in curves:
+            P = V[:, curve]
+            D = np.diff(P, axis=1)
+            tau = np.maximum(1e-6 * np.abs(P).max(axis=(1, 2)), 1e-9)[:, None, None]
+            ok &= ((D > tau).all(axis=1) | (D < -tau).all(axis=1)).all(axis=1)
+    return ok
+
+
+def _curve_vertices_points(V, codes):
+    """
+    The points of `_curve_paths_points` for paths with the vertices V[i] and
+    all the same *codes*, in one array.
+    """
+    layout = _segment_layout(np.asarray(codes, dtype=np.uint8).tobytes())
+    if layout is None:
+        return np.concatenate(_curve_paths_points([mpath.Path(v, codes) for v in V]))
+    ok = _without_extrema(V, layout[1])
+    points = V[:, layout[0]]
+    if ok.all():
+        return points.reshape(-1, 2)
+    # (all points of the others)
+    points = list(points)
+    for i in np.flatnonzero(~ok).tolist():
+        points[i] = np.vstack(_curve_path_points(mpath.Path(V[i], codes)))
+    return np.concatenate(points)
+
+
 def _curve_paths_points(paths):
     """
     `_curve_path_points` of each of *paths*, as one array of points per path,
@@ -191,16 +227,7 @@ def _curve_paths_points(paths):
         out[i] = np.vstack(pts) if pts else np.empty((0, 2))
     for (point_index, curves), members in groups.values():
         V = np.stack([paths[i].vertices for i in members])
-        with np.errstate(invalid="ignore"):
-            ok = (np.isfinite(V).all(axis=(1, 2))
-                  & (np.abs(V).max(axis=(1, 2)) < 1e300)
-                  & ~((V == 0) & np.signbit(V)).any(axis=(1, 2)))
-            for curve in curves:
-                P = V[:, curve]
-                D = np.diff(P, axis=1)
-                tau = np.maximum(1e-6 * np.abs(P).max(axis=(1, 2)), 1e-9)[:, None, None]
-                ok &= ((D > tau).all(axis=1) | (D < -tau).all(axis=1)).all(axis=1)
-        for i, fast, v in zip(members, ok, V):
+        for i, fast, v in zip(members, _without_extrema(V, curves), V):
             if fast:
                 out[i] = v[point_index]
             else:
@@ -2809,9 +2836,9 @@ class _AxesBase(martist.Artist):
         p._set_in_autoscale(True)
         return p
 
-    def _rs_can_add_patches(self, transform):
+    def _rs_can_add_arrows(self, transform):
         """
-        Whether `_rs_add_patches` does what `add_patch` does for patches with
+        Whether `_rs_add_arrows` does what `add_patch` does for arrows with
         the transform *transform*.
         """
         cls = type(self)
@@ -2822,20 +2849,34 @@ class _AxesBase(martist.Artist):
                 and isinstance(self.patch, mpatches.Rectangle)
                 and getattr(self.patch, "_rs_axes_patch", False))
 
-    def _rs_add_patches(self, patches, paths):
+    def _rs_add_arrows(self, arrow, positions, vertices, codes):
         """
-        ``add_patch`` for each of *patches*, new ones with the transform
-        ``transData`` whose ``get_path()`` are *paths*.
+        ``add_patch`` for *arrow*, a new `.FancyArrowPatch` with the transform
+        ``transData``, and for one like it between each two points of
+        *positions* but the first.  *vertices* (one array for each arrow) and
+        *codes* are those of their ``get_path()``.  Returns all arrows.
         """
         children = self._children
-        for p in patches:
-            self._set_artist_props(p)
-            p.clipbox = martist._rs_axes_patch_clipbox(self.patch)
-            p.stale = True
-            children.append(p)
-            p._remove_method = children.remove
-            p._set_in_autoscale(True)
-        self.update_datalim(np.concatenate(_curve_paths_points(paths)))
+        self._set_artist_props(arrow)
+        arrow.clipbox = martist._rs_axes_patch_clipbox(self.patch)
+        arrow.stale = True
+        children.append(arrow)
+        arrow._remove_method = children.remove
+        arrow._set_in_autoscale(True)
+
+        # (the state of an arrow that the Rust core has drawn by Python: its
+        # copies are only to be registered)
+        state = arrow.__dict__.copy()
+        state["_rs_first_clipbox"] = state.pop("clipbox")
+        arrows = [arrow]
+        for posA, posB in positions[1:]:
+            new = arrow._rs_moved(posA, posB, state)
+            list.append(children, new)
+            self._rs.add_child_raw(new)
+            arrows.append(new)
+
+        self.update_datalim(_curve_vertices_points(vertices, codes))
+        return arrows
 
     def _update_patch_limits(self, patch):
         """Update the data limits for the given patch."""

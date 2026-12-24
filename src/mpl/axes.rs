@@ -1615,25 +1615,30 @@ impl Axes {
                 renderer.dpi = saved_dpi;
             }
             // (artists of the Python layer followed by another one, outside
-            // the artists rasterized with the patch: images among them may
-            // be composited together)
-            let before_ext = k >= nraster
-                && matches!(it, Item::Child(Child::Ext(_)))
-                && matches!(items.peek(), Some((_, (_, Item::Child(Child::Ext(_))))));
+            // the artists rasterized with the patch: those of one kind may be
+            // drawn together)
+            let kind = match &it {
+                Item::Child(Child::Ext(e))
+                    if k >= nraster && matches!(items.peek(), Some((_, (_, Item::Child(Child::Ext(_)))))) =>
+                {
+                    e.group_kind()
+                }
+                _ => None,
+            };
             match it {
-                // images that follow each other are drawn as one image, as
-                // `_draw_list_compositing_images` does
-                Item::Child(Child::Ext(e)) if before_ext && e.composites() => {
+                // (images as one image, as `_draw_list_compositing_images`
+                // does)
+                Item::Child(Child::Ext(e)) if kind.is_some() => {
                     let mut group = vec![e];
                     while let Some((_, (_, Item::Child(Child::Ext(e2))))) = items.peek() {
-                        if !e2.composites() {
+                        if e2.group_kind() != kind {
                             break;
                         }
                         group.push(e2.clone());
                         items.next();
                     }
                     if group.len() > 1 {
-                        group[0].draw_composited(&group, renderer, true);
+                        group[0].draw_group(&group, renderer, true);
                     } else if group[0].visible() {
                         group[0].draw(renderer);
                     }

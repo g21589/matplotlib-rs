@@ -63,7 +63,10 @@ impl PyMpl2014 {
             }
             None => None,
         };
-        let flat = |a: &PyReadonlyArray2<'_, f64>| a.as_array().iter().copied().collect::<Vec<f64>>();
+        let flat = |a: &PyReadonlyArray2<'_, f64>| match a.as_slice() {
+            Ok(a) => a.to_vec(),
+            Err(_) => a.as_array().iter().copied().collect(),
+        };
         Ok(PyMpl2014 {
             inner: Mpl2014::new(
                 flat(&x),

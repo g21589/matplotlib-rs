@@ -39,6 +39,17 @@ python tests/bench/plot_comparison.py tests/output/comparison.json tests/output/
 `identical` 為兩套實作的輸出比對結果。若兩者有差異，該值為 `false`。行程出錯則為 `null`，並記下錯誤訊息。這兩種情況都會繼續量測其他案例，最後回傳退出碼 1。
 若同一實作每輪像素不一致，程式會在該案例停止。
 
+## 官方圖種腳本
+
+`official_plot_types.py` 執行 Matplotlib 原始碼中 `galleries/plot_types` 的 37 支腳本，不改內容。
+每支腳本在各自的行程裡先跑一次，再計時到 PNG 編碼完成。時間分成腳本自己的 NumPy 計算和繪圖兩部分。
+`--impl matplotlib` 改測原版，`--output` 會存下 PNG 與時間。
+數據見[報告](../../docs/benchmarks/official-plot-types.md)。
+
+```bash
+PYTHONPATH=python python tests/bench/official_plot_types.py matplotlib-3.11.2/galleries/plot_types --output out/rs
+```
+
 ## 套件啟動與記憶體
 
 先用 `sh scripts/dev_build.sh --locked` 編譯本機的 Rust extension。

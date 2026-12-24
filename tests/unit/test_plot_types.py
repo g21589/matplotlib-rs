@@ -1,6 +1,7 @@
 """Shortcuts taken by the official plot types, against Matplotlib:
 
-- streamlines integrated, and the paths of plain arrows made, in the Rust core;
+- streamlines integrated, and the paths of plain arrows made, in the Rust core,
+  and arrows that differ by their places only made and drawn together;
 - the faces of voxels found at once, their collections copied from the first
   one, and projected and drawn together;
 - artists made in a state kept from others like them, as long as no rcParam
@@ -126,7 +127,8 @@ class Streamplot(Case):
                                wraps=_mplrs.arrow_data_paths) as arrows:
             ax.streamplot(*self.field(0))
         self.assertEqual(streamlines.call_count, 1)
-        self.assertEqual(arrows.call_count, len(ax.patches))
+        self.assertEqual(arrows.call_count, 1)
+        self.assertGreater(len(ax.patches), 20)
 
     def test_arrows_are_independent(self):
         fig, ax = rplt.subplots()
@@ -136,6 +138,15 @@ class Streamplot(Case):
         a.set_positions((0, 0), (1, 1))
         self.assertNotEqual(b.get_arrowstyle().head_length, 9)
         self.assertNotEqual(b._posA_posB, a._posA_posB)
+        self.assertIsNot(b.get_clip_box(), ax.patches[2].get_clip_box())
+        self.assertIs(b.get_clip_box(), b.get_clip_box())
+        a.set_clip_box(None)
+        self.assertIsNone(a.get_clip_box())
+        self.assertIsNotNone(b.get_clip_box())
+        fig.canvas.draw()
+        self.assertFalse(b.stale or fig.stale)
+        b.set_linewidth(4)
+        self.assertTrue(b.stale and fig.stale)
         a.remove()
         self.assertNotIn(a, ax.patches)
 
@@ -190,6 +201,78 @@ class Arrows(Case):
         import matplotlib.patheffects  # noqa: F401
         import matplotlib_rs.patheffects  # noqa: F401
         self.both(plot)
+
+    def groups(self, module, pyplot, change=None, xscale="linear", formats=()):
+        """Three groups of five arrows of one look, after ``change(module, ax, arrows)``."""
+        rng = np.random.default_rng(3)
+        fig, ax = pyplot.subplots(figsize=(3, 3))
+        ax.set_xscale(xscale)
+        for kwargs in ({"arrowstyle": "->"},
+                       {"arrowstyle": "-|>", "color": (1, 0, 0, .5), "linewidth": 3},
+                       {"arrowstyle": "<->", "connectionstyle": "arc3,rad=.3"}):
+            for a, b in rng.uniform(.1, 1, (5, 2, 2)):
+                ax.add_patch(module.patches.FancyArrowPatch(
+                    tuple(a), tuple(b), mutation_scale=20, **kwargs))
+        if change is not None:
+            change(module, ax, [*ax.patches])
+        out = [pixels(fig), [(a.stale, a.get_zorder(), a.get_window_extent().extents)
+                             for a in ax.patches]]
+        for name, metadata in formats:
+            file = io.BytesIO()
+            with module.rc_context({"svg.hashsalt": "salt"}):
+                fig.savefig(file, format=name, metadata=metadata)
+            text = file.getvalue()
+            out.append(text[text.index(b"</metadata>"):] if name == "svg" else len(text))
+        return out
+
+    def counts(self, **kwargs):
+        """How many arrows each native call draws."""
+        native, counts = RendererAgg._rs_draw_arrows, []
+
+        def draw(renderer, patch, linewidth, points, *args):
+            counts.append(len(points))
+            return native(renderer, patch, linewidth, points, *args)
+        with mock.patch.object(RendererAgg, "_rs_draw_arrows", draw):
+            self.groups(rs, rplt, **kwargs)
+        return counts
+
+    def test_drawn_together(self):
+        def hidden(module, ax, arrows):
+            arrows[1].set_visible(False)
+
+        def other_look(module, ax, arrows):
+            arrows[2].set_linewidth(5)
+            arrows[7].set_arrowstyle("-|>", head_length=1)
+            arrows[12].set_clip_box(None)
+
+        def other_order(module, ax, arrows):
+            arrows[2].set_zorder(4)
+            ax.add_line(module.lines.Line2D([0, 1], [0, 1], linewidth=9))
+            arrows[7].remove()
+
+        def not_plain(module, ax, arrows):
+            arrows[2].set_hatch("//")
+            arrows[7].set_linestyle("--")
+            arrows[12].set_clip_path(module.patches.Circle((.5, .5), .2, transform=ax.transData))
+
+        def of_another_class(module, ax, arrows):
+            class Arrow(module.patches.FancyArrowPatch):
+                def draw(self, renderer):
+                    super().draw(renderer)
+                    super().draw(renderer)
+            ax.add_patch(Arrow((0, 0), (1, 1), color=(0, 1, 0, .5), linewidth=9))
+            ax.add_patch(Arrow((0, 1), (1, 0), color=(0, 1, 0, .5), linewidth=9))
+
+        formats = [("svg", {"Date": None}), ("pdf", {"CreationDate": None, "Creator": None,
+                                                     "Producer": None})]
+        for change, counts in [(None, [5, 5, 5]), (hidden, [4, 5, 5]),
+                               (other_look, [2, 2, 2, 2, 2, 2]), (other_order, [4, 4, 5]),
+                               (not_plain, [2, 2, 2, 2, 2, 2]), (of_another_class, [5, 5, 5])]:
+            with self.subTest(change and change.__name__):
+                self.both(self.groups, change=change, formats=formats)
+                self.assertEqual(self.counts(change=change), counts)
+        self.both(self.groups, xscale="log")
+        self.assertEqual(self.counts(xscale="log"), [])
 
 
 class Voxels(Case):

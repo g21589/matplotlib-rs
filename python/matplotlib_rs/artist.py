@@ -681,6 +681,38 @@ def _rs_copied_clipbox(made):
     return box
 
 
+def _rs_clipbox_of(d):
+    """
+    The clip box of the artist with the attributes *d*, or the one that it
+    gets a copy of (see `_LateClipBox`).
+    """
+    return d["clipbox"] if "clipbox" in d else d["_rs_first_clipbox"]
+
+
+def _rs_same_clipbox(a, b):
+    """Whether the clip boxes *a* and *b* are always equal."""
+    return a is b or (type(a) is type(b) is TransformedBbox
+                      and a._bbox is b._bbox and a._transform is b._transform)
+
+
+class _LateClipBox:
+    """
+    The ``clipbox`` of an artist that was made as a copy of another: each has
+    its own copy of the box of that one, ``_rs_first_clipbox``, which is made
+    when something asks for it.
+    """
+    def __get__(self, artist, owner=None):
+        if artist is None:
+            return self
+        first = artist.__dict__.get("_rs_first_clipbox")
+        if first is None:
+            raise AttributeError(
+                f"{type(artist).__name__!r} object has no attribute 'clipbox'",
+                name="clipbox", obj=artist)
+        box = artist.clipbox = _rs_copied_clipbox(first)
+        return box
+
+
 def _rs_axes_patch_clipbox(rect):
     """
     The clip box that ``set_clip_path(rect)`` gives for the patch *rect* of
@@ -727,6 +759,7 @@ class Artist:
     """
 
     zorder = 0
+    clipbox = _LateClipBox()
     # whether any artist has ever been animated
     _any_animated = False
 
@@ -867,12 +900,10 @@ Supported properties are
         else:
             self.draw(target)
 
-    # Called by the Rust core for artists it does not draw itself that
-    # follow each other: whether `.image._draw_list_compositing_images` puts
-    # this one in a group of images composited together (see
-    # `.image._ImageBase._rs_draw_group`).
-    def _rs_composites(self):
-        return False
+    # The kind of artists, if not 0, that the Rust core has drawn by the
+    # `_rs_draw_group` of the first one when several that it does not draw
+    # itself, and whose `_rs_in_group` is true, follow each other.
+    _rs_group_kind = 0
 
     def _rs_sticky_edges(self):
         se = self._sticky_edges
