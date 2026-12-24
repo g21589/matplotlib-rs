@@ -34,9 +34,8 @@ enum Dir {
     Left,
 }
 
+/// (the level of a point, 0 to 2)
 const MASK_Z_LEVEL: u32 = 0x0003;
-const MASK_Z_LEVEL_1: u32 = 0x0001;
-const MASK_Z_LEVEL_2: u32 = 0x0002;
 const MASK_VISITED_1: u32 = 0x0004;
 const MASK_VISITED_2: u32 = 0x0008;
 const MASK_SADDLE_1: u32 = 0x0010;
@@ -80,7 +79,11 @@ struct ParentCache {
     nx: isize,
     x_chunk_points: isize,
     y_chunk_points: isize,
-    lines: Vec<Option<usize>>,
+    /// The number of the line after which others are looked for, plus one;
+    /// 0 for none.
+    lines: Vec<u32>,
+    /// The elements of `lines` that aren't 0.
+    used: Vec<usize>,
     istart: isize,
     jstart: isize,
 }
@@ -94,8 +97,8 @@ impl ParentCache {
     fn get_parent(&self, quad: isize) -> usize {
         let mut index = self.index(quad) as isize;
         loop {
-            if let Some(Some(p)) = self.lines.get(index as usize) {
-                return *p;
+            if let Some(&p @ 1..) = self.lines.get(index as usize) {
+                return p as usize - 1;
             }
             index -= self.x_chunk_points;
             assert!(index >= 0, "Failed to find parent in chunk ParentCache");
@@ -104,9 +107,12 @@ impl ParentCache {
     fn set_chunk_starts(&mut self, istart: isize, jstart: isize) {
         self.istart = istart;
         self.jstart = jstart;
-        let n = (self.x_chunk_points * self.y_chunk_points) as usize;
-        self.lines.clear();
-        self.lines.resize(n, None);
+        if self.lines.is_empty() {
+            self.lines = vec![0; (self.x_chunk_points * self.y_chunk_points) as usize];
+        }
+        for index in self.used.drain(..) {
+            self.lines[index] = 0;
+        }
     }
 }
 
@@ -127,6 +133,11 @@ pub struct Mpl2014 {
     nychunk: isize,
     chunk_count: isize,
     cache: Vec<u32>,
+    /// The z levels of `cache` alone, by point.
+    levels: Vec<u8>,
+    /// Whether filled contours can start at a quad whose corners are all
+    /// between the levels, by quad: not 0 at boundaries and corners.
+    borders: std::sync::Arc<Vec<u8>>,
     parent_cache: ParentCache,
     lines: Vec<Line>,
 }
@@ -185,17 +196,31 @@ impl Mpl2014 {
             nychunk,
             chunk_count: nxchunk * nychunk,
             cache: vec![0; (nx * ny) as usize],
+            levels: Vec::new(),
+            borders: Default::default(),
             parent_cache: ParentCache {
                 nx,
                 x_chunk_points: if x_chunk_size > 0 { x_chunk_size + 1 } else { nx },
                 y_chunk_points: if y_chunk_size > 0 { y_chunk_size + 1 } else { ny },
                 lines: Vec::new(),
+                used: Vec::new(),
                 istart: 0,
                 jstart: 0,
             },
             lines: Vec::new(),
         };
         g.init_cache_grid(mask);
+        let row = nx as usize;
+        g.borders = std::sync::Arc::new(
+            (0..g.cache.len())
+                .map(|quad| {
+                    let exists = g.cache[quad] & MASK_EXISTS;
+                    let north = g.cache.get(quad + row).copied().unwrap_or(0);
+                    let edges = g.cache[quad] & (MASK_BOUNDARY_S | MASK_BOUNDARY_W) | north & MASK_BOUNDARY_S;
+                    (exists != 0 && (exists != MASK_EXISTS_QUAD || edges != 0)) as u8
+                })
+                .collect(),
+        );
         g
     }
 
@@ -333,21 +358,22 @@ impl Mpl2014 {
         let (nx, ny) = (self.nx, self.ny);
         match mask {
             None => {
-                let mut quad = 0usize;
-                for j in 0..ny {
-                    for i in 0..nx {
-                        let mut v = 0;
-                        if i < nx - 1 && j < ny - 1 {
-                            v |= MASK_EXISTS_QUAD;
+                for (j, row) in (0..ny).zip(self.cache.chunks_exact_mut(nx as usize)) {
+                    let (last, quads) = row.split_last_mut().expect("nx >= 2");
+                    let mut v = 0;
+                    if j < ny - 1 {
+                        v |= MASK_EXISTS_QUAD;
+                    }
+                    if j % self.y_chunk_size == 0 || j == ny - 1 {
+                        v |= MASK_BOUNDARY_S;
+                    }
+                    quads.fill(v);
+                    *last = 0;
+                    if j < ny - 1 {
+                        for quad in row.iter_mut().step_by(self.x_chunk_size as usize) {
+                            *quad |= MASK_BOUNDARY_W;
                         }
-                        if (i % self.x_chunk_size == 0 || i == nx - 1) && j < ny - 1 {
-                            v |= MASK_BOUNDARY_W;
-                        }
-                        if (j % self.y_chunk_size == 0 || j == ny - 1) && i < nx - 1 {
-                            v |= MASK_BOUNDARY_S;
-                        }
-                        self.cache[quad] = v;
-                        quad += 1;
+                        row[nx as usize - 1] |= MASK_BOUNDARY_W;
                     }
                 }
             }
@@ -423,18 +449,49 @@ impl Mpl2014 {
         } else {
             MASK_EXISTS_QUAD | MASK_BOUNDARY_S | MASK_BOUNDARY_W
         };
-        for (c, &z) in self.cache.iter_mut().zip(self.z.iter()) {
-            *c &= keep_mask;
-            if two_levels {
-                if z > upper_level {
-                    *c |= MASK_Z_LEVEL_2;
-                } else if z > lower_level {
-                    *c |= MASK_Z_LEVEL_1;
-                }
-            } else if z > lower_level {
-                *c |= MASK_Z_LEVEL_1;
-            }
+        // (the levels are 0 up to the lower level, 1 up to the upper one and
+        // 2 above it)
+        self.levels.clear();
+        if two_levels {
+            debug_assert!(lower_level < upper_level);
+            self.levels.extend(self.z.iter().map(|&z| (z > lower_level) as u8 + (z > upper_level) as u8));
+        } else {
+            self.levels.extend(self.z.iter().map(|&z| (z > lower_level) as u8));
         }
+        for (c, &level) in self.cache.iter_mut().zip(&self.levels) {
+            *c = *c & keep_mask | level as u32;
+        }
+    }
+
+    /// The first quad from `quad` on, before `end` in the same row, through
+    /// which a contour may pass: its corners are not all on the same side of
+    /// the levels (or, with `borders`, they are between them and a filled
+    /// contour may start there anyway).  `end` if there is none.
+    fn next_mixed(&self, quad: isize, end: isize, borders: bool) -> isize {
+        let nx = self.nx as usize;
+        let (mut quad, end) = (quad as usize, end as usize);
+        let l = &self.levels;
+        // (eight quads at a time)
+        while quad + 8 <= end && quad + nx + 9 <= l.len() {
+            let load = |v: &[u8], i: usize| u64::from_le_bytes(v[i..i + 8].try_into().expect("8 bytes"));
+            let sw = load(l, quad);
+            let mut mixed = (sw ^ load(l, quad + 1)) | (sw ^ load(l, quad + nx)) | (sw ^ load(l, quad + nx + 1));
+            if borders {
+                mixed |= sw & load(&self.borders, quad);
+            }
+            if mixed != 0 {
+                return (quad + mixed.trailing_zeros() as usize / 8) as isize;
+            }
+            quad += 8;
+        }
+        while quad < end && quad + nx + 1 < l.len() {
+            let sw = l[quad];
+            if sw != l[quad + 1] || sw != l[quad + nx] || sw != l[quad + nx + 1] || borders && sw & self.borders[quad] != 0 {
+                break;
+            }
+            quad += 1;
+        }
+        quad as isize
     }
 
     fn chunk_limits(&self, ijchunk: isize) -> (isize, isize, isize, isize, isize, isize) {
@@ -714,9 +771,12 @@ impl Mpl2014 {
 
     fn set_parent(&mut self, quad: isize, line: usize) {
         let index = self.parent_cache.index(quad);
-        if self.parent_cache.lines[index].is_none() {
+        if self.parent_cache.lines[index] == 0 {
             let l = &self.lines[line];
-            self.parent_cache.lines[index] = if l.is_hole { l.parent } else { Some(line) };
+            if let Some(line) = if l.is_hole { l.parent } else { Some(line) } {
+                self.parent_cache.lines[index] = line as u32 + 1;
+                self.parent_cache.used.push(index);
+            }
         }
     }
 
@@ -1076,10 +1136,12 @@ impl Mpl2014 {
             self.parent_cache.set_chunk_starts(istart, jstart);
             for j in jstart..jend {
                 let quad_end = iend + j * self.nx;
-                for quad in (istart + j * self.nx)..quad_end {
+                let mut quad = self.next_mixed(istart + j * self.nx, quad_end, true);
+                while quad < quad_end {
                     if !self.exists_none(quad) {
                         self.single_quad_filled(&mut contour, quad, lower_level, upper_level);
                     }
+                    quad = self.next_mixed(quad + 1, quad_end, true);
                 }
             }
             if jchunk < self.nychunk - 1 {
@@ -1157,7 +1219,13 @@ impl Mpl2014 {
             let (_, _, istart, iend, jstart, jend) = self.chunk_limits(ijchunk);
             for j in jstart..jend {
                 let quad_end = iend + j * nx;
-                for quad in (istart + j * nx)..quad_end {
+                let mut next = istart + j * nx;
+                loop {
+                    let quad = self.next_mixed(next, quad_end, false);
+                    if quad == quad_end {
+                        break;
+                    }
+                    next = quad + 1;
                     if self.exists_none(quad) || self.visited(quad, 1) {
                         continue;
                     }
@@ -1197,7 +1265,11 @@ impl Mpl2014 {
             for j in jstart..jend {
                 let quad_end = iend + j * nx;
                 let mut quad = istart + j * nx;
-                while quad < quad_end {
+                loop {
+                    quad = self.next_mixed(quad, quad_end, false);
+                    if quad == quad_end {
+                        break;
+                    }
                     if self.exists_none(quad) || self.visited(quad, 1) {
                         quad += 1;
                         continue;
@@ -1261,6 +1333,29 @@ mod tests {
         let out = g.lines(1.5);
         assert_eq!(out.vertices, vec![vec![(1.5, 2.0), (1.5, 1.0), (1.5, 0.0)]]);
         assert_eq!(out.codes, vec![vec![MOVETO, LINETO, LINETO]]);
+    }
+
+    /// `next_mixed` finds the same quads as looking at each of them, also
+    /// where the rows are longer than the eight quads read at a time.
+    #[test]
+    fn quads_with_contours() {
+        for (nx, ny) in [(2, 2), (5, 4), (9, 3), (10, 7), (31, 9)] {
+            let mut g = grid(nx, ny, |x, y| if (x * 7.0 + y * 5.0) % 13.0 < 2.0 { 0.5 + x % 3.0 } else { 1.5 });
+            g.init_cache_levels(1.0, 2.0);
+            for borders in [false, true] {
+                for j in 0..ny - 1 {
+                    let end = j * nx + nx - 1;
+                    for first in j * nx..end {
+                        let mixed = |&q: &usize| {
+                            let l = [q, q + 1, q + nx, q + nx + 1].map(|p| g.cache[p] & MASK_Z_LEVEL);
+                            l.iter().any(|&v| v != l[0]) || borders && l[0] == 1 && g.borders[q] != 0
+                        };
+                        let expected = (first..end).find(mixed).unwrap_or(end);
+                        assert_eq!(g.next_mixed(first as isize, end as isize, borders), expected as isize);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

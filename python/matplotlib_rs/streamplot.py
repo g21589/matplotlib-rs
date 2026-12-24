@@ -13,6 +13,7 @@ from matplotlib_rs import _api, _mplrs, colorizer, patches
 import matplotlib_rs.colors as mcolors
 import matplotlib_rs.collections as mcollections
 import matplotlib_rs.lines as mlines
+import matplotlib_rs.path as mpath
 
 
 __all__ = ['streamplot']
@@ -263,8 +264,14 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
 
     streamlines = []
     arrows = []
-    # (the arrows differ by their places only)
-    same_arrows = not (isinstance(linewidth, np.ndarray) or use_multicolor_lines)
+    # (else the arrows differ by their places only)
+    positions = None
+    if not (isinstance(linewidth, np.ndarray) or use_multicolor_lines):
+        streamlines, positions = _lines_and_arrows(trajectories, num_arrows, dmap)
+        trajectories = []
+        if positions:
+            arrows.append(patches.FancyArrowPatch(
+                *positions[0], transform=transform, **arrow_kw))
     for t in trajectories:
         tgx, tgy = t.T
         # Rescale from grid-coordinates to data-coordinates.
@@ -305,11 +312,8 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
             if use_multicolor_lines:
                 arrow_kw['color'] = cmap(norm(color_values[idx]))
 
-            if arrows and same_arrows:
-                p = arrows[0]._rs_moved(arrow_tail, arrow_head)
-            else:
-                p = patches.FancyArrowPatch(
-                    arrow_tail, arrow_head, transform=transform, **arrow_kw)
+            p = patches.FancyArrowPatch(
+                arrow_tail, arrow_head, transform=transform, **arrow_kw)
             arrows.append(p)
 
     lc = mcollections.LineCollection(
@@ -322,22 +326,59 @@ def streamplot(axes, x, y, u, v, density=1, linewidth=None, color=None,
         lc.set_norm(norm)
     axes.add_collection(lc)
 
-    paths = (patches._plain_arrow_paths(arrows, transform)
-             if arrows and axes._rs_can_add_patches(transform) else None)
+    paths = (patches._plain_arrow_paths(arrows[0], positions, transform)
+             if positions and axes._rs_can_add_arrows(transform) else None)
     if paths is None:
+        arrows += [arrows[0]._rs_moved(*p) for p in (positions or [])[1:]]
         ac = mcollections.PatchCollection(arrows)
         # Adding the collection itself is broken; see #2341.
         for p in arrows:
             axes.add_patch(p)
     else:
-        in_data, in_display = paths
+        in_data, in_display, codes = paths
         ac = mcollections.PatchCollection([])
-        ac._paths = in_display
-        axes._rs_add_patches(arrows, in_data)
+        ac._paths = [mpath.Path._from_few_points(v, codes) for v in in_display]
+        axes._rs_add_arrows(arrows[0], positions, in_data, codes)
 
     axes.autoscale_view()
     stream_container = StreamplotSet(lc, ac)
     return stream_container
+
+
+def _lines_and_arrows(trajectories, num_arrows, dmap):
+    """
+    The *trajectories*, (n, 2) arrays in grid-coordinates, in
+    data-coordinates, and the places of *num_arrows* arrows along each one,
+    as pairs of the (x, y) of their tails and heads.
+    """
+    if not trajectories:
+        return [], []
+    ends = np.cumsum([len(t) for t in trajectories]).tolist()
+    tgx, tgy = np.concatenate(trajectories).T
+    # Rescale from grid-coordinates to data-coordinates.
+    tx, ty = dmap.grid2data(tgx, tgy)
+    tx += dmap.grid.x_origin
+    ty += dmap.grid.y_origin
+    points = np.column_stack([tx, ty])
+    distances = np.hypot(np.diff(tx), np.diff(ty))
+
+    lines, arrows = [], []
+    for start, end in zip([0, *ends], ends):
+        lines.append(points[start:end])
+        if not num_arrows:
+            continue
+        # Distance along streamline
+        s = distances[start:end - 1].cumsum()
+        for x in range(1, num_arrows+1):
+            # Get index of distance along streamline to place arrow
+            idx = start + s.searchsorted(s[-1] * (x/(num_arrows+1)))
+            arrow_tail = (tx[idx], ty[idx])
+            if idx + 1 < end:
+                arrow_head = ((tx[idx] + tx[idx + 1]) / 2, (ty[idx] + ty[idx + 1]) / 2)
+            else:
+                arrow_head = arrow_tail
+            arrows.append((arrow_tail, arrow_head))
+    return lines, arrows
 
 
 class StreamplotSet:

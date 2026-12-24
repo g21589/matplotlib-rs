@@ -3,10 +3,10 @@ r"""
 Patches are `.Artist`\s with a face color and an edge color.
 """
 
-import copy
 import functools
 import inspect
 import math
+import operator
 from numbers import Number, Real
 import textwrap
 from types import SimpleNamespace
@@ -4770,19 +4770,30 @@ default: 'arc3'
                 (arrow.fillbegin if arrow._beginarrow_head else None,
                  arrow.fillend if arrow._endarrow_head else None))
 
-    def _rs_moved(self, posA, posB):
+    def _rs_moved(self, posA, posB, state=None):
         """
         An arrow made as this one, which was just made, but from *posA* to
-        *posB*.
+        *posB*, with the attributes *state* instead of those of this one.
         """
         arrow = object.__new__(type(self))
-        arrow.__dict__.update(self.__dict__)
-        arrow._h = _mplrs.Patch("generic", [], None, None)
-        arrow._posA_posB = [posA, posB]
-        arrow._connector = copy.copy(self._connector)
-        arrow._arrow_transmuter = copy.copy(self._arrow_transmuter)
-        arrow.stale = True
+        arrow.__dict__.update(
+            self.__dict__ if state is None else state, _h=_mplrs.Patch("generic", [], None, None),
+            _posA_posB=[posA, posB], _connector=_copied_style(self._connector),
+            _arrow_transmuter=_copied_style(self._arrow_transmuter), _stale=True)
         return arrow
+
+    # (see `_draw_arrows`)
+    _rs_group_kind = 2
+
+    def _rs_in_group(self):
+        return True
+
+    def _rs_draw_group(self, group, target, in_axes):
+        if isinstance(target, _mplrs.RendererAgg):
+            with artist._rs_renderer_for(target) as renderer:
+                _draw_arrows(group, renderer)
+        else:
+            _draw_arrows(group, target)
 
     def _get_path_in_displaycoord(self):
         """Return the mutated path of the arrow in display coordinates."""
@@ -4834,33 +4845,102 @@ default: 'arc3'
              for p, f in zip(path, fillable)])
 
 
-def _plain_arrow_paths(arrows, transform):
+def _copied_style(style):
+    """A copy of an arrow or connection style."""
+    new = object.__new__(type(style))
+    new.__dict__.update(style.__dict__)
+    return new
+
+
+def _arrow_points(positions):
     """
-    The paths of *arrows*, `FancyArrowPatch`\es between points of floats that
-    all have the affine transform *transform*: a list of what their
-    ``get_path`` returns and a list of these paths transformed by
-    *transform*.  None if the Rust core doesn't compute them.
+    The points *positions*, pairs of (x, y) tuples of numbers, as an (n, 4)
+    array; None if some are not plain numbers.
     """
-    if not transform.is_affine:
+    points = [(*posA, *posB) for posA, posB in positions]
+    if not {type(v) for p in points for v in p} <= {float, np.float64, int}:
         return None
-    to_display = transforms._affine_matrix(transform)
-    to_data = transforms._affine_matrix(transform.inverted())
-    in_data, in_display = [], []
+    points = np.array(points, float)
+    return points if points.ndim == 2 and points.shape[1] == 4 else None
+
+
+def _plain_arrow_paths(arrow, positions, transform):
+    """
+    The paths of arrows like the `FancyArrowPatch` *arrow* between each two
+    points of *positions* that have the affine transform *transform*: an
+    (n, m, 2) array of the vertices that their ``get_path`` returns, the same
+    transformed by *transform*, and the codes of each.  None if the Rust core
+    doesn't compute them.
+    """
+    style, points = arrow._rs_plain_style(), _arrow_points(positions)
+    if style is None or points is None or not transform.is_affine:
+        return None
+    try:
+        return _mplrs.arrow_data_paths(
+            points, *style, transforms._affine_matrix(transform),
+            transforms._affine_matrix(transform.inverted()))
+    except (TypeError, ValueError):
+        return None
+
+
+# The attributes that are the same for arrows that are drawn at once.
+_get_arrow_look = operator.itemgetter(
+    "_transform", "_transformSet", "_alpha", "_clipon", "_clippath", "_snap", "_sketch",
+    "_path_effects", "_hatch", "_gapcolor", "_linewidth", "_linestyle", "_dash_pattern",
+    "_edgecolor", "_facecolor", "_antialiased", "_capstyle", "_joinstyle", "patchA", "patchB",
+    "shrinkA", "shrinkB", "_mutation_scale", "_mutation_aspect")
+
+
+def _same_looks(a, b):
+    """Whether the `FancyArrowPatch`\es *a* and *b* differ by their places only."""
+    d, e = a.__dict__, b.__dict__
+    if not (type(a) is type(b) is FancyArrowPatch and "draw" not in d and "draw" not in e):
+        return False
+    try:
+        return (_get_arrow_look(d) == _get_arrow_look(e)
+                and artist._rs_same_clipbox(artist._rs_clipbox_of(d), artist._rs_clipbox_of(e))
+                and all(type(d[k]) is type(e[k]) and vars(d[k]) == vars(e[k])
+                        for k in ("_connector", "_arrow_transmuter")))
+    except (KeyError, TypeError, ValueError):  # (ValueError: arrays)
+        return False
+
+
+def _draw_arrows(arrows, renderer):
+    """
+    Draw the `FancyArrowPatch`\es *arrows* one after the other: those that
+    differ by their places only at once, if they are plain and *renderer* can.
+    """
+    draw_arrows = getattr(renderer, "_rs_draw_arrows", None)
+    run = []
+
+    def draw_run():
+        if draw_arrows is not None and len(run) > 1:
+            first = run[0]
+            dpi_cor = renderer.points_to_pixels(1.)
+            for arrow in run:
+                arrow._dpi_cor = dpi_cor
+            style, transform = first._rs_plain_style(), first.get_transform()
+            points = (_arrow_points([a._posA_posB for a in run])
+                      if None not in [a._posA_posB for a in run] else None)
+            invisible = first._edgecolor[3] == 0 or first._linestyle == 'None'
+            if (style is not None and points is not None and transform.is_affine
+                    and draw_arrows(first, 0 if invisible else first._linewidth, points,
+                                    transform, style,
+                                    first._facecolor if first._facecolor[3] else None)):
+                for arrow in run:
+                    arrow.stale = False
+                return
+        for arrow in run:
+            arrow.draw(renderer)
+
     for arrow in arrows:
-        style = arrow._rs_plain_style()
-        if style is None:
-            return None
-        try:
-            made = _mplrs.arrow_data_paths(*arrow._posA_posB, *style,
-                                           to_display, to_data)
-        except (TypeError, ValueError):
-            return None
-        if made is None:
-            return None
-        data, display, codes = made
-        in_data.append(Path._from_few_points(data, codes))
-        in_display.append(Path._from_few_points(display, codes))
-    return in_data, in_display
+        if not arrow.get_visible():
+            continue
+        if run and not _same_looks(run[0], arrow):
+            draw_run()
+            run = []
+        run.append(arrow)
+    draw_run()
 
 
 class ConnectionPatch(FancyArrowPatch):

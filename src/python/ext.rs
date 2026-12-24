@@ -76,21 +76,23 @@ impl ExtArtist for PyExt {
         })
     }
 
-    fn composites(&self) -> bool {
+    fn group_kind(&self) -> Option<std::num::NonZeroU8> {
         Python::attach(|py| {
-            // (objects other than matplotlib's artists have no such method)
-            let Ok(m) = self.obj.bind(py).getattr(pyo3::intern!(py, "_rs_composites")) else { return false };
-            match m.call0().and_then(|v| v.is_truthy()) {
-                Ok(b) => b,
+            // (objects other than matplotlib's artists have no such attribute)
+            let obj = self.obj.bind(py);
+            let kind = obj.getattr(pyo3::intern!(py, "_rs_group_kind")).and_then(|v| v.extract()).unwrap_or(0);
+            let kind = std::num::NonZeroU8::new(kind)?;
+            match obj.call_method0(pyo3::intern!(py, "_rs_in_group")).and_then(|v| v.is_truthy()) {
+                Ok(b) => b.then_some(kind),
                 Err(e) => {
                     record_error(e);
-                    false
+                    None
                 }
             }
         })
     }
 
-    fn draw_composited(&self, group: &[Arc<dyn ExtArtist>], r: &mut Renderer, in_axes: bool) {
+    fn draw_group(&self, group: &[Arc<dyn ExtArtist>], r: &mut Renderer, in_axes: bool) {
         Python::attach(|py| {
             let objs: Vec<Py<PyAny>> = group.iter().filter_map(|e| py_object(e).map(|o| o.clone_ref(py))).collect();
             let res = with_target(py, r, |t| {

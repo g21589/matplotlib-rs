@@ -149,6 +149,7 @@ two-PNG report have different costs. See the
 
 [Compare the released wheels](benchmarks/comparison.md) or [run the individual benchmarks](../tests/bench/README.md). The reports below cover earlier releases and development builds.
 
+- [Matplotlib's 37 official plot type scripts, from the first line to the PNG][bench-plot-types]
 - [24 large-data workloads and a 2 × 2 figure with legends (December 2026, development branch)][bench-readme]
 - [24 large-data workloads][bench-basic]
 - [Collections, pies, violins, fills, bar labels and lazy artists in layouts][bench-fills-labels]
@@ -403,6 +404,7 @@ matplotlib-rs is an independent project. It isn't affiliated with or endorsed by
 [license]: ../licenses/LICENSE_MATPLOTLIB
 [mplrc]: ../tests/mplrc/matplotlibrc
 [ci-doc]: CI.md
+[bench-plot-types]: benchmarks/official-plot-types.md
 [bench-readme]: benchmarks/readme-2026-12.md
 [bench-basic]: benchmarks/basic-charts.md
 [bench-threads]: benchmarks/threads-legends-lines.md

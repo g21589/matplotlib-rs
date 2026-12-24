@@ -631,19 +631,20 @@ pub trait ExtArtist: Send + Sync + std::fmt::Debug {
         false
     }
     fn draw(&self, renderer: &mut super::renderer::Renderer);
-    /// Whether matplotlib's `_draw_list_compositing_images` puts the artist
-    /// in a group of images composited together when they follow each other
-    /// (an image that `can_composite()`, clipped, without a clip path),
-    /// visible or not.
-    fn composites(&self) -> bool {
-        false
+    /// The kind of artists that are drawn in one group when they follow each
+    /// other, visible or not; None for those drawn alone.  Images are of one
+    /// kind if matplotlib's `_draw_list_compositing_images` would composite
+    /// them (those that `can_composite()`, clipped, without a clip path).
+    fn group_kind(&self) -> Option<std::num::NonZeroU8> {
+        None
     }
-    /// Draw *group*, artists that follow each other and all `composites()`
-    /// (this one first), as `_draw_list_compositing_images` does: composited
-    /// into one image unless the figure or the renderer says not to (as Agg
-    /// does).  *in_axes*: whether they are children of an Axes (else of a
-    /// figure or a subfigure), which clips the image composited.
-    fn draw_composited(&self, group: &[std::sync::Arc<dyn ExtArtist>], renderer: &mut super::renderer::Renderer, in_axes: bool) {
+    /// Draw *group*, artists that follow each other and are of one
+    /// `group_kind()` (this one first): the same as one after the other, but
+    /// for images, which are composited into one unless the figure or the
+    /// renderer says not to (as Agg does).  *in_axes*: whether they are
+    /// children of an Axes (else of a figure or a subfigure), which clips the
+    /// image composited.
+    fn draw_group(&self, group: &[std::sync::Arc<dyn ExtArtist>], renderer: &mut super::renderer::Renderer, in_axes: bool) {
         let _ = in_axes;
         for e in group {
             if e.visible() {

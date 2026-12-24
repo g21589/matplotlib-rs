@@ -1241,23 +1241,6 @@ def patch_collection_2d_to_3d(
     col.set_3d_properties(zs, zdir, axlim_clip)
 
 
-class _LateClipBox:
-    """
-    The ``clipbox`` of a collection that `_PolygonCopier` made: each has its
-    own copy of the box of the first one, made when something asks for it.
-    """
-    def __get__(self, collection, owner=None):
-        if collection is None:
-            return self
-        first = collection.__dict__.get("_rs_first_clipbox")
-        if first is None:
-            raise AttributeError(
-                f"{type(collection).__name__!r} object has no attribute 'clipbox'",
-                name="clipbox", obj=collection)
-        box = collection.clipbox = artist._rs_copied_clipbox(first)
-        return box
-
-
 class Poly3DCollection(PolyCollection):
     """
     A collection of 3D polygons.
@@ -1281,7 +1264,6 @@ class Poly3DCollection(PolyCollection):
 
     # (set anew for each draw)
     _rs_packs_polygons = True
-    clipbox = _LateClipBox()
 
     def __init__(self, verts, *args, zsort='average', shade=False,
                  lightsource=None, axlim_clip=False, **kwargs):
@@ -1777,7 +1759,7 @@ class _PolygonRun:
         if len(members) < 4:
             return None
         first = members[0].__dict__
-        style, box = _get_run_style(first), first.get("clipbox", first.get("_rs_first_clipbox"))
+        style, box = _get_run_style(first), artist._rs_clipbox_of(first)
         width, antialiased = first["_linewidths"], first["_antialiaseds"]
         corners = first["_faces"].shape[1:]
         edged = len(first["_edgecolor3d"]) > 0
@@ -1785,7 +1767,7 @@ class _PolygonRun:
         for a in members:
             d = a.__dict__
             faces = d["_faces"]
-            clipbox = d.get("clipbox", d.get("_rs_first_clipbox"))
+            clipbox = d["clipbox"] if "clipbox" in d else d["_rs_first_clipbox"]
             n = len(faces)
             try:
                 takes = (
@@ -1795,10 +1777,7 @@ class _PolygonRun:
                     and d["_linewidths"][0] == width[0]
                     and d["_antialiaseds"][0] == antialiased[0]
                     and d["_linestyles"] == [(0, None)]
-                    and (clipbox is box
-                         or type(clipbox) is type(box) is mtransforms.TransformedBbox
-                         and clipbox._bbox is box._bbox
-                         and clipbox._transform is box._transform)
+                    and (clipbox is box or artist._rs_same_clipbox(clipbox, box))
                     and type(faces) is np.ndarray and faces.dtype == float
                     and faces.shape[1:] == corners and 0 < n <= cls._most
                     and len(d["_transforms"]) == 0

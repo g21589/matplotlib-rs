@@ -354,6 +354,42 @@ impl PyRendererAgg {
         Ok(())
     }
 
+    /// The parts of arrows of one style, each from the first to the second
+    /// point of a row of *points*, transformed by *trans*: like `draw_path`
+    /// for one after the other.  *face* is the color of filled parts.
+    /// Returns False before drawing if some have to be computed in Python.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_arrows(
+        &mut self,
+        gc: &Bound<'_, PyDict>,
+        points: PyReadonlyArray2<f64>,
+        trans: PyReadonlyArray2<f64>,
+        rad: f64,
+        shrink: [f64; 2],
+        head: [f64; 2],
+        mutation_size: f64,
+        linewidth: f64,
+        aspect: f64,
+        heads: [Option<bool>; 2],
+        face: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        let gc = gc_from(gc)?;
+        let face = face_from(&gc, face)?;
+        let trans = trans_from(&trans)?;
+        let Some(arrows) =
+            super::arrow::arrows_parts(&points, &trans, rad, shrink, head, mutation_size, linewidth, aspect, heads)?
+        else {
+            return Ok(false);
+        };
+        if let Some(r) = self.agg()? {
+            for part in arrows.into_iter().flatten() {
+                let path = MplPath::new(part.vertices, Some(part.codes));
+                r.draw_path(&gc, &path, &TransAffine::identity(), if part.filled { face } else { None });
+            }
+        }
+        Ok(true)
+    }
+
     #[pyo3(signature = (gc, marker_vertices, marker_codes, marker_trans, vertices, codes, trans, face=None))]
     #[allow(clippy::too_many_arguments)]
     fn draw_markers(

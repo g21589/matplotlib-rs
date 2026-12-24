@@ -203,6 +203,7 @@ fig.canvas.draw()  # 內容未變，重用畫面
 若自訂物件必須在每次繪製時執行程式，請維持預設關閉，或用 `fig.canvas.set_redraw_cache(False)` 關閉。
 
 折線、多邊形、規則網格與線段的優化會自動套用。首次繪製和靜態重繪的數據分列於[大量資料效能報告](benchmarks/large-redraw.md)。
+官方 37 支圖種腳本從頭執行到寫出 PNG 的時間見[官方圖種報告](benchmarks/official-plot-types.md)。
 
 ### 影像檔
 

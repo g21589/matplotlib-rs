@@ -252,22 +252,20 @@ class RendererAgg(RendererBase):
                     float(path.simplify_threshold), matrix, None)
         return True
 
-    def _rs_draw_plain_patch(self, patch, linewidth, draw_path_args_list):
+    def _rs_plain_gc(self, patch, linewidth):
         """
-        Draw the paths `.Patch._draw_paths_with_artist_properties` is given,
-        for a patch with a solid edge and no hatch: the same as with a
-        graphics context.  Returns False, drawing nothing, for others.
+        The properties of the graphics context for a patch with a solid edge
+        and no hatch; None for others.
         """
         if ("draw_path" in self.__dict__
                 or patch._hatch or patch._gapcolor is not None
                 or patch.get_path_effects()
                 or patch.get_sketch_params() is not None
-                or patch._clipon and patch._clippath is not None
-                or any(len(path.vertices) > 100 for path, *_ in draw_path_args_list)):
-            return False
+                or patch._clipon and patch._clippath is not None):
+            return None
         offset, dashes = patch._dash_pattern if linewidth > 0 else (0, None)
         if dashes is not None:
-            return False
+            return None
         alpha = patch._alpha
         rgb = patch._edgecolor
         if alpha is not None:
@@ -286,11 +284,36 @@ class RendererAgg(RendererBase):
         if patch._clipon and patch.clipbox is not None:
             (x0, y0), (x1, y1) = patch.clipbox.get_points().tolist()
             d["cliprect"] = (x0, y0, x1, y1)
+        return d
+
+    def _rs_draw_plain_patch(self, patch, linewidth, draw_path_args_list):
+        """
+        Draw the paths `.Patch._draw_paths_with_artist_properties` is given,
+        for a patch with a solid edge and no hatch: the same as with a
+        graphics context.  Returns False, drawing nothing, for others.
+        """
+        if any(len(path.vertices) > 100 for path, *_ in draw_path_args_list):
+            return False
+        d = self._rs_plain_gc(patch, linewidth)
+        if d is None:
+            return False
         for path, transform, face in draw_path_args_list:
             self._renderer.draw_path(
                 d, _vertices(path), _codes(path), bool(path.should_simplify),
                 float(path.simplify_threshold), _matrix(transform), _face(face))
         return True
+
+    def _rs_draw_arrows(self, patch, linewidth, points, transform, style, face):
+        """
+        Draw arrows like the `.FancyArrowPatch` *patch*, as this does one after
+        the other: from the first to the second point of each row of *points*,
+        in the coordinates of *transform*, of the *style* that
+        ``_rs_plain_style`` returns.  Returns False, drawing nothing, if the
+        Rust core can't.
+        """
+        d = self._rs_plain_gc(patch, linewidth)
+        return d is not None and self._renderer.draw_arrows(
+            d, points, _matrix(transform), *style, _face(face))
 
     def draw_markers(self, gc, marker_path, marker_trans, path, trans, rgbFace=None):
         # docstring inherited

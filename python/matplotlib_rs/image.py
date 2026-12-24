@@ -851,10 +851,12 @@ class _ImageBase(mcolorizer.ColorizingArtist):
     # The images of an Axes or a figure are drawn by the Rust core one at a
     # time, except those `_draw_list_compositing_images` would composite
     # together: *group*, images that follow each other (among the artists
-    # sorted by zorder) and are all `_rs_composites`, this one first.
+    # sorted by zorder) and are all `_rs_in_group`, this one first.
     # *target* is the renderer of the figure being drawn; *in_axes* whether
     # the images are children of an Axes, else of a figure or a subfigure.
-    def _rs_composites(self):
+    _rs_group_kind = 1
+
+    def _rs_in_group(self):
         return bool(self.can_composite() and self.get_clip_on()
                     and not self.get_clip_path())
 

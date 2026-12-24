@@ -255,8 +255,10 @@ def check_shape(shape, /, **kwargs):
     for k, v in kwargs.items():
         data_shape = v.shape
 
-        if (len(data_shape) != len(shape)
-                or any(s != t and t is not None for s, t in zip(data_shape, shape))):
+        wrong = len(data_shape) != len(shape)
+        for s, t in zip(data_shape, shape):
+            wrong = wrong or t is not None and s != t
+        if wrong:
             dim_labels = iter(itertools.chain(
                 'NMLKJIH',
                 (f"D{i}" for i in itertools.count())))
