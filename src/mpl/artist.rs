@@ -5,7 +5,7 @@ use super::transforms::{Affine2D, Bbox, Mat, Transform, IDENTITY};
 use crate::agg::pixfmt::Rgba;
 use crate::agg::stroke::{LineCap, LineJoin};
 use crate::backend::path_converters::SnapMode;
-use crate::backend::renderer_agg::{ClipPath, Dashes, Gc, MplPath};
+use crate::backend::renderer_agg::{ClipId, ClipPath, Dashes, Gc, MplPath};
 
 /// Which of an axis' transforms (`get_xaxis_transform(which)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +248,8 @@ pub struct ClipPathSpec {
     pub trans: TSpec,
     /// the embedding layer's clip path object, handed back to its renderers
     pub source: Option<ClipSource>,
+    /// what renderers tell *path* from others by
+    pub id: Option<ClipId>,
 }
 
 /// An opaque clip path object of the embedding layer (vector renderers
@@ -450,12 +452,12 @@ impl GcState {
                 let t = ctx.trans.resolve(&cp.trans);
                 // TransformedPath: non-affine part applied to the path, the
                 // affine part passed to the renderer.
-                let path = if t.is_affine() {
-                    cp.path.clone()
+                let (path, id) = if t.is_affine() {
+                    (cp.path.clone(), cp.id.clone())
                 } else {
-                    std::sync::Arc::new(super::path::transform_path_non_affine(&cp.path, &t))
+                    (std::sync::Arc::new(super::path::transform_path_non_affine(&cp.path, &t)), None)
                 };
-                ClipPath { path, trans: crate::agg::TransAffine::from_matrix(&t.get_affine()) }
+                ClipPath { path, trans: crate::agg::TransAffine::from_matrix(&t.get_affine()), id }
             });
             self.clip_source = base.clip_path.as_ref().and_then(|cp| cp.source.clone());
         } else {

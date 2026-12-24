@@ -316,6 +316,35 @@ impl Dashes {
 pub struct ClipPath {
     pub path: std::sync::Arc<MplPath>,
     pub trans: TransAffine,
+    /// what tells *path* from others, if not its own address
+    pub id: Option<ClipId>,
+}
+
+/// What tells a clip path from others: the address of an object that is the
+/// same one for as long as the path is.  The object is kept alive, so that no
+/// other one gets its address while there is something to compare with.
+#[derive(Clone)]
+pub struct ClipId {
+    address: usize,
+    _object: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl ClipId {
+    pub fn new(address: usize, object: std::sync::Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        ClipId { address, _object: object }
+    }
+}
+
+impl PartialEq for ClipId {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address
+    }
+}
+
+impl std::fmt::Debug for ClipId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ClipId({:#x})", self.address)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -400,7 +429,7 @@ impl<P: PixFmt> PixFmt for &mut P {
 /// Key identifying the most recently rendered clip path.
 #[derive(Clone, PartialEq)]
 struct ClipKey {
-    ptr: usize,
+    id: ClipId,
     trans: TransAffine,
 }
 
@@ -494,7 +523,10 @@ impl RendererAgg {
             Some(cp) if cp.path.total_vertices() != 0 => cp,
             _ => return false,
         };
-        let key = ClipKey { ptr: std::sync::Arc::as_ptr(&cp.path) as usize, trans: cp.trans };
+        // (as in Matplotlib, the mask stays as the first artist with this
+        // clip path snapped it)
+        let id = cp.id.clone().unwrap_or_else(|| ClipId::new(std::sync::Arc::as_ptr(&cp.path) as usize, cp.path.clone()));
+        let key = ClipKey { id, trans: cp.trans };
         if self.last_clip.as_ref() != Some(&key) {
             if self.alpha_mask.is_none() {
                 self.alpha_mask = Some(AlphaMask::new(self.width, self.height));

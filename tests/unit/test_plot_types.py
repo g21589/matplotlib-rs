@@ -5,7 +5,8 @@
 - artists made in a state kept from others like them, as long as no rcParam
   changes;
 - the lines and labels of ticks, and colorizers, made when first used;
-- round markers drawn on several threads;
+- round markers drawn on several threads, and the mask of a clip path kept for
+  the artists that share it;
 - `pyplot.savefig` not drawing the frame again that it just saved.
 """
 import io
@@ -381,6 +382,37 @@ class Collections(Case):
             ax.legend()  # (its handle is a 3D collection that has no axes)
             return colors, pixels(fig)
         self.both(plot)
+
+
+class ClipPaths(Case):
+    def test_shared_and_own_clip_paths(self):
+        # The mask stays as the first artist with the clip path snapped it, and
+        # a clip path is told from others by its vertices, wherever these are.
+        def plot(module, pyplot, projection, transform, shared, order):
+            fig, ax = pyplot.subplots(figsize=(3, 3), subplot_kw={"projection": projection})
+            ax.set(xlim=(0, 1), ylim=(0, 1))
+            circle = module.path.Path.circle((.51, .47), .33)
+            for i, kind in enumerate(order):
+                if kind == "line":
+                    a, = ax.plot([.1, .9, .2], [.2, .8, .9], lw=30)
+                elif kind == "markers":
+                    a, = ax.plot([.2, .45, .8], [.4, .8, .5], "s", ms=25, alpha=.6)
+                elif kind == "patch":
+                    a = ax.add_patch(module.patches.Rectangle((.4, .1), .3, .5, color="C3"))
+                else:
+                    a = ax.scatter([.2, .5, .8], [.3, .8, .6], s=900)
+                a.set_clip_path(circle if shared else circle.deepcopy(), getattr(ax, transform))
+            return pixels(fig)
+        kinds = ["line", "markers", "patch", "collection"]
+        for projection, transform in ((None, "transAxes"), (None, "transData"),
+                                      ("polar", "transAxes")):
+            for shared in (True, False):
+                for i in range(4):
+                    order = kinds[i:] + kinds[:i]
+                    with self.subTest(projection=projection, transform=transform,
+                                      shared=shared, order=order):
+                        self.both(plot, projection=projection, transform=transform,
+                                  shared=shared, order=order)
 
 
 class SavedFrames(Case):

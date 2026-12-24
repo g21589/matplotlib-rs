@@ -194,10 +194,12 @@ pub fn base_set(base: &mut crate::mpl::artist::ArtistBase, name: &str, v: &Bound
                     let weak = PyWeakrefReference::new(&source)?.unbind();
                     Some(crate::mpl::artist::ClipSource(std::sync::Arc::new(weak)))
                 };
+                let path = t.get_item(0)?;
                 Some(crate::mpl::artist::ClipPathSpec {
-                    path: std::sync::Arc::new(super::pathmod::path_from_py(&t.get_item(0)?)?),
+                    path: std::sync::Arc::new(super::pathmod::path_from_py(&path)?),
                     trans: tspec_from(&t.get_item(1)?)?,
                     source,
+                    id: Some(super::lowlevel::clip_id(&path.getattr("vertices")?)),
                 })
             };
         }

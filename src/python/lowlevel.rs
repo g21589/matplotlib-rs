@@ -16,7 +16,7 @@ use std::sync::Arc;
 use pyo3::exceptions::PyRuntimeError;
 
 use crate::backend::path_converters::SnapMode;
-use crate::backend::renderer_agg::{ClipPath, Dashes, Gc, Hatch, MplPath, QuadMesh, RendererAgg};
+use crate::backend::renderer_agg::{ClipId, ClipPath, Dashes, Gc, Hatch, MplPath, QuadMesh, RendererAgg};
 use crate::mpl::artist::GcState;
 use crate::mpl::renderer::{GlyphDraw, Renderer};
 use crate::mpl::transforms::Bbox;
@@ -107,6 +107,12 @@ fn rgba_from(obj: &Bound<'_, PyAny>) -> PyResult<Rgba> {
     }
 }
 
+/// What the renderer tells clip paths from each other by, as Matplotlib's Agg
+/// does: their array of vertices.
+pub fn clip_id(vertices: &Bound<'_, PyAny>) -> ClipId {
+    ClipId::new(vertices.as_ptr() as usize, std::sync::Arc::new(vertices.clone().unbind()))
+}
+
 fn gc_from(d: &Bound<'_, PyDict>) -> PyResult<Gc> {
     let mut gc = Gc::default();
     if let Some(v) = d.get_item("linewidth")? {
@@ -167,10 +173,14 @@ fn gc_from(d: &Bound<'_, PyDict>) -> PyResult<Gc> {
     }
     if let Some(v) = d.get_item("clippath")? {
         if !v.is_none() {
-            let (verts, codes, trans): (PyReadonlyArray2<f64>, Option<PyReadonlyArray1<u8>>, PyReadonlyArray2<f64>) =
-                v.extract()?;
+            // (vertices, codes, matrix[, the vertices of the Path itself])
+            let v = v.cast::<PyTuple>()?;
+            let verts: PyReadonlyArray2<f64> = v.get_item(0)?.extract()?;
+            let codes: Option<PyReadonlyArray1<u8>> = v.get_item(1)?.extract()?;
+            let trans: PyReadonlyArray2<f64> = v.get_item(2)?.extract()?;
+            let id = if v.len() > 3 { Some(clip_id(&v.get_item(3)?)) } else { None };
             let p = path_from(&verts, codes.as_ref(), false, 1.0 / 9.0)?;
-            gc.clippath = Some(ClipPath { path: std::sync::Arc::new(p), trans: trans_from(&trans)? });
+            gc.clippath = Some(ClipPath { path: std::sync::Arc::new(p), trans: trans_from(&trans)?, id });
         }
     }
     if let Some(v) = d.get_item("hatch")? {

@@ -87,7 +87,7 @@ def _gc_dict(gc):
         d["cliprect"] = (float(x0), float(y0), float(x1), float(y1))
     tpath, tr = gc.get_clip_path()
     if tpath is not None:
-        d["clippath"] = (_vertices(tpath), _codes(tpath), _matrix(tr))
+        d["clippath"] = (_vertices(tpath), _codes(tpath), _matrix(tr), tpath.vertices)
     hp = gc.get_hatch_path()
     if hp is not None:
         hc = gc.get_hatch_color()
