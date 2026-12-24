@@ -111,14 +111,14 @@ fn magic(d: u32) -> u64 {
 }
 
 #[inline(always)]
-fn quotient(n: u32, m: u64) -> u8 {
+pub(crate) fn quotient(n: u32, m: u64) -> u8 {
     ((n as u64 * m) >> 42) as u8
 }
 
 /// matplotlib's `fixed_blender_rgba_plain::blend_pix` (without cover):
 /// identical results to `blend_pix_plain_div`.
 #[inline(always)]
-fn blend_pix_plain(p: &mut [u8], cr: u8, cg: u8, cb: u8, alpha: u8, rc: &mut Recip) {
+pub(crate) fn blend_pix_plain(p: &mut [u8], cr: u8, cg: u8, cb: u8, alpha: u8, rc: &mut Recip) {
     if alpha == 0 {
         return;
     }
@@ -189,7 +189,7 @@ fn blend_row_plain_lut(row: &mut [u8], c: &Rgba8, alpha: u8, luts: &mut BlendLut
 /// terms of the numerators, the factor of the old channel value and the
 /// multiplier.
 #[inline(always)]
-fn opaque_blend_constants(c: &Rgba8, alpha: u8) -> (u32, u32, u32, u32, u64) {
+pub(crate) fn opaque_blend_constants(c: &Rgba8, alpha: u8) -> (u32, u32, u32, u32, u64) {
     let al = alpha as u32;
     let a = ((al + 255) << 8) - al * 255;
     let ca = al << 8;
@@ -406,27 +406,56 @@ const LUT_MIN_PIXELS: usize = 64;
 /// arithmetic, tabulated), one slot per alpha.
 #[derive(Clone, Default)]
 struct BlendLuts {
-    slots: Vec<Option<(u32, Box<[[u8; 256]; 3]>)>>,
+    slots: Vec<Option<(u32, Option<Box<[[u8; 256]; 3]>>, u32)>>,
 }
 
 impl BlendLuts {
+    fn build(c: &Rgba8, alpha: u8) -> Box<[[u8; 256]; 3]> {
+        let (nr, ng, nb, k, m) = opaque_blend_constants(c, alpha);
+        let mut t = Box::new([[0u8; 256]; 3]);
+        for x in 0..256u32 {
+            t[0][x as usize] = quotient(nr + x * k, m);
+            t[1][x as usize] = quotient(ng + x * k, m);
+            t[2][x as usize] = quotient(nb + x * k, m);
+        }
+        t
+    }
+
     fn get(&mut self, c: &Rgba8, alpha: u8) -> &[[u8; 256]; 3] {
         if self.slots.is_empty() {
-            self.slots.resize(256, None);
+            self.slots.resize_with(256, || None);
         }
         let key = u32::from_le_bytes([c.r, c.g, c.b, 0]);
         let slot = &mut self.slots[alpha as usize];
-        if !matches!(slot, Some((k, _)) if *k == key) {
-            let (nr, ng, nb, k, m) = opaque_blend_constants(c, alpha);
-            let mut t = Box::new([[0u8; 256]; 3]);
-            for x in 0..256u32 {
-                t[0][x as usize] = quotient(nr + x * k, m);
-                t[1][x as usize] = quotient(ng + x * k, m);
-                t[2][x as usize] = quotient(nb + x * k, m);
-            }
-            *slot = Some((key, t));
+        if !matches!(slot, Some((k, Some(_), _)) if *k == key) {
+            *slot = Some((key, Some(Self::build(c, alpha)), u32::MAX));
         }
-        &slot.as_ref().unwrap().1
+        slot.as_ref().unwrap().1.as_ref().unwrap()
+    }
+
+    /// The table for (colour, alpha) once that pair has been seen often
+    /// enough to be worth tabulating (text glyph covers repeat thousands
+    /// of times; a one-off span colour does not).  None until then.
+    fn get_counted(&mut self, c: &Rgba8, alpha: u8) -> Option<&[[u8; 256]; 3]> {
+        const BUILD_AFTER: u32 = 128;
+        if self.slots.is_empty() {
+            self.slots.resize_with(256, || None);
+        }
+        let key = u32::from_le_bytes([c.r, c.g, c.b, 0]);
+        let slot = &mut self.slots[alpha as usize];
+        let matches = matches!(slot, Some((k, _, _)) if *k == key);
+        if !matches {
+            *slot = Some((key, None, 1));
+            return None;
+        }
+        let (_, table, count) = slot.as_mut().unwrap();
+        if table.is_none() {
+            *count += 1;
+            if *count >= BUILD_AFTER {
+                *table = Some(Self::build(c, alpha));
+            }
+        }
+        table.as_deref()
     }
 }
 
@@ -444,6 +473,38 @@ impl PixfmtRgba32 {
         PixfmtRgba32 { width, height, buf: vec![0; width as usize * height as usize * 4], luts: BlendLuts::default() }
     }
 
+    /// Fill the rectangle (x0, y0)..(x1, y1) with one colour, in parallel
+    /// row bands when it is large (a full-canvas figure patch).
+    pub fn fill_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: &Rgba8) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(w), y1.min(h));
+        if x1 <= x0 || y1 <= y0 || w == 0 {
+            return;
+        }
+        let pixels = (x1 - x0) as usize * (y1 - y0) as usize;
+        let threads = crate::pool::threads();
+        if pixels < (1 << 20) || threads <= 1 {
+            for y in y0..y1 {
+                let o = (y as usize * w as usize + x0 as usize) * 4;
+                fill_pattern(&mut self.buf[o..o + (x1 - x0) as usize * 4], c);
+            }
+            return;
+        }
+        let stride = w as usize * 4;
+        let rows = (y1 - y0) as usize;
+        let band = rows.div_ceil(threads * 2).max(1);
+        let pat = *c;
+        let (fx0, fx1) = (x0 as usize, x1 as usize);
+        let chunks: Vec<&mut [u8]> = self.buf[y0 as usize * stride..y1 as usize * stride]
+            .chunks_mut(band * stride)
+            .collect();
+        crate::pool::for_each(threads, chunks, |chunk| {
+            for row in chunk.chunks_mut(stride) {
+                fill_pattern(&mut row[fx0 * 4..fx1 * 4], &pat);
+            }
+        });
+    }
+
     #[inline(always)]
     fn offset(&self, x: i32, y: i32) -> usize {
         (y as usize * self.width as usize + x as usize) * 4
@@ -457,6 +518,26 @@ impl PixfmtRgba32 {
     pub fn blend_pixel(&mut self, x: i32, y: i32, c: &Rgba8, cover: u8) {
         let o = self.offset(x, y);
         copy_or_blend_pix_cover(&mut self.buf[o..o + 4], c, cover, &mut Recip::new());
+    }
+}
+
+
+/// Fill a row of RGBA pixels with one colour (a pattern fill, as fast as
+/// the memory system allows; the per-pixel `set_pix` loop was not
+/// vectorized and dominated the cost of large figure/axes patches).
+#[inline]
+fn fill_pattern(row: &mut [u8], c: &Rgba8) {
+    let pat = [c.r, c.g, c.b, c.a];
+    let (pre, mid, post) = unsafe { row.align_to_mut::<u32>() };
+    // The row starts at a pixel boundary of a 4-byte-aligned buffer in
+    // practice; handle any unaligned head/tail bytewise regardless.
+    for (i, b) in pre.iter_mut().enumerate() {
+        *b = pat[i % 4];
+    }
+    mid.fill(u32::from_le_bytes(pat));
+    let off = pre.len() + mid.len() * 4;
+    for (i, b) in post.iter_mut().enumerate() {
+        *b = pat[(off + i) % 4];
     }
 }
 
@@ -476,9 +557,7 @@ macro_rules! impl_rgba32_pixfmt {
 
     fn copy_hline(&mut self, x: i32, y: i32, len: u32, c: &Rgba8) {
         let o = self.offset(x, y);
-        for p in self.buf[o..o + len as usize * 4].chunks_exact_mut(4) {
-            set_pix(p, c);
-        }
+        fill_pattern(&mut self.buf[o..o + len as usize * 4], c);
     }
 
     fn blend_hline(&mut self, x: i32, y: i32, len: u32, c: &Rgba8, cover: u8) {
@@ -488,9 +567,7 @@ macro_rules! impl_rgba32_pixfmt {
         let o = self.offset(x, y);
         let row = &mut self.buf[o..o + len as usize * 4];
         if c.is_opaque() && cover == 255 {
-            for p in row.chunks_exact_mut(4) {
-                set_pix(p, c);
-            }
+            fill_pattern(row, c);
         } else {
             let alpha = if cover == 255 { c.a } else { mult_cover(c.a, cover) };
             if len as usize >= LUT_MIN_PIXELS {
@@ -506,16 +583,32 @@ macro_rules! impl_rgba32_pixfmt {
             return;
         }
         let o = self.offset(x, y);
-        let row = &mut self.buf[o..o + len as usize * 4];
+        let (buf, luts) = (&mut self.buf[..], &mut self.luts);
+        let row = &mut buf[o..o + len as usize * 4];
         let opaque = c.is_opaque();
         let mut rc = Recip::new();
         for (p, &cv) in row.chunks_exact_mut(4).zip(covers.iter()) {
             if opaque && cv == 255 {
                 set_pix(p, c);
-            } else if p != [c.r, c.g, c.b, 255] {
+            } else if cv != 0 && p != [c.r, c.g, c.b, 255] {
                 // Dense, uniform markers frequently cover pixels that are
-                // already opaque and exactly the source color.
-                blend_pix_cover(p, c, cv, &mut rc);
+                // already opaque and exactly the source color (0.1.0 skip);
+                // other opaque destinations go through the LUT.
+                let alpha = mult_cover(c.a, cv);
+                if alpha != 0 {
+                    if p[3] == 255 {
+                        match luts.get_counted(c, alpha) {
+                            Some(t) => {
+                                p[0] = t[0][p[0] as usize];
+                                p[1] = t[1][p[1] as usize];
+                                p[2] = t[2][p[2] as usize];
+                            }
+                            None => blend_pix_plain(p, c.r, c.g, c.b, alpha, &mut rc),
+                        }
+                    } else {
+                        blend_pix_plain(p, c.r, c.g, c.b, alpha, &mut rc);
+                    }
+                }
             }
         }
     }

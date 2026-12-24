@@ -284,6 +284,27 @@ pub struct PyRendererAgg {
 }
 
 impl PyRendererAgg {
+    /// Borrow *slf* to read its pixels, with a pending clear applied first.
+    /// The borrow is shared, so that several threads can read (or encode) the
+    /// frame at the same time; applying the clear is no new drawing, so the
+    /// revision stays.
+    fn settled<'py>(slf: &Bound<'py, Self>) -> PyResult<PyRef<'py, Self>> {
+        if slf.borrow().rr()?.agg.settled_buffer().is_none() {
+            let mut this = slf.borrow_mut();
+            let revision = this.revision;
+            this.r()?.agg.buffer();
+            this.revision = revision;
+        }
+        Ok(slf.borrow())
+    }
+
+    /// The pixels and size of a renderer borrowed with `settled`.
+    fn pixels(&self) -> PyResult<(&[u8], usize, usize)> {
+        let agg = &self.rr()?.agg;
+        let buf = agg.settled_buffer().expect("a settled renderer");
+        Ok((buf, agg.width as usize, agg.height as usize))
+    }
+
     /// A proxy valid while `alive` is set (the caller clears it before the
     /// borrow of `r` ends).
     pub fn borrowed(r: &mut Renderer, alive: Arc<AtomicBool>) -> Self {
@@ -535,13 +556,14 @@ impl PyRendererAgg {
     }
 
     /// `copy_from_bbox((x1, y1, x2, y2))`.
-    fn copy_from_bbox(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> PyResult<PyBufferRegion> {
-        let r = &self.rr()?.agg;
-        let (w, h) = (r.width as i32, r.height as i32);
+    fn copy_from_bbox(slf: &Bound<'_, Self>, x1: f64, y1: f64, x2: f64, y2: f64) -> PyResult<PyBufferRegion> {
+        let this = Self::settled(slf)?;
+        let (pixels, w, h) = this.pixels()?;
+        let (w, h) = (w as i32, h as i32);
         let rect = [x1 as i32, h - y2 as i32, x2 as i32, h - y1 as i32];
         let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
         let mut data = vec![0u8; (rw.max(0) * rh.max(0) * 4) as usize];
-        copy_rgba(&mut data, rw, rh, &r.pixf.buf, w, h, Some(rect), -rect[0], -rect[1]);
+        copy_rgba(&mut data, rw, rh, pixels, w, h, Some(rect), -rect[0], -rect[1]);
         Ok(PyBufferRegion { rect, width: rw, height: rh, data })
     }
 
@@ -565,10 +587,10 @@ impl PyRendererAgg {
         match (x1, y1, x2, y2, x, y) {
             (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) => {
                 let rect = [x1 - rr[0], y1 - rr[1], x2 - rr[0], y2 - rr[1]];
-                copy_rgba(&mut r.pixf.buf, w, h, &region.data, region.width, region.height, Some(rect), x, y);
+                copy_rgba(&mut r.px().buf, w, h, &region.data, region.width, region.height, Some(rect), x, y);
             }
             (None, None, None, None, None, None) => {
-                copy_rgba(&mut r.pixf.buf, w, h, &region.data, region.width, region.height, None, rr[0], rr[1]);
+                copy_rgba(&mut r.px().buf, w, h, &region.data, region.width, region.height, None, rr[0], rr[1]);
             }
             _ => return Err(PyValueError::new_err("restore_region takes a region and optionally 6 integers")),
         }
@@ -717,26 +739,25 @@ impl PyRendererAgg {
         Ok(())
     }
 
-    fn buffer_rgba<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
-        let r = self.rr()?;
-        let (w, h) = (r.agg.width as usize, r.agg.height as usize);
-        let arr = numpy::PyArray1::from_slice(py, r.agg.buffer());
+    fn buffer_rgba<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
+        let this = Self::settled(slf)?;
+        let (pixels, w, h) = this.pixels()?;
+        let arr = numpy::PyArray1::from_slice(py, pixels);
         Ok(arr.reshape([h, w, 4])?)
     }
 
     /// The PNG file of the buffer (as `_mplrs.encode_png`), encoded in place.
     #[pyo3(signature = (dpi=None, text=Vec::new(), level=crate::backend::png_encode::DEFAULT_LEVEL, strategy=0))]
     fn encode_png<'py>(
-        &self,
+        slf: &Bound<'py, Self>,
         py: Python<'py>,
         dpi: Option<(f64, f64)>,
         text: Vec<(String, String)>,
         level: u8,
         strategy: u8,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let r = self.rr()?;
-        let (w, h) = (r.agg.width as usize, r.agg.height as usize);
-        let pixels = r.agg.buffer();
+        let this = Self::settled(slf)?;
+        let (pixels, w, h) = this.pixels()?;
         let opts = super::api::png_options(dpi, &text, level, strategy);
         let out = py
             .detach(|| crate::backend::png_encode::encode(pixels, w, h, 4, &opts))

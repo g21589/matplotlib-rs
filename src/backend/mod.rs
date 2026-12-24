@@ -1,6 +1,7 @@
 //! Ports of matplotlib's C++ Agg backend pieces, and the image file codecs.
 
 pub(crate) mod bxp;
+mod canvas;
 pub mod image_codecs;
 pub mod image_resample;
 pub mod path_converters;
